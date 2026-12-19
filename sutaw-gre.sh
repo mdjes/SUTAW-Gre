@@ -3,7 +3,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="4.0.0"
+VERSION="4.1.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -18,6 +18,9 @@ SERVICE=sutaw-gre.service
 HEALTH_SERVICE=sutaw-gre-health.service
 TIMER=sutaw-gre-health.timer
 PANEL_SERVICE=sutaw-gre-panel.service
+AGENT_SERVICE=sutaw-gre-agent.service
+AGENT_PORT=7420
+MOTHER_NET=10.201
 TABLE=52000
 PRIORITY=10500
 MARK=0x535554
@@ -44,11 +47,36 @@ ok() { printf '%s[+]%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '%s[!]%s %s\n' "$Y" "$N" "$*" >&2; }
 die() { printf '%s[x]%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 root() { [[ $EUID -eq 0 ]] || die 'Run as root.'; }
+DEP_CMDS="ip iptables sysctl python3 systemctl ping flock install awk grep base64 openssl curl"
 deps() {
-    local x
-    for x in ip iptables sysctl python3 systemctl ping flock install awk grep base64; do
-        command -v "$x" >/dev/null || die "Missing $x. Run: bash sutaw-gre.sh deps"
-    done
+    local x missing=''
+    for x in $DEP_CMDS; do command -v "$x" >/dev/null || missing+=" $x"; done
+    [[ -z $missing ]] && return 0
+    # One-command install: fetch prerequisites automatically on Debian/Ubuntu.
+    if [[ $EUID -eq 0 ]] && command -v apt-get >/dev/null; then
+        log "Installing prerequisites:$missing"
+        install_deps >/dev/null 2>&1 || die 'Installing prerequisites failed. Run: apt-get update && apt-get install -y iproute2 iptables iputils-ping python3 curl openssl'
+        for x in $DEP_CMDS; do command -v "$x" >/dev/null || die "Missing $x after install."; done
+        return 0
+    fi
+    die "Missing:$missing. Run: bash sutaw-gre.sh deps"
+}
+SHORTCUT=/usr/local/bin/mdtun
+# Copy this script to its fixed place and add the "mdtun" command, so later runs need no download.
+self_install() {
+    local src
+    [[ $EUID -eq 0 ]] || return 0
+    src=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || :)
+    # First run only; upgrades of an existing install go through deploy (install / upgrade-local / update).
+    if [[ ! -f $INSTALL_PATH && -f $src ]] && validate_core "$src"; then
+        mkdir -p "$(dirname "$INSTALL_PATH")"
+        install -m 0755 "$src" "$INSTALL_PATH.new" && mv -f "$INSTALL_PATH.new" "$INSTALL_PATH"
+    fi
+    if [[ -f $INSTALL_PATH && ( ! -L $SHORTCUT || $(readlink "$SHORTCUT") != "$INSTALL_PATH" ) ]]; then
+        mkdir -p "$(dirname "$SHORTCUT")"
+        ln -sfn "$INSTALL_PATH" "$SHORTCUT"
+    fi
+    return 0
 }
 ipt() { iptables -w 10 "$@"; }
 
@@ -141,7 +169,7 @@ save_global() {
 }
 save_tunnel() {
     write_kv "$1" "ID=$T_ID" "NAME=$T_NAME" "PEER_IP=$T_PEER_IP" "LOCAL_TUN=$T_LOCAL_TUN" \
-        "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET"
+        "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN"
 }
 load_config() {
     parse_kv "$CONFIG" '' ROLE PUBLIC_IP IRAN_IP FOREIGN_IP SSH_PORT EXCLUDE_TCP EXCLUDE_UDP MTU
@@ -164,7 +192,7 @@ migrate_legacy() {
     valid_ip "$IRAN_IP" && valid_ip "$FOREIGN_IP" || die 'Invalid legacy endpoint addresses.'
     if [[ -z $(tunnel_ids) ]]; then
         # TARGET=public keeps v3 behaviour (DNAT to the Foreign public IP) so an old Foreign peer keeps accepting it.
-        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public
+        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN=
         if [[ $ROLE == iran ]]; then T_PEER_IP=$FOREIGN_IP T_LOCAL_TUN=$LEGACY_NET.1 T_PEER_TUN=$LEGACY_NET.2
         else T_PEER_IP=$IRAN_IP T_LOCAL_TUN=$LEGACY_NET.2 T_PEER_TUN=$LEGACY_NET.1; fi
         save_tunnel "$TUN_DIR/1.conf"
@@ -190,10 +218,14 @@ tunnel_ids() {
         if valid_id "$f"; then printf '%s\n' "$f"; fi
     done | sort -n
 }
+load_tunnel_file() {
+    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN
+}
 load_tunnel() {
     local id=$1
-    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET
+    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN
     T_ID=$id; T_IF=$TUN_PREFIX$id; T_TARGET=${T_TARGET:-tun}
+    [[ -z $T_AGENT_TOKEN || $T_AGENT_TOKEN =~ ^[0-9a-f]{64}$ ]] || die "Tunnel $id: invalid AGENT_TOKEN."
     T_MTU=${T_MTU:-auto}; T_ENABLED=${T_ENABLED:-yes}; T_PORTS=${T_PORTS:-all}; T_CREATED=${T_CREATED:-0}
     valid_ip "$T_PEER_IP" && valid_ip "$T_LOCAL_TUN" && valid_ip "$T_PEER_TUN" || die "Tunnel $id: invalid addresses."
     valid_specs "$T_PORTS" && valid_mtu "$T_MTU" && valid_name "$T_NAME" || die "Tunnel $id: invalid ports/MTU/name."
@@ -221,7 +253,7 @@ make_join_code() {
 decode_code() {
     local code=${1// /} body raw
     code=${code//$'\n'/}
-    case $code in SGJ-*|SGI-*|SGT-*) body=${code#SG?-};; *) return 1;; esac
+    case $code in SGJ-*|SGI-*|SGT-*|SGR-*) body=${code#SG?-};; *) return 1;; esac
     [[ $body =~ ^[A-Za-z0-9_-]{8,1200}$ ]] || return 1
     raw=$(b64url_dec "$body") || return 1
     [[ $raw != *$'\n'* ]] || return 1
@@ -232,6 +264,8 @@ decode_code() {
                valid_specs "$J_PORTS" && valid_mtu "$J_MTU";;
         i) IFS='|' read -r _ J_IRAN J_PPORT J_TOKEN J_FP <<< "$raw"
            valid_ip "$J_IRAN" && valid_port "$J_PPORT" && [[ $J_TOKEN =~ ^[0-9a-f]{32}$ && $J_FP =~ ^[0-9a-f]{64}$ ]];;
+        r) IFS='|' read -r _ J_FOREIGN J_PPORT J_TOKEN J_FP J_PORTS <<< "$raw"
+           valid_ip "$J_FOREIGN" && valid_port "$J_PPORT" && [[ $J_TOKEN =~ ^[0-9a-f]{32}$ && $J_FP =~ ^[0-9a-f]{64}$ ]] && valid_specs "$J_PORTS";;
         t) return 0;;
         *) return 1;;
     esac
@@ -315,6 +349,10 @@ tunnel_input_rules() {
     ipt -A "$C_INPUT" -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -p icmp -j ACCEPT
     # Replies to connections this server opens over the tunnel (live test, diagnostics).
     ipt -A "$C_INPUT" -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    # Iran managed by a mother panel: its agent answers only the Foreign tunnel IP (requests are also HMAC-signed).
+    if [[ $ROLE == iran && -n $T_AGENT_TOKEN ]]; then
+        ipt -A "$C_INPUT" -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -p tcp --dport "$AGENT_PORT" -j ACCEPT
+    fi
     if [[ $ROLE == foreign ]]; then
         # Forwarded user traffic arrives addressed to the tunnel IP (v4) or the public IP (v3 Iran / TARGET=public).
         for proto in tcp udp; do
@@ -401,6 +439,8 @@ apply() {
         up=$((up+1))
         log "Tunnel $id ($T_NAME): $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
     done
+    # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
+    [[ $ROLE == iran ]] && ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
     [[ $ROLE == iran ]] && ipt -A "$C_FORWARD" -o "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
     [[ $ROLE == iran ]] && ipt -A "$C_FORWARD" -i "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
     while read -r t p c; do
@@ -572,6 +612,29 @@ WantedBy=multi-user.target
 EOF
     chmod 644 "$UNIT_DIR/$PANEL_SERVICE"
 }
+write_agent_unit() {
+    cat > "$UNIT_DIR/$AGENT_SERVICE" <<EOF
+[Unit]
+Description=SUTAW-Gre agent (remote management by the mother panel)
+After=network-online.target $SERVICE
+[Service]
+ExecStart=/usr/bin/env python3 -I $HELPER agent
+Restart=always
+RestartSec=3
+KillMode=process
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 644 "$UNIT_DIR/$AGENT_SERVICE"
+}
+has_agent() {
+    [[ -f $CONFIG ]] || return 1
+    SUTAW_QUIET=1 load_config
+    [[ $ROLE == iran ]] || return 1
+    local id
+    for id in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$id"; [[ -n $T_AGENT_TOKEN ]] && return 0; done
+    return 1
+}
 validate_core() {
     local candidate=$1
     [[ -f $candidate ]] && grep -Eq '^VERSION="[0-9]+\.[0-9]+\.[0-9]+"$' "$candidate" && grep -q 'SUTAW-Gre' "$candidate" && bash -n "$candidate"
@@ -624,6 +687,7 @@ deploy() (
     if (( old_active )); then systemctl stop "$SERVICE" || :; fi
     install -m 0755 "$backup/candidate" "$INSTALL_PATH.new"
     mv -f "$INSTALL_PATH.new" "$INSTALL_PATH"
+    ln -sfn "$INSTALL_PATH" "$SHORTCUT"
     # Clean any runtime the stop above did not (v2/v3 runtime left up by an in-place file swap).
     "$INSTALL_PATH" stop-runtime >/dev/null
     bash "$INSTALL_PATH" emit-helper > "$HELPER.new"
@@ -642,11 +706,14 @@ deploy() (
     "$INSTALL_PATH" check-config
     write_units
     if [[ -f $PANEL_CONF ]]; then write_panel_unit; fi
+    if "$INSTALL_PATH" has-agent; then write_agent_unit; else rm -f "$UNIT_DIR/$AGENT_SERVICE"; fi
     systemctl daemon-reload
     systemctl reset-failed "$SERVICE" 2>/dev/null || :
     systemctl enable "$SERVICE" >/dev/null 2>&1
     systemctl start "$SERVICE"
     systemctl enable --now "$TIMER" >/dev/null 2>&1
+    if [[ -f $UNIT_DIR/$AGENT_SERVICE ]]; then systemctl enable --now "$AGENT_SERVICE" >/dev/null 2>&1 || warn 'Agent failed to start.'
+    else systemctl disable --now "$AGENT_SERVICE" >/dev/null 2>&1 || :; fi
     committed=1
     ok 'Deployment complete; tunnels started and health timer enabled.'
 )
@@ -711,45 +778,65 @@ ask() { # ask VAR "prompt" default
 confirm() { local a; read -rp "$1 [y/N]: " a || a=''; [[ $a == y || $a == Y ]]; }
 
 # ---------------------------------------------------------------- Iran: setup & tunnels
-setup_iran() (
-    root; deps
-    local src v peer ports name
-    ROLE=iran PUBLIC_IP='' SSH_PORT=$(detect_ssh_port) EXCLUDE_TCP='' EXCLUDE_UDP='' MTU=auto
-    if [[ -f $CONFIG ]]; then
-        load_config
-        [[ $ROLE == iran ]] || die 'This server is configured as Foreign. Remove it first (menu: Uninstall).'
-    fi
-    [[ -n $PUBLIC_IP ]] || PUBLIC_IP=$(default_public_ip)
-    printf '\n%sIran server setup%s\n' "$B" "$N"
-    ask PUBLIC_IP 'Iran public IPv4' "$PUBLIC_IP"
-    ask SSH_PORT 'SSH port (never forwarded)' "$SSH_PORT"
-    ask v 'Extra local TCP ports to keep on Iran (space separated, - clears)' "${EXCLUDE_TCP:--}"; EXCLUDE_TCP=${v/#-/}
-    ask v 'Extra local UDP ports to keep on Iran (space separated, - clears)' "${EXCLUDE_UDP:--}"; EXCLUDE_UDP=${v/#-/}
-    ask MTU 'GRE MTU (auto or number)' "$MTU"
-    EXCLUDE_TCP=$(norm_specs "$EXCLUDE_TCP"); [[ $EXCLUDE_TCP == all ]] && EXCLUDE_TCP=''
-    EXCLUDE_UDP=$(norm_specs "$EXCLUDE_UDP"); [[ $EXCLUDE_UDP == all ]] && EXCLUDE_UDP=''
-    valid_ip "$PUBLIC_IP" || die 'Invalid IPv4.'
-    valid_port "$SSH_PORT" && valid_ports "$EXCLUDE_TCP" && valid_ports "$EXCLUDE_UDP" && valid_mtu "$MTU" || die 'Invalid ports or MTU.'
+detect_wan_defaults() {
+    PUBLIC_IP=${PUBLIC_IP:-$(default_public_ip)}
+    SSH_PORT=${SSH_PORT:-$(detect_ssh_port)}
+    MTU=${MTU:-auto}
+}
+# Never forward the port of the SSH session we are running in.
+keep_session_port() {
     if [[ -n ${SSH_CONNECTION:-} ]]; then
         local cp=${SSH_CONNECTION##* }
         if valid_port "$cp" && [[ $cp != "$SSH_PORT" && " $EXCLUDE_TCP " != *" $cp "* ]]; then
-            EXCLUDE_TCP="${EXCLUDE_TCP:+$EXCLUDE_TCP }$cp"; warn "Keeping current SSH session port $cp on Iran."
+            EXCLUDE_TCP="${EXCLUDE_TCP:+$EXCLUDE_TCP }$cp"; warn "Keeping current SSH session port $cp on this server."
         fi
     fi
+}
+setup_iran() (
+    root; deps
+    local src v c
+    printf '\n%sIran server setup%s\n' "$B" "$N"
+    printf '  1) Standalone: web panel on this Iran server (add Foreign servers with +)\n'
+    printf '  2) Connect to a mother panel on a Foreign server (paste its code)\n'
+    read -rp 'Select [1]: ' c || c=''
+    if [[ ${c:-1} == 2 ]]; then join_cmd; exit; fi
+    ROLE=iran PUBLIC_IP='' SSH_PORT='' EXCLUDE_TCP='' EXCLUDE_UDP='' MTU=auto
+    if [[ -f $CONFIG ]]; then
+        load_config
+        [[ $ROLE == iran ]] || die 'This server is configured as Foreign. Uninstall first (menu option 16).'
+    fi
+    detect_wan_defaults
+    ask PUBLIC_IP 'Iran public IPv4' "$PUBLIC_IP"
+    ask SSH_PORT 'SSH port (never forwarded)' "$SSH_PORT"
+    ask v 'Other local TCP ports to keep on Iran, e.g. "80 443" (Enter = none)' "${EXCLUDE_TCP:--}"; EXCLUDE_TCP=${v/#-/}
+    EXCLUDE_TCP=$(norm_specs "$EXCLUDE_TCP"); [[ $EXCLUDE_TCP == all ]] && EXCLUDE_TCP=''
+    valid_ip "$PUBLIC_IP" || die 'Invalid IPv4.'
+    valid_port "$SSH_PORT" && valid_ports "$EXCLUDE_TCP" && valid_ports "$EXCLUDE_UDP" && valid_mtu "$MTU" || die 'Invalid ports or MTU.'
+    keep_session_port
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     save_global "$STAGE/sutaw-gre.conf"
-    if [[ -z $(tunnel_ids) ]] && confirm 'Add a Foreign server now?'; then
-        ask peer 'Foreign public IPv4' ''
-        ask ports 'Ports to forward (e.g. 2050 2080:443 3000-3100, or all)' 'all'
-        ask name 'Name' 'foreign-1'
-        stage_new_tunnel "$peer" "$ports" "$name"
-    fi
-    confirm 'Apply configuration now?' || exit 0
     src=$(source_file)
     deploy "$src" "$STAGE"
-    show_join_codes
-    ok 'Tip: install the web panel from the menu (option 8) to manage tunnels from a browser.'
+    panel_install --auto
+    summary
 )
+summary() {
+    SUTAW_QUIET=1 load_config
+    local line='──────────────────────────────────────────────────────────────'
+    printf '\n%s%s%s\n' "$G" "$line" "$N"
+    printf '  %s✔ SUTAW-Gre %s is installed%s   (%s server, %s)\n' "$B" "$VERSION" "$N" "$ROLE" "$PUBLIC_IP"
+    printf '%s%s%s\n' "$G" "$line" "$N"
+    if [[ -f $PANEL_CONF ]]; then
+        panel_info
+        if [[ $ROLE == foreign ]]; then
+            printf '  Next: open the panel, press %s+ Add Iran server%s and run the command it gives on each Iran server.\n' "$B" "$N"
+        else
+            printf '  Next: open the panel, press %s+ Add Foreign server%s and run the command it gives on the Foreign server.\n' "$B" "$N"
+        fi
+    fi
+    printf '\n  Open this menu any time by typing:  %s%smdtun%s\n' "$B" "$G" "$N"
+    printf '%s%s%s\n\n' "$G" "$line" "$N"
+}
 # stage_new_tunnel PEER PORTS NAME -> writes $STAGE/tunnels/<id>.conf and sets NEW_ID.
 stage_new_tunnel() {
     local peer=$1 ports name=${3:-} id i
@@ -761,19 +848,70 @@ stage_new_tunnel() {
     for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ $T_PEER_IP != "$peer" ]] || die "A tunnel to $peer already exists (id $i)."; done
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
-    T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
+    T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
-    (
-        tmpconf=$(mktemp -d); cp -a "$TUN_DIR"/. "$tmpconf/" 2>/dev/null || :
-        cp "$STAGE/tunnels/$id.conf" "$tmpconf/"
-        if [[ -f $STAGE/sutaw-gre.conf ]]; then CONFIG=$STAGE/sutaw-gre.conf; fi
-        TUN_DIR=$tmpconf
-        SUTAW_QUIET=1 check_config
-        rm -rf "$tmpconf"
-    ) || die 'Tunnel rejected.'
+    validate_stage || die 'Tunnel rejected.'
     NEW_ID=$id
 }
+# Validate live tunnels + staged changes (stage/tunnels, stage/remove) without touching the system.
+validate_stage() (
+    local tmpconf id
+    tmpconf=$(mktemp -d); cp -a "$TUN_DIR"/. "$tmpconf/" 2>/dev/null || :
+    if [[ -f $STAGE/remove ]]; then while read -r id; do rm -f "$tmpconf/$id.conf"; done < "$STAGE/remove"; fi
+    cp "$STAGE"/tunnels/*.conf "$tmpconf/" 2>/dev/null || :
+    if [[ -f $STAGE/sutaw-gre.conf ]]; then CONFIG=$STAGE/sutaw-gre.conf; fi
+    TUN_DIR=$tmpconf
+    SUTAW_QUIET=1 check_config
+    rm -rf "$tmpconf"
+)
+# tunnel-set-ports ID PORTS [--check]
+tunnel_set_ports() (
+    root; deps; SUTAW_QUIET=1 load_config
+    local id=${1:-} ports check=0
+    ports=$(norm_specs "${2:-}")
+    [[ ${3:-} == --check ]] && check=1
+    valid_id "$id" && [[ -f $TUN_DIR/$id.conf ]] || die 'Unknown tunnel id.'
+    valid_specs "$ports" || die "Invalid ports: $ports (examples: 2050  2080:443  3000-3100  all)"
+    SUTAW_QUIET=1 load_tunnel "$id"
+    T_PORTS=$ports
+    if [[ $ROLE == foreign ]]; then
+        # On Foreign the port list is informational (Iran applies it); no restart needed.
+        (( check )) || save_tunnel "$TUN_DIR/$id.conf"
+        exit 0
+    fi
+    new_stage; trap 'rm -rf "$STAGE"' EXIT
+    save_tunnel "$STAGE/tunnels/$id.conf"
+    validate_stage || die 'Ports rejected.'
+    (( check )) && exit 0
+    deploy "$INSTALL_PATH" "$STAGE" >&2
+    ok "Tunnel $id ports: $ports"
+)
+# Mother panel (Foreign): add a tunnel to an Iran server that redeemed an invite.
+# tunnel-add-managed --peer IP --local-tun A --peer-tun B --ports P --name N --agent-token T
+tunnel_add_managed() (
+    root; deps; SUTAW_QUIET=1 load_config
+    [[ $ROLE == foreign ]] || die 'Managed tunnels are created on the Foreign (mother) server.'
+    local peer='' ltun='' ptun='' ports='all' name='' token='' id i existing=''
+    while (( $# )); do
+        case $1 in
+            --peer) peer=$2;; --local-tun) ltun=$2;; --peer-tun) ptun=$2;; --ports) ports=$2;; --name) name=$2;; --agent-token) token=$2;;
+            *) die "Unknown option $1";;
+        esac
+        shift 2
+    done
+    valid_ip "$peer" && valid_ip "$ltun" && valid_ip "$ptun" && valid_specs "$ports" && valid_name "$name" && [[ $token =~ ^[0-9a-f]{64}$ ]] || die 'Invalid managed tunnel parameters.'
+    for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ $T_PEER_IP == "$peer" ]] && existing=$i; done
+    id=${existing:-$(free_tunnel_id)}
+    new_stage; trap 'rm -rf "$STAGE"' EXIT
+    T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
+    T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
+    save_tunnel "$STAGE/tunnels/$id.conf"
+    validate_stage || die 'Tunnel rejected.'
+    deploy "$INSTALL_PATH" "$STAGE" >&2
+    printf '%s\n' "$id"
+)
+used_nets() { local i; for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; printf '%s,' "${T_LOCAL_TUN%.*}"; done; }
 join_code_for() {
     local id=$1
     SUTAW_QUIET=1 load_tunnel "$id"
@@ -796,7 +934,7 @@ show_join_codes() {
 # tunnel-add [--peer IP] [--ports SPEC] [--name NAME] [--yes] [--code-only]
 tunnel_add() (
     root; deps; SUTAW_QUIET=1 load_config
-    [[ $ROLE == iran ]] || die 'Tunnels are added on the Iran server. On Foreign use: join <code>.'
+    [[ $ROLE == iran ]] || die 'On a Foreign (mother) server add Iran servers from the web panel (+ button).'
     local peer='' ports='' name='' yes=0 code_only=0
     while (( $# )); do
         case $1 in
@@ -867,6 +1005,7 @@ join_cmd() (
         code=$(python3 -I "$helper" redeem "$J_IRAN" "$J_PPORT" "$J_TOKEN" "$J_FP" "$mypub") || die 'Registration failed.'
         decode_code "$code" && [[ $J_TYPE == j ]] || die 'Iran panel returned an invalid code.'
     fi
+    if [[ $J_TYPE == r ]]; then join_mother; exit; fi
     [[ $J_TYPE == j ]] || die 'This is not a join code (test codes are used with: test <code>).'
     ip -o -4 addr show | awk '{split($4,a,"/"); print a[1]}' | grep -Fxq "$J_FOREIGN" ||
         die "This code is for Foreign server $J_FOREIGN, but that IP is not on this server."
@@ -889,7 +1028,7 @@ join_cmd() (
         for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ ${T_LOCAL_TUN%.*} != "${J_FTUN%.*}" ]] || die "Inner subnet ${J_FTUN%.*}.0/30 already used by tunnel $i."; done
     fi
     T_ID=$id T_NAME=iran-$id T_PEER_IP=$J_IRAN T_LOCAL_TUN=$J_FTUN T_PEER_TUN=$J_ITUN T_PORTS=$J_PORTS
-    T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
+    T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=
     save_tunnel "$STAGE/tunnels/$id.conf"
     src=$(source_file)
     deploy "$src" "$STAGE"
@@ -899,20 +1038,77 @@ join_cmd() (
     if [[ ${PROBE%% *} == reachable ]]; then ok "Connected! Tunnel to Iran $J_IRAN is up (latency $(cut -d' ' -f2 <<< "$PROBE") ms)."
     else warn "Tunnel created but Iran $J_IRAN does not answer yet. Make sure the tunnel exists on Iran and GRE (protocol 47) is not blocked."; fi
     ok 'For a full check run "Live tunnel test" on the Iran server and paste its code here.'
+    printf '\n  Open the menu any time by typing:  %s%smdtun%s\n\n' "$B" "$G" "$N"
 )
-setup_foreign() {
-    root
-    printf '\n%sForeign server setup%s\n' "$B" "$N"
-    printf '1) Paste a join code from the Iran server / panel (recommended)\n2) Manual (connect to an older single-tunnel Iran server)\n'
-    local c; read -rp 'Select [1]: ' c
-    if [[ ${c:-1} == 1 ]]; then join_cmd; return; fi
-    local iran foreign itun
-    ask iran 'Iran public IPv4' ''
-    ask foreign 'This Foreign server public IPv4' "$(default_public_ip)"
-    ask itun 'Iran tunnel IP' "$LEGACY_NET.1"
-    valid_ip "$iran" && valid_ip "$foreign" && valid_ip "$itun" && [[ $itun =~ \.1$ ]] || die 'Invalid input.'
-    join_cmd "$(make_join_code "$iran" "$foreign" "$itun" "${itun%.1}.2" all auto)"
+# Iran side of a mother-panel invite (SGR- code): register with the Foreign panel, then build the tunnel.
+join_mother() {
+    local helper resp itun ftun name token src
+    ROLE=iran PUBLIC_IP='' SSH_PORT='' EXCLUDE_TCP='' EXCLUDE_UDP='' MTU=auto
+    if [[ -f $CONFIG ]]; then
+        SUTAW_QUIET=1 load_config
+        [[ $ROLE == iran ]] || die 'This server is configured as Foreign; mother-panel codes are run on Iran servers.'
+    fi
+    detect_wan_defaults
+    valid_ip "$PUBLIC_IP" || die 'Cannot detect this server public IPv4.'
+    keep_session_port
+    new_stage; trap 'rm -rf "$STAGE"' EXIT
+    save_global "$STAGE/sutaw-gre.conf"
+    # Validate the port list against this Iran server first, so nothing is created on Foreign if it would fail here.
+    local existing='' i
+    for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ $T_PEER_IP == "$J_FOREIGN" ]] && existing=$i; done
+    if [[ -n $existing ]]; then printf '%s\n' "$existing" > "$STAGE/remove"; fi
+    stage_new_tunnel "$J_FOREIGN" "$J_PORTS" "mother"
+    log "Registering $PUBLIC_IP with the mother panel at $J_FOREIGN:$J_PPORT ..."
+    helper=$(mktemp); helper_src > "$helper"
+    resp=$(python3 -I "$helper" redeem-iran "$J_FOREIGN" "$J_PPORT" "$J_TOKEN" "$J_FP" "$PUBLIC_IP" "$(used_nets)") || { rm -f "$helper"; die 'Registration failed.'; }
+    rm -f "$helper"
+    read -r itun ftun token name <<< "$resp"
+    valid_ip "$itun" && valid_ip "$ftun" && [[ $token =~ ^[0-9a-f]{64}$ ]] || die 'Mother panel returned invalid data.'
+    [[ -n $name ]] && valid_name "$name" || name=mother
+    SUTAW_QUIET=1 load_tunnel_file "$STAGE/tunnels/$NEW_ID.conf"
+    T_LOCAL_TUN=$itun T_PEER_TUN=$ftun T_AGENT_TOKEN=$token T_NAME=$name
+    save_tunnel "$STAGE/tunnels/$NEW_ID.conf"
+    validate_stage || die 'Tunnel rejected.'
+    src=$(source_file)
+    deploy "$src" "$STAGE"
+    sleep 2
+    SUTAW_QUIET=1 load_config; load_tunnel "$NEW_ID"
+    probe_tunnel 4
+    if [[ ${PROBE%% *} == reachable ]]; then ok "Connected to mother panel server $J_FOREIGN (latency $(cut -d' ' -f2 <<< "$PROBE") ms). Manage it from the panel."
+    else warn "Tunnel created but $J_FOREIGN does not answer yet; check that GRE (protocol 47) is not blocked."; fi
+    printf '\n  Open the menu any time by typing:  %s%smdtun%s\n\n' "$B" "$G" "$N"
 }
+setup_foreign() (
+    root; deps
+    printf '\n%sForeign server setup%s\n' "$B" "$N"
+    printf '  1) Mother panel on this Foreign server: manage many Iran servers from here (recommended)\n'
+    printf '  2) Join an Iran server using a code from its panel / menu\n'
+    printf '  3) Manual: connect to an older single-tunnel Iran server\n'
+    local c src; read -rp 'Select [1]: ' c || c=''
+    case ${c:-1} in
+        2) join_cmd; exit;;
+        3) local iran foreign itun
+           ask iran 'Iran public IPv4' ''
+           ask foreign 'This Foreign server public IPv4' "$(default_public_ip)"
+           ask itun 'Iran tunnel IP' "$LEGACY_NET.1"
+           valid_ip "$iran" && valid_ip "$foreign" && valid_ip "$itun" && [[ $itun =~ \.1$ ]] || die 'Invalid input.'
+           join_cmd "$(make_join_code "$iran" "$foreign" "$itun" "${itun%.1}.2" all auto)"; exit;;
+    esac
+    ROLE=foreign PUBLIC_IP='' SSH_PORT='' EXCLUDE_TCP='' EXCLUDE_UDP='' MTU=auto
+    if [[ -f $CONFIG ]]; then
+        load_config
+        [[ $ROLE == foreign ]] || die 'This server is configured as Iran. Uninstall first (menu option 16).'
+    fi
+    detect_wan_defaults
+    ask PUBLIC_IP 'This Foreign server public IPv4' "$PUBLIC_IP"
+    valid_ip "$PUBLIC_IP" || die 'Invalid IPv4.'
+    new_stage; trap 'rm -rf "$STAGE"' EXIT
+    save_global "$STAGE/sutaw-gre.conf"
+    src=$(source_file)
+    deploy "$src" "$STAGE"
+    panel_install --auto
+    summary
+)
 
 # ---------------------------------------------------------------- live test
 helper_src() { emit_helper | sed "s/__VERSION__/$VERSION/"; }
@@ -939,15 +1135,15 @@ live_test() {
 # ---------------------------------------------------------------- web panel
 panel_install() (
     root; deps; SUTAW_QUIET=1 load_config
-    [[ $ROLE == iran ]] || die 'The web panel runs on the Iran server.'
-    command -v openssl >/dev/null || die 'Missing openssl. Run: bash sutaw-gre.sh deps'
-    local port user pass base salt hash fp
+    local port user pass base salt hash fp auto=0
+    [[ ${1:-} == --auto ]] && auto=1
     if [[ -f $PANEL_CONF ]]; then
-        warn 'Panel already installed; showing its details. Use panel-passwd to reset the password.'
+        (( auto )) && exit 0
+        warn 'Panel already installed; showing its details. Use menu option "Reset panel password" for a new password.'
         panel_info; exit 0
     fi
     port=$((20000 + $(od -An -N2 -tu2 /dev/urandom | tr -d ' ') % 40000))
-    ask port 'Panel port' "$port"
+    (( auto )) || ask port 'Panel port' "$port"
     valid_port "$port" || die 'Invalid port.'
     [[ $port != "$SSH_PORT" ]] || die 'Port is the SSH port.'
     user=admin
@@ -969,7 +1165,8 @@ panel_install() (
     sleep 1
     systemctl is-active --quiet "$PANEL_SERVICE" || die 'Panel failed to start; see: journalctl -u sutaw-gre-panel'
     ok 'Web panel installed.'
-    PANEL_PASS=$pass panel_info
+    printf '%s\n' "$pass" > "$STATE/panel-first-password"; chmod 600 "$STATE/panel-first-password"
+    (( auto )) || PANEL_PASS=$pass panel_info
 )
 panel_info() {
     root; SUTAW_QUIET=1 load_config
@@ -979,7 +1176,8 @@ panel_info() {
     fp=$(openssl x509 -in "$CONF_DIR/panel.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
     printf '\n  %sURL:%s      https://%s:%s/%s/\n' "$B" "$N" "$PUBLIC_IP" "$P_PORT" "$P_BASE"
     printf '  %sUser:%s     %s\n' "$B" "$N" "$P_USER"
-    if [[ -n ${PANEL_PASS:-} ]]; then printf '  %sPassword:%s %s%s%s  (save it now; it is not stored in plain text)\n' "$B" "$N" "$G" "$PANEL_PASS" "$N"; fi
+    if [[ -z ${PANEL_PASS:-} && -f $STATE/panel-first-password ]]; then PANEL_PASS=$(cat "$STATE/panel-first-password"); fi
+    if [[ -n ${PANEL_PASS:-} ]]; then printf '  %sPassword:%s %s%s%s  (shown again with: mdtun -> 3; new one: mdtun -> 4)\n' "$B" "$N" "$G" "$PANEL_PASS" "$N"; fi
     printf '  %sTLS:%s      self-signed, SHA-256 %s\n' "$B" "$N" "$fp"
     printf '  %sYour browser will warn about the self-signed certificate; this is expected.%s\n\n' "$D" "$N"
 }
@@ -990,13 +1188,14 @@ panel_passwd() {
     pass=$(head -c 64 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 16)
     hash=$(PASS=$pass python3 -I -c 'import hashlib,os;s=os.urandom(16);print(s.hex()+"$"+hashlib.pbkdf2_hmac("sha256",os.environ["PASS"].encode(),s,200000).hex())')
     write_kv "$PANEL_CONF" "PORT=$P_PORT" "USER=$P_USER" "HASH=$hash" "BASE=$P_BASE"
+    printf '%s\n' "$pass" > "$STATE/panel-first-password"; chmod 600 "$STATE/panel-first-password"
     systemctl restart "$PANEL_SERVICE"
     PANEL_PASS=$pass panel_info
 }
 panel_remove() {
     root
     systemctl disable --now "$PANEL_SERVICE" 2>/dev/null || :
-    rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"
+    rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$STATE/panel-first-password" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"
     systemctl daemon-reload
     if systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
     ok 'Web panel removed.'
@@ -1016,23 +1215,23 @@ update_core() (
     warn "Downloaded $remote from GitHub."
     [[ ${1:-} == --yes ]] || confirm 'Install downloaded version?' || exit 0
     deploy "$tmp"
-    if [[ -f $PANEL_CONF ]]; then systemctl --no-block try-restart "$PANEL_SERVICE" || :; fi
+    systemctl --no-block try-restart "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :
 )
 upgrade_local() {
     deploy "$(source_file)"
-    if [[ -f $PANEL_CONF ]]; then systemctl --no-block try-restart "$PANEL_SERVICE" || :; fi
+    systemctl --no-block try-restart "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :
 }
 remove_all() {
     root; deps
     [[ ${1:-} == --yes ]] || confirm 'Remove SUTAW-Gre completely (all tunnels, panel, config)?' || return 0
-    systemctl disable --now "$PANEL_SERVICE" 2>/dev/null || :
+    systemctl disable --now "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :
     systemctl disable --now "$TIMER" 2>/dev/null || :
     systemctl stop "$HEALTH_SERVICE" 2>/dev/null || :
     systemctl stop "$SERVICE" 2>/dev/null || :
     stop_runtime
     systemctl disable "$SERVICE" 2>/dev/null || :
-    rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$CONFIG" "$INSTALL_PATH"
-    rm -rf "$CONF_DIR" "$LIB_DIR" "$STATE"
+    rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$UNIT_DIR/$AGENT_SERVICE" "$CONFIG" "$INSTALL_PATH" "$SHORTCUT"
+    rm -rf "$CONF_DIR" "$LIB_DIR" "$STATE" 2>/dev/null || :
     systemctl daemon-reload
     systemctl reset-failed "$SERVICE" 2>/dev/null || :
     ok 'Removed. Shared IPv4 forwarding and unrelated firewall rules were not touched.'
@@ -1045,46 +1244,54 @@ install_deps() {
 }
 banner() {
     printf '\n%s╔══════════════════════════════════════════════╗%s\n' "$C" "$N"
-    printf '%s║%s  %sSUTAW-Gre v%-6s%s  Multi-tunnel GRE manager    %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
+    printf '%s║%s  %sSUTAW-Gre v%-6s%s  Multi-tunnel GRE manager %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
     printf '%s╚══════════════════════════════════════════════╝%s\n' "$C" "$N"
     if [[ -f $CONFIG ]]; then
-        ( SUTAW_QUIET=1 load_config 2>/dev/null && printf '  role: %s%s%s | %s | tunnels: %s | service: %s\n' "$B" "$ROLE" "$N" "$PUBLIC_IP" "$(tunnel_ids | wc -l)" "$(systemctl is-active "$SERVICE" 2>/dev/null || :)" ) || :
+        ( SUTAW_QUIET=1 load_config 2>/dev/null && printf '  %s%s%s server | %s | tunnels: %s | service: %s\n' "$B" "$ROLE" "$N" "$PUBLIC_IP" "$(tunnel_ids | wc -l)" "$(systemctl is-active "$SERVICE" 2>/dev/null || :)" ) || :
+        if [[ -f $PANEL_CONF ]]; then
+            ( SUTAW_QUIET=1 parse_kv "$PANEL_CONF" P_ PORT BASE; SUTAW_QUIET=1 load_config 2>/dev/null; printf '  panel: %shttps://%s:%s/%s/%s\n' "$C" "$PUBLIC_IP" "$P_PORT" "$P_BASE" "$N" ) || :
+        fi
     else
-        printf '  %snot installed yet%s\n' "$D" "$N"
+        printf '  %snot installed yet - choose 1 (Iran) or 2 (Foreign)%s\n' "$D" "$N"
     fi
 }
 menu() {
     root
+    self_install
     banner
     cat <<EOF
 
-  ${B}Setup${N}
-   1) Install / configure Iran server
-   2) Install / join Foreign server (paste code)
-  ${B}Tunnels (Iran)${N}
-   3) Add Foreign server (new tunnel)
-   4) List tunnels and join codes
-   5) Remove a tunnel
+  ${B}Install${N}
+   1) Install Iran server
+   2) Install Foreign server (mother panel / join)
+  ${B}Web panel${N}
+   3) Show panel address, user and password
+   4) Reset panel password
+  ${B}Tunnels${N}
+   5) List tunnels / join commands
+   6) Add Foreign server (Iran only)
+   7) Remove a tunnel
+   8) Change ports of a tunnel
   ${B}Diagnostics${N}
-   6) Live tunnel test (Iran: get code / Foreign: paste code)
-   7) Status
-   8) Web panel (install / show URL)
-   9) Path MTU test
+   9) Live tunnel test (Iran: get code / Foreign: paste code)
+  10) Status
+  11) Path MTU test
   ${B}Service${N}
-  10) Start   11) Stop   12) Restart / repair
-  ${B}Maintenance${N}
-  13) Install prerequisites
-  14) Update from GitHub
-  15) Upgrade from this local file (keep config)
-  16) Uninstall everything
+  12) Restart / repair     13) Stop     14) Update from GitHub
+  15) Upgrade from this local file     16) Uninstall everything
    0) Exit
 EOF
-    local choice; read -rp 'Select: ' choice
+    local choice id p; read -rp 'Select: ' choice || choice=0
     case $choice in
-        1) setup_iran;; 2) setup_foreign;; 3) tunnel_add;; 4) show_join_codes;; 5) tunnel_del;;
-        6) live_test;; 7) status;; 8) panel_install;; 9) probe_mtu;;
-        10) systemctl start "$SERVICE";; 11) systemctl stop "$SERVICE";; 12) systemctl restart "$SERVICE"; status;;
-        13) install_deps;; 14) update_core;; 15) upgrade_local;; 16) remove_all;; 0) return 0;;
+        1) setup_iran;; 2) setup_foreign;;
+        3) if [[ -f $PANEL_CONF ]]; then panel_info; else panel_install; fi;;
+        4) panel_passwd;;
+        5) root; SUTAW_QUIET=1 load_config; list_tunnels; [[ $ROLE == iran ]] && show_join_codes;;
+        6) tunnel_add;; 7) tunnel_del;;
+        8) SUTAW_QUIET=1 load_config; id=$(pick_tunnel ''); ask p 'New ports (e.g. 2050 2080:443, or all)' ''; tunnel_set_ports "$id" "$p";;
+        9) live_test;; 10) status;; 11) probe_mtu;;
+        12) systemctl restart "$SERVICE"; status;; 13) systemctl stop "$SERVICE";;
+        14) update_core;; 15) upgrade_local;; 16) remove_all;; 0) return 0;;
         *) die 'Invalid option.';;
     esac
 }
@@ -1138,6 +1345,8 @@ STATE = os.environ.get("SUTAW_STATE", "/var/lib/sutaw-gre")
 CLI = os.environ.get("SUTAW_CLI", "/usr/local/sbin/sutaw-gre.sh")
 UPDATE_URL = "https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 C_INPUT = "SUTAWG_IN"
+AGENT_PORT = 7420
+MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
 
 TTY = sys.stdout.isatty()
@@ -1186,7 +1395,8 @@ def load_tunnels():
         res.append({"id": tid, "name": t.get("NAME", ""), "peer": t.get("PEER_IP", ""),
                     "local_tun": t.get("LOCAL_TUN", ""), "peer_tun": t.get("PEER_TUN", ""),
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
-                    "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}"})
+                    "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
+                    "agent_token": t.get("AGENT_TOKEN", "")})
     res.sort(key=lambda x: x["id"])
     return res
 
@@ -1781,19 +1991,20 @@ def die(msg):
     sys.exit(1)
 
 
-# ------------------------------------------------------------------ invite redemption (Foreign side)
-def redeem(iran, port, token, fp, my_ip):
+# ------------------------------------------------------------------ invite redemption
+def pinned_post(host, port, fp, path, obj):
+    """POST JSON over TLS to a panel whose certificate SHA-256 is pinned by the invite code."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # verified below by pinned SHA-256 fingerprint from the code
-    body = json.dumps({"token": token, "ip": my_ip}).encode()
-    with socket.create_connection((iran, int(port)), timeout=15) as raw:
+    body = json.dumps(obj).encode()
+    with socket.create_connection((host, int(port)), timeout=15) as raw:
         with ctx.wrap_socket(raw) as s:
             der = s.getpeercert(binary_form=True)
             if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), fp):
                 die("Panel certificate does not match the code (possible interception). Aborting.")
-            s.settimeout(200)
-            s.sendall(b"POST /api/redeem HTTP/1.1\r\nHost: " + iran.encode() + b"\r\nContent-Type: application/json\r\n"
+            s.settimeout(240)
+            s.sendall(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: " + host.encode() + b"\r\nContent-Type: application/json\r\n"
                       b"Content-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
             data = b""
             while True:
@@ -1801,13 +2012,160 @@ def redeem(iran, port, token, fp, my_ip):
                 if not b:
                     break
                 data += b
-    head, _, payload = data.partition(b"\r\n\r\n")
+    _, _, payload = data.partition(b"\r\n\r\n")
     try:
         res = json.loads(payload.decode())
     except ValueError:
         die("Unexpected response from panel.")
     if not res.get("ok"):
         die("Panel refused: " + str(res.get("error", "unknown error")))
+    return res
+
+
+def redeem_iran(foreign, port, token, fp, my_ip, used):
+    """Iran node registers with a master panel on a Foreign server."""
+    res = pinned_post(foreign, port, fp, "/api/redeem-node", {"token": token, "ip": my_ip,
+                      "used": [x for x in used.split(",") if x]})
+    for k in ("itun", "ftun"):
+        if not valid_ip(str(res.get(k, ""))):
+            die("Master panel returned invalid addresses.")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(res.get("agent_token", ""))):
+        die("Master panel returned an invalid token.")
+    name = re.sub(r"[^\w.\-]", "_", str(res.get("name", "")))[:40] or "master"
+    print(res["itun"], res["ftun"], res["agent_token"], name)
+
+
+def sign(token, ts, nonce, body):
+    return hmac.new(bytes.fromhex(token), f"{ts}\n{nonce}\n".encode() + body, hashlib.sha256).hexdigest()
+
+
+def agent_call(t, cmd, timeout=30, **kw):
+    """Master (Foreign) -> Iran node agent, over the tunnel, HMAC-signed with the tunnel's agent token."""
+    body = json.dumps(dict(kw, cmd=cmd)).encode()
+    ts, nonce = str(int(time.time())), secrets.token_hex(12)
+    req = (f"POST /agent HTTP/1.1\r\nHost: {t['peer_tun']}\r\nContent-Type: application/json\r\n"
+           f"X-TS: {ts}\r\nX-Nonce: {nonce}\r\nX-Sig: {sign(t['agent_token'], ts, nonce, body)}\r\n"
+           f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body
+    with socket.create_connection((t["peer_tun"], AGENT_PORT), timeout=8, source_address=(t["local_tun"], 0)) as s:
+        s.settimeout(timeout)
+        s.sendall(req)
+        data = b""
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            data += b
+    _, _, payload = data.partition(b"\r\n\r\n")
+    res = json.loads(payload.decode() or "{}")
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or "node refused")
+    return res
+
+
+def cli_run(*args, timeout=240):
+    r = subprocess.run([CLI] + list(args), capture_output=True, text=True, timeout=timeout, env=dict(os.environ, TERM="dumb"))
+    return r.returncode, r.stdout.strip(), re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + "\n" + r.stderr).strip()
+
+
+def run_agent():
+    """Iran node agent: lets the master panel (on Foreign) read status and manage this node's tunnel to it."""
+    nonces = {}
+    lock = threading.Lock()
+
+    def later(*args):
+        # Changes restart the tunnels (and this very connection), so they run after the reply is sent.
+        def go():
+            time.sleep(1.5)
+            cli_run(*args)
+        threading.Thread(target=go, daemon=True).start()
+
+    class AgentHandler(BaseHTTPRequestHandler):
+        server_version = "SUTAW-agent"
+        sys_version = ""
+        timeout = 30
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def reply(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            ip = self.client_address[0]
+            local = self.connection.getsockname()[0]
+            t = next((x for x in load_tunnels() if x["peer_tun"] == ip and x["local_tun"] == local and x["agent_token"]), None)
+            n = int(self.headers.get("Content-Length") or 0)
+            if t is None or self.path != "/agent" or n > 65536:
+                return self.reply(403, {"ok": False, "error": "forbidden"})
+            body = self.rfile.read(n)
+            ts, nonce, sig = self.headers.get("X-TS", ""), self.headers.get("X-Nonce", ""), self.headers.get("X-Sig", "")
+            now = time.time()
+            if not ts.isdigit() or abs(now - int(ts)) > 120 or not re.fullmatch(r"[0-9a-f]{24}", nonce) or \
+                    not hmac.compare_digest(sign(t["agent_token"], ts, nonce, body), sig):
+                return self.reply(403, {"ok": False, "error": "bad signature"})
+            with lock:
+                for k in [k for k, v in nonces.items() if now - v > 300]:
+                    nonces.pop(k)
+                if nonce in nonces:
+                    return self.reply(403, {"ok": False, "error": "replay"})
+                nonces[nonce] = now
+            try:
+                req = json.loads(body.decode())
+                cmd = req.get("cmd")
+                if cmd == "status":
+                    g = load_global()
+                    return self.reply(200, {"ok": True, "version": HELPER_VERSION, "ports": t["ports"], "public_ip": g["public_ip"],
+                                            "hostname": socket.gethostname()})
+                if cmd == "set_ports":
+                    ports = str(req.get("ports", "")).strip()
+                    rc, _, msg = cli_run("tunnel-set-ports", str(t["id"]), ports, "--check")
+                    if rc != 0:
+                        return self.reply(400, {"ok": False, "error": re.sub(r"^Tunnel \d+: ", "", last_error(msg))})
+                    later("tunnel-set-ports", str(t["id"]), ports)
+                    return self.reply(200, {"ok": True})
+                if cmd == "remove":
+                    later("tunnel-del", str(t["id"]), "--yes")
+                    return self.reply(200, {"ok": True})
+                if cmd == "test_start":
+                    os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
+                    status = os.path.join(STATE, "tests", f"{t['id']}.json")
+                    try:
+                        os.unlink(status)
+                    except OSError:
+                        pass
+                    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "testserver", str(t["id"]),
+                                      "--status", status, "--quiet", "--timeout", "300"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    for _ in range(60):
+                        try:
+                            with open(status) as f:
+                                d = json.load(f)
+                            if d.get("code"):
+                                return self.reply(200, {"ok": True, "code": d["code"]})
+                        except (OSError, ValueError):
+                            pass
+                        time.sleep(0.1)
+                    return self.reply(500, {"ok": False, "error": "test service did not start on Iran"})
+                return self.reply(400, {"ok": False, "error": "unknown command"})
+            except (ValueError, subprocess.TimeoutExpired) as e:
+                return self.reply(400, {"ok": False, "error": str(e)})
+
+    class AgentServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = AgentServer(("0.0.0.0", AGENT_PORT), AgentHandler)
+    print(f"SUTAW-Gre agent listening on :{AGENT_PORT}", flush=True)
+    srv.serve_forever()
+
+
+def redeem(iran, port, token, fp, my_ip):
+    res = pinned_post(iran, port, fp, "/api/redeem", {"token": token, "ip": my_ip})
     print(res["code"])
 
 
@@ -1827,6 +2185,7 @@ class Panel:
         self.cli_lock = threading.Lock()
         self.samples = {}
         self.server_info = {}
+        self.remote = {}
         self.cert = os.path.join(CONF_DIR, "panel.crt")
         with open(self.cert) as f:
             self.fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
@@ -1887,8 +2246,12 @@ class Panel:
         os.chmod(tmp, 0o600)
         os.replace(tmp, INVITES)
 
-    def invite_code(self, token):
+    def invite_code(self, token, item=None):
         g = load_global()
+        if g["role"] == "foreign":
+            # Master on Foreign: the code is run on an Iran node and carries the port list for it.
+            ports = (item or {}).get("ports", "all")
+            return "SGR-" + b64e("|".join(["r", g["public_ip"], str(self.port), token, self.fp, ports]))
         return "SGI-" + b64e("|".join(["i", g["public_ip"], str(self.port), token, self.fp]))
 
     # --- sampler
@@ -1923,6 +2286,16 @@ class Panel:
                     if tid not in {t["id"] for t in tunnels}:
                         self.samples.pop(tid, None)
                 self.server_info = self.collect_server()
+                if load_global()["role"] == "foreign":
+                    self._tick = getattr(self, "_tick", 0) + 1
+                    if self._tick % 10 == 1:
+                        for t in tunnels:
+                            if t["agent_token"] and self.samples.get(t["id"], {}).get("last_rtt") is not None:
+                                try:
+                                    r = agent_call(t, "status", timeout=5)
+                                    self.remote[t["id"]] = {"hostname": r.get("hostname"), "version": r.get("version"), "ports": r.get("ports")}
+                                except Exception:
+                                    pass
             except Exception as e:  # keep sampling no matter what
                 print("sampler:", e, file=sys.stderr)
             time.sleep(3)
@@ -1970,9 +2343,11 @@ class Panel:
                             rtt_hist=list(s.get("rtt", [])), rx_hist=list(s.get("rx_rate", [])),
                             tx_hist=list(s.get("tx_rate", [])), rx=s.get("rx"), tx=s.get("tx"),
                             loss=(100.0 * sum(loss) / len(loss)) if loss else None,
-                            join=self.join_command_for(t, g)))
+                            join=self.join_command_for(t, g) if g["role"] == "iran" else None,
+                            managed=bool(t["agent_token"]), agent_token=None,
+                            remote=self.remote.get(t["id"])))
         inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"),
-                "expires": v.get("expires"), "command": self.join_command(self.invite_code(k))}
+                "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
                for k, v in sorted(self.load_invites().items(), key=lambda kv: kv[1].get("created", 0))]
         return {"server": dict(self.server_info, public_ip=g["public_ip"], role=g["role"],
                                ssh_port=g["ssh_port"], panel_port=self.port),
@@ -1986,7 +2361,40 @@ class Panel:
         raw = "|".join(["j", g["public_ip"], t["peer"], t["local_tun"], t["peer_tun"], t["ports"], "auto"])
         return self.join_command("SGJ-" + b64e(raw))
 
+    def start_test_auto(self, t):
+        """Master on Foreign: start the test server on the Iran node through its agent, then run the client here."""
+        os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
+        status = os.path.join(STATE, "tests", f"{t['id']}.json")
+
+        def write(**kw):
+            kw.update(tunnel=t["id"], updated=int(time.time()), auto=True)
+            tmp = status + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(kw, f)
+            os.replace(tmp, status)
+
+        def run():
+            try:
+                code = agent_call(t, "test_start", timeout=20)["code"]
+                write(state="running")
+                r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "testclient", code, "--json"],
+                                   capture_output=True, text=True, timeout=240)
+                lines = [l for l in r.stdout.splitlines() if l.startswith("{")]
+                if not lines:
+                    raise RuntimeError(r.stderr.strip() or "test client failed")
+                write(state="done", result=json.loads(lines[-1]))
+            except Exception as e:  # report any failure in the UI
+                write(state="error", error=f"Iran node did not respond: {e}")
+        write(state="running")
+        threading.Thread(target=run, daemon=True).start()
+        return {"state": "running", "auto": True}
+
     def start_test(self, tid):
+        t = get_tunnel(tid)
+        if load_global()["role"] == "foreign":
+            if not t or not t["agent_token"]:
+                return {"state": "error", "error": "this tunnel was joined from an Iran panel; run the test from the Iran side"}
+            return self.start_test_auto(t)
         os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
         status = os.path.join(STATE, "tests", f"{tid}.json")
         pidf = status + ".pid"
@@ -2130,6 +2538,8 @@ def run_panel():
             try:
                 if path == "/api/redeem":
                     return self.redeem(ip)
+                if path == "/api/redeem-node":
+                    return self.redeem_node(ip)
                 r = self.route()
                 if r is None:
                     return self.send_error(404)
@@ -2166,13 +2576,28 @@ def run_panel():
                     tok = secrets.token_hex(16)
                     inv[tok] = {"ports": ports, "name": name, "created": time.time(), "expires": time.time() + 86400}
                     panel.save_invites(inv)
-                    return self.send_json(200, {"ok": True, "command": Panel.join_command(panel.invite_code(tok))})
+                    return self.send_json(200, {"ok": True, "command": Panel.join_command(panel.invite_code(tok, inv[tok]))})
                 m = re.fullmatch(r"/api/tunnels/(\d+)/test", r)
                 if m:
                     tid = int(m.group(1))
                     if not get_tunnel(tid):
                         return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
                     return self.send_json(200, panel.start_test(tid))
+                m = re.fullmatch(r"/api/tunnels/(\d+)/ports", r)
+                if m:
+                    t = get_tunnel(int(m.group(1)))
+                    ports = re.sub(r"[,\s]+", " ", str(b.get("ports", "")).strip()) or "all"
+                    if not t:
+                        return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
+                    if load_global()["role"] == "foreign":
+                        if not t["agent_token"]:
+                            return self.send_json(400, {"ok": False, "error": "ports of this tunnel are set on the Iran panel"})
+                        try:
+                            agent_call(t, "set_ports", ports=ports)
+                        except Exception as e:
+                            return self.send_json(400, {"ok": False, "error": str(e)})
+                    rc, _, msg = panel.cli("tunnel-set-ports", str(t["id"]), ports)
+                    return self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
                 if r == "/api/service/restart":
                     rc, _, msg = panel.cli("restart")
                     return self.send_json(200 if rc == 0 else 500, {"ok": rc == 0, "error": last_error(msg)})
@@ -2190,6 +2615,12 @@ def run_panel():
                 return
             m = re.fullmatch(r"/api/tunnels/(\d+)", r)
             if m:
+                t = get_tunnel(int(m.group(1)))
+                if t and t["agent_token"] and load_global()["role"] == "foreign":
+                    try:
+                        agent_call(t, "remove", timeout=10)
+                    except Exception:
+                        pass  # node offline: remove locally anyway
                 rc, _, msg = panel.cli("tunnel-del", m.group(1), "--yes")
                 return self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
             m = re.fullmatch(r"/api/invites/([0-9a-f]{8})", r)
@@ -2224,6 +2655,44 @@ def run_panel():
                 return self.send_json(400, {"ok": False, "error": last_error(msg)})
             return self.send_json(200, {"ok": True, "code": out.splitlines()[-1].strip()})
 
+    def _redeem_node(self, ip):
+        if panel.rate_limited(ip):
+            return self.send_json(429, {"ok": False, "error": "too many attempts"})
+        if load_global()["role"] != "foreign":
+            return self.send_json(400, {"ok": False, "error": "this panel is not a Foreign master"})
+        b = self.body()
+        tok, claimed = str(b.get("token", "")), str(b.get("ip", ""))
+        used = {str(x) for x in (b.get("used") or []) if isinstance(x, str)}
+        inv = panel.load_invites()
+        if tok not in inv:
+            panel.note_fail(ip)
+            return self.send_json(403, {"ok": False, "error": "invalid or expired invite code"})
+        if claimed != ip or not valid_ip(ip):
+            return self.send_json(400, {"ok": False, "error": f"source address {ip} does not match {claimed} (NAT is not supported)"})
+        mine = {t["local_tun"].rsplit(".", 1)[0] for t in load_tunnels() if t["peer"] != ip}
+        existing = next((t for t in load_tunnels() if t["peer"] == ip), None)
+        if existing and existing["local_tun"].rsplit(".", 1)[0] not in used:
+            net = existing["local_tun"].rsplit(".", 1)[0]
+        else:
+            net = next((f"{MOTHER_NET}.{x}" for x in range(1, 255) if f"{MOTHER_NET}.{x}" not in mine | used), None)
+        if not net:
+            return self.send_json(400, {"ok": False, "error": "no free tunnel subnet"})
+        item = inv.pop(tok)
+        panel.save_invites(inv)
+        agent_token = secrets.token_hex(32)
+        name = item.get("name") or ""
+        args = ["tunnel-add-managed", "--peer", ip, "--local-tun", net + ".2", "--peer-tun", net + ".1",
+                "--ports", item.get("ports", "all"), "--name", name or f"iran-{ip.rsplit('.', 1)[1]}", "--agent-token", agent_token]
+        rc, _, msg = panel.cli(*args)
+        if rc != 0:
+            inv = panel.load_invites()
+            inv[tok] = item
+            panel.save_invites(inv)
+            return self.send_json(400, {"ok": False, "error": last_error(msg)})
+        return self.send_json(200, {"ok": True, "itun": net + ".1", "ftun": net + ".2", "agent_token": agent_token,
+                                    "name": name or "master"})
+    Handler.redeem_node = _redeem_node
+
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
@@ -2254,9 +2723,13 @@ def run_panel():
 
 def last_error(msg):
     lines = [l for l in msg.splitlines() if l.strip()]
-    for l in reversed(lines):
-        if l.startswith("[x]") or l.startswith("[!]"):
-            return l[3:].strip()
+    errs = [l[3:].strip() for l in lines if l.startswith("[x]") or l.startswith("[!]")]
+    # The last line is often a generic "... rejected." summary; the line before it says why.
+    specific = [e for e in errs if not re.fullmatch(r"\w+ rejected\.", e)]
+    if specific:
+        return specific[-1]
+    if errs:
+        return errs[-1]
     return lines[-1] if lines else ""
 
 
@@ -2330,12 +2803,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     <section class="section-head">
       <div>
-        <h2>تانل‌ها</h2>
-        <p class="muted">هر تانل یک سرور خارج است. پورت‌های انتخاب‌شده از IP ایران به همان سرور خارج می‌روند.</p>
+        <h2 id="sec-title">نودها و تانل‌ها</h2>
+        <p class="muted" id="sec-help">این پنل مستر است. هر سروری که با کد وصل شود یک نود است و پورت‌های انتخاب‌شده از IP ایران به سرور خارج می‌روند.</p>
       </div>
       <button class="btn btn-primary" id="add-btn">
         <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
-        افزودن سرور خارج</button>
+        <span id="add-btn-text">افزودن سرور خارج</span></button>
     </section>
 
     <section id="invites" class="invites"></section>
@@ -2344,9 +2817,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div class="empty-icon">
         <svg viewBox="0 0 64 64"><circle cx="16" cy="40" r="7" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="48" cy="24" r="7" fill="none" stroke="currentColor" stroke-width="3"/><path d="M22 37c8-4 12-8 20-10" stroke="currentColor" stroke-width="3" stroke-dasharray="4 5" fill="none"/></svg>
       </div>
-      <h3>هنوز تانلی ساخته نشده</h3>
-      <p class="muted">با دکمه + یک کد اتصال بسازید و روی سرور خارج اجرا کنید.</p>
-      <button class="btn btn-primary" id="empty-add">+ افزودن اولین سرور خارج</button>
+      <h3>هنوز نودی وصل نشده</h3>
+      <p class="muted">با دکمه + یک کد اتصال بسازید و دستورش را روی سرور دیگر اجرا کنید.</p>
+      <button class="btn btn-primary" id="empty-add">+ افزودن اولین نود</button>
     </div>
   </main>
   <button class="fab" id="fab" aria-label="افزودن سرور خارج"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
@@ -2357,13 +2830,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <div class="modal hidden" id="add-modal" role="dialog" aria-modal="true" aria-labelledby="add-title">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="add-title">افزودن سرور خارج</h3>
+      <h3 id="add-title">افزودن نود</h3>
       <button class="icon-btn" data-close aria-label="بستن">✕</button>
     </div>
     <div id="add-form-wrap">
       <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="invite" role="tab">کد دعوت (خودکار)</button>
-        <button class="tab" data-tab="ip" role="tab">با آی‌پی سرور خارج</button>
+        <button class="tab active" data-tab="invite" role="tab">کد اتصال (خودکار)</button>
+        <button class="tab" data-tab="ip" role="tab" id="tab-ip">با آی‌پی سرور خارج</button>
       </div>
       <p class="muted small tab-help" id="tab-help-invite">یک دستور می‌گیرید؛ روی سرور خارج اجرا کنید. سرور خارج خودش آی‌پی‌اش را اعلام می‌کند و تانل ساخته می‌شود. اعتبار کد: ۲۴ ساعت، یک‌بار مصرف.</p>
       <p class="muted small tab-help hidden" id="tab-help-ip">تانل همین الان روی ایران ساخته می‌شود؛ دستور را روی سرور خارج اجرا کنید تا طرف دیگر هم وصل شود.</p>
@@ -2389,7 +2862,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     </div>
     <div id="add-result" class="hidden">
       <div class="success-mark"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-      <p class="center">این دستور را روی <b>سرور خارج</b> (با دسترسی root) اجرا کنید:</p>
+      <p class="center">این دستور را روی <b id="add-target">سرور خارج</b> (با دسترسی root) اجرا کنید:</p>
       <div class="code-box"><code id="add-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="add-cmd">کپی</button></div>
       <p class="muted small center" id="add-note"></p>
       <div class="modal-actions"><button class="btn btn-ghost" data-close>بستن</button></div>
@@ -2405,11 +2878,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <button class="icon-btn" data-close aria-label="بستن">✕</button>
     </div>
     <div id="test-wait">
-      <ol class="steps">
+      <ol class="steps" id="test-steps">
         <li>سرویس تست روی سرور ایران آماده است.</li>
         <li>این دستور را روی سرور خارج اجرا کنید (یا از منوی اسکریپت گزینه «Live tunnel test» را بزنید و کد را بدهید):</li>
       </ol>
-      <div class="code-box"><code id="test-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="test-cmd">کپی</button></div>
+      <div class="code-box" id="test-cmdbox"><code id="test-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="test-cmd">کپی</button></div>
       <div class="waiting"><span class="spinner"></span><span id="test-state">در انتظار اجرای تست روی سرور خارج...</span></div>
     </div>
     <div id="test-result" class="hidden">
@@ -2429,6 +2902,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="code-box"><code id="code-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="code-cmd">کپی</button></div>
     <p class="muted small">اجرای دوباره این دستور روی همان سرور امن است و تنظیمات را به‌روز می‌کند.</p>
     <div class="modal-actions"><button class="btn btn-ghost" data-close>بستن</button></div>
+  </div>
+</div>
+
+<!-- Ports modal -->
+<div class="modal hidden" id="ports-modal" role="dialog" aria-modal="true" aria-labelledby="ports-title">
+  <div class="modal-card modal-sm">
+    <div class="modal-head"><h3 id="ports-title">ویرایش پورت‌ها</h3><button class="icon-btn" data-close aria-label="بستن">✕</button></div>
+    <form id="ports-form">
+      <label class="field"><span>پورت‌ها</span><input id="p-ports" dir="ltr" placeholder="2050  2080:443  3000-3100  یا all"></label>
+      <div class="hint">با ذخیره، تانل‌های سرور ایران چند لحظه دوباره راه‌اندازی می‌شوند.</div>
+      <div id="ports-err" class="form-err"></div>
+      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>انصراف</button><button type="submit" class="btn btn-primary" id="ports-save">ذخیره</button></div>
+    </form>
   </div>
 </div>
 
@@ -2641,6 +3127,7 @@ input:disabled{opacity:.4}
 APP_JS = r"""(function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
+  var role = "iran", portsTunnel = null;
   var state = null, pollTimer = null, testTimer = null, testTunnel = null, pendingDelete = null, addTab = "invite", portMode = "list";
   var fa = new Intl.NumberFormat("fa-IR");
 
@@ -2734,8 +3221,25 @@ APP_JS = r"""(function () {
     });
   }
 
+  function applyRole(r) {
+    if (r === role && document.body.dataset.role) return;
+    role = r; document.body.dataset.role = r;
+    var f = r === "foreign";
+    $("add-btn-text").textContent = f ? "افزودن سرور ایران (نود)" : "افزودن سرور خارج (نود)";
+    $("fab").setAttribute("aria-label", $("add-btn-text").textContent);
+    $("tab-ip").classList.toggle("hidden", f);
+    $("add-target").textContent = f ? "سرور ایران" : "سرور خارج";
+    $("tab-help-invite").textContent = f
+      ? "یک دستور می‌گیرید؛ روی سرور ایران اجرا کنید. سرور ایران به‌عنوان نود به این مستر وصل می‌شود و پورت‌های زیر روی آن فعال می‌شود. اعتبار: ۲۴ ساعت، یک‌بار مصرف."
+      : "یک دستور می‌گیرید؛ روی سرور خارج اجرا کنید. سرور خارج خودش آی‌پی‌اش را اعلام می‌کند و تانل ساخته می‌شود. اعتبار: ۲۴ ساعت، یک‌بار مصرف.";
+    $("sec-help").textContent = f
+      ? "این سرور خارج مستر است. هر سرور ایران با کد اتصال نود می‌شود؛ پورت‌ها، تست و حذف از همین‌جا انجام می‌شود."
+      : "این سرور ایران مستر است. هر سرور خارج با کد اتصال نود می‌شود و پورت‌های انتخاب‌شده از IP ایران به آن می‌روند.";
+  }
+
   function render() {
     var s = state, srv = s.server || {};
+    applyRole(srv.role || "iran");
     var online = s.tunnels.filter(function (t) { return t.status === "online"; });
     $("st-online").textContent = online.length;
     $("st-total").textContent = s.tunnels.length;
@@ -2753,7 +3257,7 @@ APP_JS = r"""(function () {
     $("st-mem").textContent = srv.mem_total ? "RAM " + Math.round(100 * srv.mem_used / srv.mem_total) + "%" : "RAM —";
     $("st-up").textContent = "آپتایم " + dur(srv.uptime);
     $("ver").textContent = "v" + (srv.version || "");
-    $("hdr-sub").textContent = (srv.hostname || "سرور ایران") + " · ایران";
+    $("hdr-sub").textContent = (srv.hostname || "") + " · مستر " + (role === "foreign" ? "(خارج)" : "(ایران)");
     var pill = $("svc-pill"), active = srv.service === "active";
     pill.className = "pill " + (active ? "ok" : "bad");
     $("svc-text").textContent = active ? "سرویس فعال" : "سرویس متوقف";
@@ -2781,9 +3285,9 @@ APP_JS = r"""(function () {
       var dot = el("span", "dot warn");
       var g = el("div", "grow");
       var title = el("div", null);
-      var b = el("b", null, inv.name || "سرور خارج جدید");
+      var b = el("b", null, inv.name || "نود جدید");
       title.appendChild(b);
-      title.appendChild(document.createTextNode("  — در انتظار اتصال سرور خارج"));
+      title.appendChild(document.createTextNode(role === "foreign" ? "  — در انتظار اتصال سرور ایران" : "  — در انتظار اتصال سرور خارج"));
       var ports = el("div", "muted small", "پورت‌ها: ");
       ports.appendChild(el("bdi", null, inv.ports === "all" ? "همه" : inv.ports));
       var cb = el("div", "code-box");
@@ -2806,14 +3310,15 @@ APP_JS = r"""(function () {
     c.dataset.id = t.id;
     c.innerHTML =
       '<div class="tcard-head"><div><div class="tname"><span class="n"></span><span class="tid"></span></div><div class="tpeer"></div></div><span class="status"><i class="dot"></i><span class="st"></span></span></div>' +
-      '<div class="route"><div class="node"><b>IRAN</b><small class="r-l"></small></div><div class="line"></div><div class="node"><b>FOREIGN</b><small class="r-p"></small></div></div>' +
+      '<div class="route"><div class="node"><b>IRAN</b><small class="r-i"></small></div><div class="line"></div><div class="node"><b>FOREIGN</b><small class="r-f"></small></div></div>' +
       '<div class="chips"></div>' +
       '<div class="tmetrics"><div><div class="m-label">تاخیر</div><div class="m-val"><span class="rtt"></span> <small>ms</small></div><svg class="spark" viewBox="0 0 120 42" preserveAspectRatio="none"></svg></div>' +
       '<div><div class="m-label">↓ دریافت</div><div class="m-val rx"></div><div class="m-label tot-rx"></div></div>' +
       '<div><div class="m-label">↑ ارسال</div><div class="m-val tx"></div><div class="m-label tot-tx"></div></div></div>' +
-      '<div class="tactions"><button class="btn btn-ghost btn-sm a-test">تست لحظه‌ای</button><button class="btn btn-ghost btn-sm a-code">دستور اتصال</button><button class="btn btn-ghost btn-sm btn-del a-del" aria-label="حذف">حذف</button></div>';
+      '<div class="tactions"><button class="btn btn-ghost btn-sm a-test">تست لحظه‌ای</button><button class="btn btn-ghost btn-sm a-ports">پورت‌ها</button><button class="btn btn-ghost btn-sm a-code">دستور اتصال</button><button class="btn btn-ghost btn-sm btn-del a-del" aria-label="حذف">حذف</button></div>';
     c.querySelector(".a-test").addEventListener("click", function () { startTest(+c.dataset.id); });
     c.querySelector(".a-code").addEventListener("click", function () { showCode(+c.dataset.id); });
+    c.querySelector(".a-ports").addEventListener("click", function () { editPorts(+c.dataset.id); });
     c.querySelector(".a-del").addEventListener("click", function () { askDelete(+c.dataset.id); });
     return c;
   }
@@ -2823,13 +3328,17 @@ APP_JS = r"""(function () {
     c.className = "tcard " + t.status;
     c.querySelector(".n").textContent = t.name || ("تانل " + t.id);
     c.querySelector(".tid").textContent = "#" + t.id + " · " + t.iface;
-    c.querySelector(".tpeer").textContent = t.peer;
     var st = c.querySelector(".status");
     st.className = "status " + t.status;
     st.querySelector(".dot").className = "dot " + (t.status === "online" ? "ok" : t.status === "disabled" ? "" : "bad");
     st.querySelector(".st").textContent = statusText[t.status] || t.status;
-    c.querySelector(".r-l").textContent = t.local_tun;
-    c.querySelector(".r-p").textContent = t.peer_tun;
+    var f = role === "foreign";
+    c.querySelector(".r-i").textContent = f ? t.peer_tun : t.local_tun;
+    c.querySelector(".r-f").textContent = f ? t.local_tun : t.peer_tun;
+    c.querySelector(".a-code").classList.toggle("hidden", !t.join);
+    c.querySelector(".a-ports").classList.toggle("hidden", f && !t.managed);
+    var rem = t.remote && t.remote.hostname ? " · " + t.remote.hostname : "";
+    c.querySelector(".tpeer").textContent = t.peer + rem;
     var chips = c.querySelector(".chips");
     var sig = t.ports;
     if (chips.dataset.sig !== sig) {
@@ -2933,7 +3442,7 @@ APP_JS = r"""(function () {
     var name = $("f-name").value.trim();
     $("add-err").textContent = "";
     if (portMode === "list" && !/^(\d+(-\d+|:\d+)?)( \d+(-\d+|:\d+)?)*$/.test(ports)) {
-      $("add-err").textContent = "پورت‌ها را درست وارد کنید؛ مثال: 2050 2080:443 3000-3100";
+      $("add-err").textContent = "پورت‌ها را درست وارد کنید؛ مثال: \u20662050 2080:443 3000-3100\u2069";
       return;
     }
     var req;
@@ -2967,6 +3476,27 @@ APP_JS = r"""(function () {
     openModal("code-modal");
   }
 
+  // ports
+  function editPorts(id) {
+    var t = (state.tunnels || []).filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    portsTunnel = id;
+    $("p-ports").value = t.ports;
+    $("ports-err").textContent = "";
+    openModal("ports-modal");
+    setTimeout(function () { $("p-ports").focus(); }, 50);
+  }
+  $("ports-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var v = $("p-ports").value.replace(/[،,]/g, " ").replace(/\s+/g, " ").trim().toLowerCase() || "all";
+    if (v !== "all" && !/^(\d+(-\d+|:\d+)?)( \d+(-\d+|:\d+)?)*$/.test(v)) { $("ports-err").textContent = "فرمت پورت‌ها درست نیست"; return; }
+    var b = $("ports-save"); b.disabled = true; b.textContent = "در حال ذخیره...";
+    api("POST", "api/tunnels/" + portsTunnel + "/ports", { ports: v }).then(function () {
+      toast("پورت‌ها ذخیره شد", "ok"); closeModal($("ports-modal")); setTimeout(refresh, 2500);
+    }).catch(function (err) { $("ports-err").textContent = err.message; })
+      .then(function () { b.disabled = false; b.textContent = "ذخیره"; });
+  });
+
   // delete
   function askDelete(id) {
     var t = (state.tunnels || []).filter(function (x) { return x.id === id; })[0];
@@ -2997,7 +3527,10 @@ APP_JS = r"""(function () {
     $("test-wait").classList.remove("hidden");
     $("test-result").classList.add("hidden");
     $("test-cmd").textContent = "...";
-    $("test-state").textContent = "در حال آماده‌سازی سرویس تست روی سرور ایران...";
+    var auto = role === "foreign";
+    $("test-steps").classList.toggle("hidden", auto);
+    $("test-cmdbox").classList.toggle("hidden", auto);
+    $("test-state").textContent = auto ? "در حال تست کامل بین دو سرور (حدود ۳۰ ثانیه)..." : "در حال آماده‌سازی سرویس تست روی سرور ایران...";
     openModal("test-modal");
     api("POST", "api/tunnels/" + id + "/test", {}).then(function (d) {
       if (d.state === "error") throw new Error(d.error || "خطا در شروع تست");
@@ -3013,7 +3546,8 @@ APP_JS = r"""(function () {
   function showTestStatus(d) {
     if (d.command) $("test-cmd").textContent = d.command;
     if (d.state === "waiting") $("test-state").textContent = "در انتظار اجرای تست روی سرور خارج...";
-    else if (d.state === "running") $("test-state").textContent = "سرور خارج وصل شد؛ در حال تست پینگ، UDP، MTU و سرعت...";
+    else if (d.state === "running") $("test-state").textContent = d.auto ? "در حال تست پینگ، UDP، MTU، سرعت و مسیر کاربر..." : "سرور خارج وصل شد؛ در حال تست پینگ، UDP، MTU و سرعت...";
+    else if (d.state === "error") { $("test-state").textContent = d.error || "خطا در تست"; stopTest(); }
     else if (d.state === "expired" || d.state === "cancelled") { $("test-state").textContent = "زمان تست تمام شد. دوباره امتحان کنید."; stopTest(); }
     else if (d.state === "done" && d.result) { stopTest(); renderResult(d.result); }
   }
@@ -3108,6 +3642,12 @@ def main(argv):
     if cmd == "redeem":
         redeem(*argv[2:7])
         return
+    if cmd == "redeem-iran":
+        redeem_iran(*argv[2:8])
+        return
+    if cmd == "agent":
+        run_agent()
+        return
     if cmd == "panel":
         run_panel()
         return
@@ -3123,13 +3663,16 @@ main() {
     case ${1:-menu} in
         menu) menu;; apply) apply;; stop-runtime) stop_runtime;; health) health;; status) status;;
         check-config) check_config;; mtu-test) probe_mtu "${2:-}";;
-        deps) install_deps;; install-iran) setup_iran;; install-foreign) setup_foreign;;
-        join) join_cmd "${2:-}";;
+        deps) install_deps;; install-iran) self_install; setup_iran;; install-foreign) self_install; setup_foreign;;
+        join) self_install; join_cmd "${2:-}";;
+        tunnel-set-ports) tunnel_set_ports "${2:-}" "${3:-}" "${4:-}";;
+        tunnel-add-managed) shift; tunnel_add_managed "$@";;
+        has-agent) has_agent;;
         tunnel-add) shift; tunnel_add "$@";; tunnel-del) tunnel_del "${2:-}" "${3:-}";;
         tunnels) root; SUTAW_QUIET=1 load_config; list_tunnels;; codes) show_join_codes "${2:-}";;
         join-code) root; SUTAW_QUIET=1 load_config; join_code_for "${2:-}"; echo;;
         test) live_test "${2:-}";;
-        panel-install) panel_install;; panel-info) panel_info;; panel-passwd) panel_passwd;; panel-remove) panel_remove;;
+        panel-install) panel_install "${2:-}";; panel-info) panel_info;; panel-passwd) panel_passwd;; panel-remove) panel_remove;;
         emit-helper) helper_src;;
         upgrade-local) upgrade_local;; update) update_core "${2:-}";; remove) remove_all "${2:-}";;
         start|stop|restart) root; systemctl "$1" "$SERVICE";;
