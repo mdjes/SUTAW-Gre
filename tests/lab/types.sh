@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Every tunnel type on two servers: switch both ends, ping, send $MB (20) MB, and run it as a probe next to another type.
-# types.sh [type...]   Needs: lab.sh up, and a GOST binary in $GOST for the wg-* carrier types.
+# shellcheck disable=SC2048
+# types.sh [type...]   (PROBE_ONLY=1 skips the first part) Needs: lab.sh up, and a GOST binary in $GOST for the wg-* carrier types.
 set -uo pipefail
 L=$(dirname "$0")/lab.sh; CLI=/usr/local/sbin/sutaw-gre.sh; SRC=$(cd "$(dirname "$0")/../.." && pwd)/sutaw-gre.sh
 TOKEN=$(printf 'ab%.0s' {1..32}); bad=0
@@ -24,7 +25,7 @@ import socket,time
 c=socket.create_connection(('$1',3090),25); t=time.time(); c.sendall(b'x'*int('${MB:-20}')*1_000_000); c.shutdown(1); n=int(c.recv(99)); print('%d MB, %.0f Mb/s' % (n/1e6, n*8/1e6/(time.time()-t)))" 2>&1 | tail -1
     wait
 }
-for t in ${*:-$("$L" on iran $CLI types-json | python3 -c 'import json,sys; print(*json.load(sys.stdin)["ready"])')}; do
+[[ -n ${PROBE_ONLY:-} ]] || for t in ${*:-$("$L" on iran $CLI types-json | python3 -c 'import json,sys; print(*json.load(sys.stdin)["ready"])')}; do
     for h in foreign iran; do "$L" on $h $CLI tunnel-set 1 --type "$t" > /tmp/lab-set.log 2>&1 || { cat /tmp/lab-set.log; }; done
     r=''; for _ in {1..12}; do r=$(pingit 10.200.1.2); [[ -n $r ]] && break; sleep 1; done
     if [[ -n $r ]]; then s=$(pump 10.200.1.2); else s=; bad=1; fi

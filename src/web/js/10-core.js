@@ -1,7 +1,7 @@
 // ---------------- helpers
 const $ = (id) => document.getElementById(id);
 const fa = new Intl.NumberFormat("fa-IR");
-const S = { state: null, timer: null, view: "", route: null };
+const S = { state: null, timer: null, view: "", proto: {}, seen: 0 };
 
 // h("div.card", {onclick}, child, "text") - text is always inserted as text, never as HTML.
 function h(spec, props, ...kids) {
@@ -45,6 +45,10 @@ const errors = [
   [/Invalid ports|invalid ports/, () => "فرمت پورت‌ها درست نیست"],
   [/Invalid Foreign IPv4|invalid foreign IP/, () => "آی‌پی سرور خارج معتبر نیست"],
   [/kernel does not support/, () => "کرنل این سرور از این نوع تانل پشتیبانی نمی‌کند"],
+  [/GOST could not be downloaded/, () => "فایل GOST از گیت‌هاب دانلود نشد. فایل را روی سرور کپی کنید و دستور mdtun carrier-install را با مسیر فایل بزنید"],
+  [/OpenVPN could not be installed/, () => "OpenVPN نصب نشد؛ دستور apt-get install openvpn را روی سرور بزنید"],
+  [/^no answer$/, () => "جواب نداد؛ این پروتکل در مسیر باز نیست"],
+  [/Port (\d+) is used/, (m) => "پورت را برنامه‌ی دیگری گرفته است: " + m],
   [/WireGuard tools could not/, () => "ابزار WireGuard نصب نشد؛ دستور apt-get install wireguard-tools را روی سرور بزنید"],
   [/has no token yet/, () => "اول دستور اتصال را یک بار روی سرور مقابل اجرا کنید"],
   [/Another SUTAW|Deployment busy/, () => "عملیات دیگری در حال انجام است؛ چند ثانیه دیگر دوباره بزنید"],
@@ -84,7 +88,7 @@ function rate(b) {
   if (b == null) return "—";
   if (b >= 1e9) return (b / 1e9).toFixed(2) + " Gb/s";
   if (b >= 1e6) return (b / 1e6).toFixed(1) + " Mb/s";
-  if (b >= 1e3) return (b / 1e3).toFixed(0) + " Kb/s";
+  if (b >= 1e3) return (b / 1e3).toFixed(b < 1e4 ? 1 : 0) + " Kb/s";
   return Math.round(b) + " b/s";
 }
 // Decimal units, like the traffic quotas of hosting providers.
@@ -158,4 +162,9 @@ function tip(node, build) {
     t.style.top = Math.max(8, e.clientY - t.offsetHeight - 12) + "px";
   });
   node.addEventListener("pointerleave", () => $("tip").classList.add("hidden"));
+}
+// Small per-browser choices: theme, table view, positions. Never secrets.
+function pref(key, value) {
+  try { if (value === undefined) return localStorage.getItem("sutaw." + key); localStorage.setItem("sutaw." + key, value); } catch (e) { /* private mode */ }
+  return null;
 }

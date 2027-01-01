@@ -1,28 +1,31 @@
 // ---------------- events
+const KIND = { down: "قطعی", failover: "تغییر خودکار", failback: "بازگشت", switch: "تغییر پروتکل", service: "سرویس", quota: "سقف ترافیک", loss: "گم شدن بسته", mtu: "MTU", up: "وصل", pause: "توقف", delete: "حذف", restore: "بازیابی" };
+function eventList(ev, small) {
+  return h("ol.events" + (small ? ".small" : ""), null, ev.map((e) => h("li." + e.level, null, h("i"), h("div", null, h("h3", null, e.name ? e.name + ": " : "", e.title), e.detail && !small ? h("p", null, e.detail) : null,
+    e.kind === "down" ? h("p", null, e.end ? "مدت قطعی: " + dur(e.end - e.t) : h("span.tag-bad", null, "هنوز قطع است، از " + dur(Date.now() / 1000 - e.t) + " پیش")) : null), h("time", null, when(e.t)))));
+}
 const Events = {
+  title: "رویدادها",
   build(root) {
-    this.list = h("section.card"); this.only = "all"; this.next = 0;
-    add(root, [h("div.page-head", null, h("h1", null, "رویدادها"), segmented([["all", "همه"], ["down", "فقط قطعی‌ها"]], "all", (v) => { this.only = v; this.list._sig = null; this.draw(); })), this.list]);
+    this.kind = "all"; this.q = ""; this.list = h("section.card"); this.sum = h("div.figures.three");
+    const q = h("input", { type: "search", placeholder: "جستجو در رویدادها", "aria-label": "جستجو در رویدادها", oninput: () => { this.q = q.value.trim(); this.update(); } });
+    const k = h("select", { "aria-label": "نوع رویداد", onchange: () => { this.kind = k.value; this.update(); } }, h("option", { value: "all" }, "همه‌ی رویدادها"), Object.entries(KIND).map(([v, l]) => h("option", { value: v }, l)));
+    add(root, [pageHead("رویدادها", button("خروجی CSV", "", () => save("sutaw-events.csv", "text/csv", csv([["time", "end", "tunnel", "kind", "level", "title", "detail"]].concat(this.rows().map((e) => [new Date(e.t * 1000).toISOString(), e.end ? new Date(e.end * 1000).toISOString() : "", e.name, e.kind, e.level, e.title, e.detail])))))), this.sum, h("div.filters", null, q, k), this.list]);
   },
-  async update() {
-    if (Date.now() < this.next) return;
-    this.next = Date.now() + 6000;
-    try { this.data = (await api("GET", "events")).events; this.draw(); } catch (e) { /* next poll retries */ }
-  },
-  draw() {
-    const ev = (this.data || []).filter((e) => this.only === "all" || e.kind === "down");
-    slot(this.list, [this.only, ev, Math.floor(Date.now() / 60000)], () => ev.length ? h("ol.events", null, ev.map((e) => h("li." + e.level, null, h("i"),
-      h("div", null, h("h3", null, e.name ? e.name + ": " : "", e.title), e.detail ? h("p", null, e.detail) : null,
-        e.kind === "down" ? h("p", null, e.end ? "مدت قطعی: " + dur(e.end - e.t) : h("span.tag-bad", null, "هنوز قطع است، از " + dur(Date.now() / 1000 - e.t) + " پیش")) : null),
-      h("time", null, when(e.t))))) : h("div.empty", null, this.only === "down" ? "قطعی ثبت نشده است." : "هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید."));
+  rows() { return (S.events || []).filter((e) => (this.kind === "all" || e.kind === this.kind) && (!this.q || (e.name + " " + e.title + " " + e.detail).includes(this.q))); },
+  update() {
+    const ev = this.rows(), now = Date.now() / 1000, d = (S.events || []).filter((e) => e.kind === "down" && e.t > now - 7 * 86400), lost = d.reduce((a, e) => a + (e.end || now) - e.t, 0);
+    slot(this.sum, [d.length, Math.floor(lost / 60)], () => [["قطعی در ۷ روز", fa.format(d.length)], ["مجموع زمان قطعی", d.length ? dur(lost) : "—"], ["تغییر خودکار در ۷ روز", fa.format((S.events || []).filter((e) => (e.kind === "failover" || e.kind === "failback") && e.level === "ok" && e.t > now - 7 * 86400).length)]].map(([l, v]) => h("div.fig", null, h("span", null, l), h("b", null, v))));
+    slot(this.list, [this.kind, this.q, ev.map((e) => [e.id, e.end, e.title, e.detail]), Math.floor(now / 60)], () => ev.length ? eventList(ev) : h("div.empty", null, (S.events || []).length ? "رویدادی با این فیلتر پیدا نشد." : "هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید."));
   }
 };
 
 // ---------------- usage
 const Usage = {
+  title: "ترافیک",
   build(root) {
     this.tab = h("section.card");
-    add(root, [h("h1", null, "مصرف"), historyCard("همه‌ی تانل‌ها", "history"), this.tab]);
+    add(root, [pageHead("ترافیک"), historyCard("همه‌ی تانل‌ها", "history"), this.tab]);
   },
   update(s) {
     slot(this.tab, s.tunnels.map((t) => [t.id, t.name, t.month, t.settings]), () => [h("h2", null, "این ماه، به تفکیک تانل"), s.tunnels.length ? h("div.scroll", null, h("table", null,
@@ -36,9 +39,10 @@ const Usage = {
 
 // ---------------- settings
 const Settings = {
+  title: "تنظیمات",
   build(root) {
     this.tg = h("section.card"); this.up = h("section.card"); this.acc = h("section.card"); this.bak = h("section.card"); this.srv = h("section.card");
-    add(root, [h("h1", null, "تنظیمات"), h("div.cols", null, h("div.stack", null, this.tg, this.acc), h("div.stack", null, this.up, this.srv, this.bak))]);
+    add(root, [pageHead("تنظیمات"), h("div.cols", null, h("div.stack", null, this.tg, this.acc), h("div.stack", null, this.up, this.srv, this.bak))]);
   },
   update(s) {
     if (!this.tg.contains(document.activeElement)) slot(this.tg, s.telegram, () => this.telegram(s.telegram));
@@ -58,7 +62,7 @@ const Settings = {
     const chat = h("input", { dir: "ltr", value: c.chat, placeholder: "123456789" }), label = h("input", { maxlength: "40", value: c.label, placeholder: S.state.server.hostname || "" });
     const save = h("button.btn.primary", { type: "submit" }, "ذخیره");
     return [h("h2", null, "هشدار تلگرام"), h("form.form", { onsubmit: (e) => { e.preventDefault(); save.focus(); act(save, async () => { await api("POST", "telegram", { enabled: on.checked, token: token.value, chat: chat.value, label: label.value }); save.blur(); this.tg._sig = null; }, "ذخیره شد"); } },
-      h("label.check", null, on, h("span", null, h("b", null, "قطع و وصل شدن تانل‌ها را خبر بده"), h("div.hint", null, "علت قطعی، تغییر نوع تانل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود."))),
+      h("label.check", null, on, h("span", null, h("b", null, "قطع و وصل شدن تانل‌ها را خبر بده"), h("div.hint", null, "علت قطعی، تغییر پروتکل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود."))),
       h("label.field", null, h("span", null, "توکن ربات"), token), h("div.form-row", null, h("label.field", null, h("span", null, "شناسه‌ی چت"), chat), h("label.field", null, h("span", null, "نام سرور در پیام"), label)),
       h("p.hint", null, "ربات را از ", ltr("@BotFather"), " بسازید، یک پیام به آن بدهید و شناسه‌ی خودتان را از ", ltr("@userinfobot"), " بگیرید.", isIran() ? " اگر تلگرام از ایران بسته باشد، پیام از سرور خارجِ وصل به پنل فرستاده می‌شود." : ""),
       h("div.actions", null, save, c.has_token && c.chat ? button("ارسال پیام آزمایشی", "", (b) => act(b, () => api("POST", "telegram/test", {}), "پیام ارسال شد")) : null))];

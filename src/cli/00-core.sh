@@ -13,6 +13,7 @@ TUN_DIR=$CONF_DIR/tunnels
 PANEL_CONF=$CONF_DIR/panel.conf
 LIB_DIR=/usr/local/lib/sutaw-gre
 HELPER=$LIB_DIR/sutaw_helper.py
+BACKUP_DIR=/var/backups/sutaw-gre
 STATE=/var/lib/sutaw-gre
 UNIT_DIR=/etc/systemd/system
 SERVICE=sutaw-gre.service

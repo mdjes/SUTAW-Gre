@@ -295,10 +295,12 @@ class Monitor:
                     return res("icmp_only", "بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد", f"فایروال سرور {there} را بررسی کنید.")
         pub = ping_stats(t["peer"], count=4, interval=0.3)
         if pub["avg"] is None:
-            net = list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
+            # Pings abroad are often filtered; another live tunnel or node proves that this server is online.
+            online = any(x["id"] != t["id"] and (self.st(x["id"])["up"] or self.links.fresh(x["id"])) for x in load_tunnels())
+            net = [1] if online else list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
             if not any(x is not None for x in net):
-                return res("no_internet", f"اینترنت بین‌الملل سرور {here} قطع است",
-                           "هیچ مقصد خارجی به پینگ جواب نمی‌دهد. مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
+                return res("no_internet", f"اینترنت بین‌الملل سرور {here} احتمالاً قطع است",
+                           "نه سرور مقابل به پینگ جواب می‌دهد و نه هیچ مقصد خارجی دیگر. به احتمال زیاد مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
             return res("peer_unreachable", f"سرور {there} ({t['peer']}) در دسترس نیست",
                        "این سرور اینترنت دارد ولی آی‌پی مقابل جواب نمی‌دهد: سرور خاموش است، آی‌پی فیلتر شده، یا پینگ آن بسته است.")
         why = ("سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است."
@@ -408,6 +410,11 @@ class Monitor:
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
+            # A recent comparison on this very path says more than the general order.
+            last = next(iter(self.store.benches(t["id"])), None)
+            if last and time.time() - last["t"] < 14 * 86400:
+                best = [r["type"] for r in rank(last["results"], cfg["policy"])]
+                order = [x for x in best if x in order] + [x for x in order if x not in best]
             if cfg["policy"] == "secure":
                 order = [x for x in order if PROTOCOLS[x]["enc"]]
         return [x for x in order if x != t["type"] and x in ready]

@@ -13,6 +13,7 @@ TUN_DIR=$CONF_DIR/tunnels
 PANEL_CONF=$CONF_DIR/panel.conf
 LIB_DIR=/usr/local/lib/sutaw-gre
 HELPER=$LIB_DIR/sutaw_helper.py
+BACKUP_DIR=/var/backups/sutaw-gre
 STATE=/var/lib/sutaw-gre
 UNIT_DIR=/etc/systemd/system
 SERVICE=sutaw-gre.service
@@ -1129,6 +1130,16 @@ deploy() (
     for path in "${paths[@]}"; do if [[ -f $path ]]; then cp -a "$path" "$backup/$(basename "$path")"; fi; done
     if [[ -d $CONF_DIR ]]; then cp -a "$CONF_DIR" "$backup/conf.d"; fi
     cp "$candidate" "$backup/candidate"
+    # Another version: keep the old script and configs (one copy per version) so it can be put back by hand.
+    if [[ -f $INSTALL_PATH ]]; then
+        old=$(bash "$INSTALL_PATH" version 2>/dev/null || :)
+        if [[ $old =~ ^[0-9.]+$ && $old != "$(bash "$backup/candidate" version)" ]]; then
+            keep=$BACKUP_DIR/v$old
+            (umask 077; mkdir -p "$keep"; cp -a "$INSTALL_PATH" "$keep/sutaw-gre.sh"
+             if [[ -f $CONFIG ]]; then cp -a "$CONFIG" "$keep/"; fi; if [[ -d $CONF_DIR ]]; then cp -a "$CONF_DIR" "$keep/"; fi)
+            log "Previous version and settings saved in $keep"
+        fi
+    fi
     systemctl is-active --quiet "$SERVICE" && old_active=1
     systemctl is-enabled --quiet "$SERVICE" 2>/dev/null && old_enabled=1
     systemctl is-enabled --quiet "$TIMER" 2>/dev/null && old_timer=1
@@ -3681,10 +3692,12 @@ class Monitor:
                     return res("icmp_only", "بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد", f"فایروال سرور {there} را بررسی کنید.")
         pub = ping_stats(t["peer"], count=4, interval=0.3)
         if pub["avg"] is None:
-            net = list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
+            # Pings abroad are often filtered; another live tunnel or node proves that this server is online.
+            online = any(x["id"] != t["id"] and (self.st(x["id"])["up"] or self.links.fresh(x["id"])) for x in load_tunnels())
+            net = [1] if online else list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
             if not any(x is not None for x in net):
-                return res("no_internet", f"اینترنت بین‌الملل سرور {here} قطع است",
-                           "هیچ مقصد خارجی به پینگ جواب نمی‌دهد. مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
+                return res("no_internet", f"اینترنت بین‌الملل سرور {here} احتمالاً قطع است",
+                           "نه سرور مقابل به پینگ جواب می‌دهد و نه هیچ مقصد خارجی دیگر. به احتمال زیاد مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
             return res("peer_unreachable", f"سرور {there} ({t['peer']}) در دسترس نیست",
                        "این سرور اینترنت دارد ولی آی‌پی مقابل جواب نمی‌دهد: سرور خاموش است، آی‌پی فیلتر شده، یا پینگ آن بسته است.")
         why = ("سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است."
@@ -3794,6 +3807,11 @@ class Monitor:
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
+            # A recent comparison on this very path says more than the general order.
+            last = next(iter(self.store.benches(t["id"])), None)
+            if last and time.time() - last["t"] < 14 * 86400:
+                best = [r["type"] for r in rank(last["results"], cfg["policy"])]
+                order = [x for x in best if x in order] + [x for x in order if x not in best]
             if cfg["policy"] == "secure":
                 order = [x for x in order if PROTOCOLS[x]["enc"]]
         return [x for x in order if x != t["type"] and x in ready]
@@ -4675,7 +4693,12 @@ def run_panel():
             m = re.fullmatch(r"/api/tunnels/(\d+)/benchmark", r)
             if m:
                 tid = int(m.group(1))
-                return self.send_json(200, {"job": panel.mon.benches.get(tid), "history": panel.mon.store.benches(tid)})
+                policy = query.get("policy") if query.get("policy") in POLICIES else panel.mon.settings.tunnel(tid)["policy"]
+                job, past = panel.mon.benches.get(tid), panel.mon.store.benches(tid)
+                job = dict(job, results=[dict(x) for x in job["results"]]) if job else None
+                for run in past + ([job] if job else []):
+                    rank(run["results"], policy)
+                return self.send_json(200, {"job": job, "history": past, "policy": policy})
             if r == "/api/protocols":
                 return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
@@ -5037,59 +5060,75 @@ ASSETS = {
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>SUTAW-Gre | پنل مدیریت تانل</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%2710%27 fill=%27%231f6fca%27/%3E%3Cpath d=%27M10 26c0-9 20-3 20-12%27 fill=%27none%27 stroke=%27%23fff%27 stroke-width=%273.4%27/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>SUTAW Tunnel</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%279%27 fill=%27%23111a29%27/%3E%3Cpath d=%27M8 27c7 0 7-14 12-14s5 14 12 14%27 fill=%27none%27 stroke=%27%2338bdf8%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3Cpath d=%27M8 27h24%27 stroke=%27%23818cf8%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <svg class="hidden">
-  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
-  <symbol id="i-list" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9z"/></symbol>
-  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
+  <symbol id="logo" viewBox="0 0 40 40"><path class="l1" d="M5 29c9 0 8-18 15-18s6 18 15 18"/><path class="l2" d="M5 29h30"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"/></symbol>
+  <symbol id="i-tunnels" viewBox="0 0 24 24"><path d="M3 8h13M12 4l4 4-4 4M21 16H8M12 12l-4 4 4 4"/></symbol>
+  <symbol id="i-nodes" viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01"/></symbol>
+  <symbol id="i-topology" viewBox="0 0 24 24"><path d="M12 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM5 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM19 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM11 8.3l-4.6 7.5M13 8.3l4.6 7.5"/></symbol>
+  <symbol id="i-bench" viewBox="0 0 24 24"><path d="M4 18a8.5 8.5 0 1 1 16 0M12 15l4-5"/></symbol>
+  <symbol id="i-events" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></symbol>
+  <symbol id="i-usage" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7"/></symbol>
   <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></symbol>
-  <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.8-4.8"/></symbol>
+  <symbol id="i-side" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM15 5v14"/></symbol>
+  <symbol id="i-cards" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></symbol>
+  <symbol id="i-rows" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
 <section id="login" class="login hidden">
   <form id="login-form" class="login-card">
-    <div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10"/><path d="M10 26c0-9 20-3 20-12"/><circle cx="10" cy="26" r="3.6"/><circle cx="30" cy="14" r="3.6"/></svg><b>SUTAW-Gre</b></div>
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
     <label class="field"><span>نام کاربری</span><input id="lu" name="username" autocomplete="username" dir="ltr" required value="admin"></label>
     <label class="field"><span>رمز عبور</span><input id="lp" name="password" type="password" autocomplete="current-password" dir="ltr" required></label>
     <div id="login-err" class="form-err" role="alert"></div>
-    <button class="btn primary block" type="submit" id="login-btn">ورود به پنل</button>
+    <button class="btn primary block" type="submit" id="login-btn">ورود</button>
     <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
   </form>
 </section>
 
 <div id="app" class="shell hidden">
   <aside class="side">
-    <div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10"/><path d="M10 26c0-9 20-3 20-12"/><circle cx="10" cy="26" r="3.6"/><circle cx="30" cy="14" r="3.6"/></svg><b>SUTAW-Gre</b></div>
-    <nav id="nav" aria-label="بخش‌های پنل">
-      <a href="#/" data-v="home"><svg class="ic"><use href="#i-home"/></svg><span>تانل‌ها</span></a>
-      <a href="#/events" data-v="events"><svg class="ic"><use href="#i-list"/></svg><span>رویدادها</span></a>
-      <a href="#/usage" data-v="usage"><svg class="ic"><use href="#i-chart"/></svg><span>مصرف</span></a>
-      <a href="#/settings" data-v="settings"><svg class="ic"><use href="#i-gear"/></svg><span>تنظیمات</span></a>
-    </nav>
-    <div class="side-foot">
-      <div id="side-server"></div>
-      <div class="side-btns">
-        <button class="btn quiet" id="theme-btn" aria-label="تغییر حالت روشن و تاریک"><svg class="ic"><use href="#i-theme"/></svg></button>
-        <button class="btn quiet" id="logout-btn"><svg class="ic"><use href="#i-out"/></svg>خروج</button>
-      </div>
-    </div>
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
+    <nav id="nav" aria-label="بخش‌های پنل"></nav>
+    <div class="side-foot" id="side-server"></div>
   </aside>
-  <main id="view" tabindex="-1"></main>
+  <div class="page">
+    <header class="top">
+      <button class="btn quiet icon wide-only" id="side-btn" aria-label="جمع کردن منو"><svg class="ic"><use href="#i-side"/></svg></button>
+      <svg class="logo narrow-only" aria-hidden="true"><use href="#logo"/></svg>
+      <div class="crumbs" id="crumbs"></div>
+      <button class="find" id="find-btn"><svg class="ic"><use href="#i-search"/></svg><span>جستجو و فرمان</span><kbd>Ctrl K</kbd></button>
+      <button class="btn quiet icon" id="bell-btn" aria-label="اعلان‌ها"><svg class="ic"><use href="#i-bell"/></svg><i id="bell-n" class="hidden"></i></button>
+      <button class="btn quiet icon" id="theme-btn" aria-label="تغییر حالت روشن و تاریک"><svg class="ic"><use href="#i-theme"/></svg></button>
+      <button class="btn quiet icon wide-only" id="logout-btn" aria-label="خروج از پنل"><svg class="ic"><use href="#i-out"/></svg></button>
+    </header>
+    <div id="stale" class="stale hidden" role="status"></div>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <nav id="tabs" class="tabs" aria-label="منوی پایین"></nav>
 </div>
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
   <div class="modal-card">
-    <div class="modal-head"><h2 id="modal-title"></h2><button class="btn quiet" id="modal-close" aria-label="بستن"><svg class="ic"><use href="#i-close"/></svg></button></div>
+    <div class="modal-head"><h2 id="modal-title"></h2><button class="btn quiet icon" id="modal-close" aria-label="بستن"><svg class="ic"><use href="#i-close"/></svg></button></div>
     <div id="modal-body"></div>
   </div>
 </div>
@@ -5101,238 +5140,293 @@ ASSETS = {
 """.encode()),
     "app.css": ("text/css; charset=utf-8", r"""@font-face{font-family:"Vazirmatn";src:url("vazirmatn.woff2") format("woff2");font-weight:100 900;font-display:swap}
 :root{
-  color-scheme:light;
-  --bg:#f3f5f6;--surface:#fff;--sunken:#eceff1;--line:#dde2e5;--line2:#c3cbd0;
-  --text:#161c20;--muted:#56636c;
-  --accent:#1f6fca;--on-accent:#fff;--accent-wash:#e5effb;
-  --ok:#14804a;--ok-wash:#e0f3e8;--warn:#9a6200;--warn-wash:#fbf0d9;--bad:#c22f3d;--bad-wash:#fbe7e8;
-  --bar-ok:#2fa56a;--bar-warn:#e0a021;--bar-bad:#d8434f;--bar-none:#d7dde0;
-  --s1:#257de0;--s2:#f47230;--grid:#e4e8ea;
-  --r:12px;--font:"Vazirmatn",Tahoma,system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  color-scheme:dark;
+  --bg:#090e17;--side:#0d1420;--surface:#111a29;--sunken:#172235;--line:#243247;--line2:#35465f;
+  --text:#f1f5f9;--muted:#94a3b8;
+  --accent:#38bdf8;--on-accent:#06202e;--accent-wash:#11293d;--second:#818cf8;
+  --ok:#34d399;--ok-wash:#0f2b2a;--warn:#fbbf24;--warn-wash:#2c2617;--bad:#f87171;--bad-wash:#311c27;
+  --bar-ok:#2aa87a;--bar-warn:#d9a21f;--bar-bad:#e35b5b;--bar-none:#26344a;
+  --s1:#338ced;--s2:#e76624;--grid:#1c2839;
+  --r:10px;--font:"Vazirmatn",Tahoma,system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
-@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){
-  color-scheme:dark;
-  --bg:#0f1417;--surface:#171e22;--sunken:#1e272c;--line:#28333a;--line2:#3b4950;
-  --text:#e8edef;--muted:#9aa8b0;
-  --accent:#5aa5f2;--on-accent:#08131f;--accent-wash:#18293a;
-  --ok:#56cb8c;--ok-wash:#15301f;--warn:#e6b04a;--warn-wash:#33280f;--bad:#f27d86;--bad-wash:#3a1a1e;
-  --bar-ok:#2f9e66;--bar-warn:#d29a25;--bar-bad:#e0525d;--bar-none:#2b363c;
-  --s1:#338ced;--s2:#e76624;--grid:#232d33}}
-:root[data-theme="dark"]{
-  color-scheme:dark;
-  --bg:#0f1417;--surface:#171e22;--sunken:#1e272c;--line:#28333a;--line2:#3b4950;
-  --text:#e8edef;--muted:#9aa8b0;
-  --accent:#5aa5f2;--on-accent:#08131f;--accent-wash:#18293a;
-  --ok:#56cb8c;--ok-wash:#15301f;--warn:#e6b04a;--warn-wash:#33280f;--bad:#f27d86;--bad-wash:#3a1a1e;
-  --bar-ok:#2f9e66;--bar-warn:#d29a25;--bar-bad:#e0525d;--bar-none:#2b363c;
-  --s1:#338ced;--s2:#e76624;--grid:#232d33}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --bg:#f4f6f9;--side:#fff;--surface:#fff;--sunken:#eef2f6;--line:#dce3eb;--line2:#bfcad6;
+  --text:#0f1a2a;--muted:#526173;
+  --accent:#0872a8;--on-accent:#fff;--accent-wash:#e1f1fa;--second:#5a63d8;
+  --ok:#0c7a52;--ok-wash:#dff4ea;--warn:#8f5b00;--warn-wash:#fbf0d6;--bad:#c02b37;--bad-wash:#fce8e9;
+  --bar-ok:#2fa56a;--bar-warn:#e0a021;--bar-bad:#d8434f;--bar-none:#d5dde6;
+  --s1:#257de0;--s2:#f47230;--grid:#e5eaf0}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:400 15px/1.75 var(--font)}
+html{scrollbar-color:var(--line2) transparent}
+body{margin:0;background:var(--bg);color:var(--text);font:400 14px/1.75 var(--font)}
 .hidden{display:none!important}
 h1,h2,h3,p{margin:0}
-h1{font-size:24px;font-weight:750;line-height:1.5}
-h2{font-size:17px;font-weight:700}
-h3{font-size:15px;font-weight:650}
+h1{font-size:21px;font-weight:700;line-height:1.5}
+h2{font-size:15px;font-weight:650}
+h3{font-size:14px;font-weight:650}
 a{color:var(--accent)}
-code,.mono{font-family:var(--mono);font-size:.9em;direction:ltr;unicode-bidi:isolate}
+b{font-weight:650}
+code,.mono{font-family:var(--mono);font-size:.92em;direction:ltr;unicode-bidi:isolate}
 .ltr{direction:ltr;unicode-bidi:isolate}
-.muted{color:var(--muted)}
-.hint{color:var(--muted);font-size:13px}
-.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.hint{color:var(--muted);font-size:12.5px}
+.ic{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #view:focus{outline:0}
+.narrow-only{display:none!important}
 
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:6px 16px;border:1px solid var(--line2);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:4px 14px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
 .btn:hover{background:var(--sunken)}
-.btn:disabled{opacity:.55;cursor:default}
+.btn:disabled{opacity:.5;cursor:default}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.btn.primary:hover{filter:brightness(1.07)}
-.btn.quiet{border-color:transparent;background:transparent;color:var(--muted);padding:6px 10px}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.quiet{border-color:transparent;background:transparent;color:var(--muted);padding:4px 9px}
 .btn.quiet:hover{background:var(--sunken);color:var(--text)}
+.btn.icon{width:36px;padding:0;flex:none}
 .btn.danger{color:var(--bad)}
 .btn.block{width:100%}
+.link{font-size:13px;font-weight:600;text-decoration:none}.link:hover{text-decoration:underline}
 
-.field{display:grid;gap:5px}
-.field>span{font-weight:600;font-size:14px}
-input,select{width:100%;min-height:42px;padding:7px 12px;border:1px solid var(--line2);border-radius:9px;background:var(--surface);color:var(--text);font:inherit}
-input[dir=ltr]{font-family:var(--mono);font-size:14px;text-align:left}
-input::placeholder{font-family:var(--font);color:var(--muted);opacity:.8}
-input[type=checkbox]{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--accent);flex:none}
+.field{display:grid;gap:5px;min-width:0}
+.field>span{font-weight:600;font-size:13px}
+input,select{width:100%;min-height:38px;padding:5px 11px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+select{appearance:none;padding-inline-end:30px;background-repeat:no-repeat;background-position:left 9px center;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%237f8ea3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5l4 4 4-4'/%3E%3C/svg%3E")}
+input[dir=ltr]{font-family:var(--mono);font-size:13px;text-align:left}
+input::placeholder{font-family:var(--font);color:var(--muted);opacity:.75}
+input[type=checkbox]{width:17px;min-height:17px;height:17px;margin:0;accent-color:var(--accent);flex:none}
 .check{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
-.check input{margin-top:5px}
-.check b{font-weight:600}
+.check input{margin-top:4px}
 .form{display:grid;gap:16px}
 .form-row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.form-err{color:var(--bad);font-size:14px}
+.form-err{color:var(--bad)}
 .form-err:empty{display:none}
-.actions{display:flex;flex-wrap:wrap;gap:10px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.actions.spread{justify-content:space-between}
+.actions select{width:auto}
 
 .login{min-height:100vh;display:grid;place-items:center;padding:20px}
-.login-card{width:min(380px,100%);display:grid;gap:18px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:32px 28px}
-.brand{display:flex;align-items:center;gap:12px;font-size:18px;direction:ltr;justify-content:flex-end}
-.login .brand{justify-content:center;font-size:21px}
-.logo{width:34px;height:34px;fill:none;stroke:var(--on-accent);stroke-width:2.6;stroke-linecap:round}
-.logo rect{fill:var(--accent);stroke:none}.logo circle{fill:var(--on-accent);stroke:none}
+.login-card{width:min(370px,100%);display:grid;gap:18px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:30px 26px}
+.brand{display:flex;align-items:center;gap:10px;font-size:15px;direction:ltr}
+.brand b{letter-spacing:.02em}.brand span{color:var(--muted);font-weight:500}
+.login .brand{justify-content:center;font-size:19px}
+.logo{width:30px;height:30px;fill:none;stroke-width:3.4;stroke-linecap:round;flex:none}
+.logo .l1,#logo .l1{stroke:var(--accent)}#logo .l2{stroke:var(--second)}
 
-.shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
-.side{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:26px;padding:22px 16px;background:var(--surface);border-inline-end:1px solid var(--line)}
-.side nav{display:grid;gap:4px}
-.side nav a{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 12px;border-radius:9px;color:var(--muted);text-decoration:none;font-weight:600}
-.side nav a:hover{background:var(--sunken);color:var(--text)}
+.shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;overflow:auto;display:flex;flex-direction:column;gap:14px;padding:14px 12px;background:var(--side);border-inline-end:1px solid var(--line)}
+.side .brand{padding:3px 8px;justify-content:flex-end}
+.side nav h4{margin:14px 10px 4px;font-size:11.5px;font-weight:600;color:var(--muted)}
+.side nav a{display:flex;align-items:center;gap:11px;min-height:38px;padding:0 10px;margin:1px 0;border-radius:8px;color:var(--muted);text-decoration:none;font-weight:550}
+.side nav a:hover{background:var(--surface);color:var(--text)}
 .side nav a[aria-current]{background:var(--accent-wash);color:var(--accent)}
-.side-foot{margin-top:auto;display:grid;gap:12px;font-size:13px}
-.side-foot dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:2px 12px}
-.side-foot dt{color:var(--muted)}.side-foot dd{margin:0;text-align:left}
-.side-btns{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px}
-main{padding:30px 34px 60px;max-width:1180px;width:100%;margin:0 auto;display:grid;gap:22px;align-content:start}
-.page-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px}
-.page-head .actions{align-items:center}
+.side-foot{margin-top:auto;display:grid;justify-items:start;gap:2px;font-size:12.5px;padding:12px 10px 2px;border-top:1px solid var(--line)}
+.slim{grid-template-columns:62px minmax(0,1fr)}
+.slim .side nav a span,.slim .side .brand b,.slim .side-foot{display:none}
+.slim .side nav h4{font-size:0;margin:8px 6px;border-top:1px solid var(--line)}
+.slim .side nav a{justify-content:center;padding:0}.slim .side .brand{justify-content:center;padding:3px 0}
 
-.modal{position:fixed;inset:0;z-index:20;background:rgba(8,12,15,.55);display:grid;place-items:center;padding:16px}
-.modal-card{width:min(560px,100%);max-height:92vh;overflow:auto;background:var(--surface);border-radius:16px;padding:20px 24px 24px}
-.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.page{min-width:0}
+.top{position:sticky;top:0;z-index:9;display:flex;align-items:center;gap:6px;height:56px;padding:0 20px;background:var(--bg);border-bottom:1px solid var(--line)}
+.crumbs{flex:1;display:flex;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;color:var(--muted)}
+.crumbs a{color:inherit;text-decoration:none}.crumbs a:hover{color:var(--text)}.crumbs b{color:var(--text);overflow:hidden;text-overflow:ellipsis}.crumbs i{font-style:normal;opacity:.5}
+.find{display:flex;align-items:center;gap:9px;width:250px;height:36px;padding:0 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
+.find:hover{border-color:var(--line2)}.find span{flex:1;text-align:start}
+kbd{font:11px var(--mono);border:1px solid var(--line2);border-radius:4px;padding:0 5px;direction:ltr}
+#bell-btn{position:relative}
+#bell-n{position:absolute;top:2px;inset-inline-end:1px;min-width:16px;height:16px;border-radius:8px;background:var(--bar-bad);color:#fff;font:600 10px/16px var(--font);text-align:center;padding:0 4px;direction:ltr}
+.stale{background:var(--warn-wash);color:var(--warn);padding:8px 24px;font-weight:600}
+main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start}
+.page-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.tabs{display:none}
+
+.modal{position:fixed;inset:0;z-index:20;background:rgba(4,8,14,.66);display:grid;place-items:center;padding:16px}
+.modal-card{width:min(600px,100%);max-height:92vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 20px 20px}
+.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+#modal-body{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 .toasts{position:fixed;bottom:22px;inset-inline-start:22px;z-index:30;display:grid;gap:8px}
-.toast{background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;max-width:380px;font-size:14px}
-.toast.err{background:var(--bad);color:var(--surface)}
-.tip{position:fixed;z-index:25;pointer-events:none;background:var(--surface);border:1px solid var(--line2);border-radius:9px;padding:8px 12px;font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.14);max-width:260px}
+.toast{background:var(--text);color:var(--bg);padding:9px 16px;border-radius:9px;max-width:380px}
+.toast.err{background:var(--bad);color:var(--bg)}
+.tip{position:fixed;z-index:25;pointer-events:none;background:var(--sunken);border:1px solid var(--line2);border-radius:8px;padding:7px 11px;font-size:12.5px;max-width:260px}
 .tip b{display:block}
 .tip div{display:flex;align-items:center;gap:7px}
 .key{width:10px;height:10px;border-radius:3px;flex:none}.key.s1{background:var(--s1)}.key.s2{background:var(--s2)}
+.key.ok{background:var(--bar-ok)}.key.warn{background:var(--bar-warn)}.key.bad{background:var(--bar-bad)}.key.none{background:var(--line2)}
+.pal{display:grid;gap:2px}
+.pal button,.more a,.more button{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 12px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start;text-decoration:none;cursor:pointer}
+.pal button{justify-content:space-between}.pal small{color:var(--muted);direction:ltr;unicode-bidi:plaintext}
+.pal button:hover,.pal button[aria-selected=true]{background:var(--sunken)}
+.more{display:grid}.more a,.more button{min-height:50px}
 
-@media (max-width:860px){
-  .shell{display:block}
-  .side{position:static;height:auto;border:0;border-bottom:1px solid var(--line);padding:10px 16px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
-  .side-foot{margin:0}#side-server{display:none}.side-btns{border:0;padding:0}
-  .side nav{position:fixed;z-index:10;bottom:0;inset-inline:0;grid-template-columns:repeat(4,1fr);gap:0;background:var(--surface);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
-  .side nav a{flex-direction:column;justify-content:center;gap:2px;font-size:12px;min-height:50px;padding:4px}
-  main{padding:20px 16px 110px;gap:18px}
-  .toasts{bottom:84px;inset-inline:16px}
-  .form-row{grid-template-columns:1fr}
+@media (max-width:1180px) and (min-width:861px){
+  .shell{grid-template-columns:62px minmax(0,1fr)}
+  .side nav a span,.side .brand b,.side-foot{display:none}
+  .side nav h4{font-size:0;margin:8px 6px;border-top:1px solid var(--line)}
+  .side nav a{justify-content:center;padding:0}.side .brand{justify-content:center;padding:3px 0}
+  #side-btn{display:none}
 }
+@media (max-width:860px){
+  .wide-only{display:none!important}.narrow-only{display:inline-flex!important}
+  .shell,.slim{display:block}.side{display:none}
+  .top{padding:0 12px;height:54px;gap:4px}
+  .top .logo{width:26px;height:26px;margin-inline-end:6px}
+  .find{width:40px;padding:0;justify-content:center;border:0;background:none}.find span,.find kbd{display:none}
+  .btn{min-height:42px}.btn.icon{width:42px}input,select{min-height:44px;font-size:16px}input[dir=ltr]{font-size:15px}
+  main{padding:16px 14px calc(96px + env(safe-area-inset-bottom));gap:14px}
+  .tabs{position:fixed;z-index:10;bottom:0;inset-inline:0;display:grid;grid-template-columns:repeat(5,1fr);background:var(--side);border-top:1px solid var(--line);padding:4px 6px calc(4px + env(safe-area-inset-bottom))}
+  .tabs a,.tabs button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-height:52px;border:0;background:none;color:var(--muted);font:600 11.5px/1.6 var(--font);text-decoration:none;cursor:pointer}
+  .tabs .ic{width:21px;height:21px}
+  .tabs [aria-current],.tabs .on{color:var(--accent)}
+  .modal{place-items:end stretch;padding:0}
+  .modal-card{width:100%;max-height:90vh;border-radius:16px 16px 0 0;border-width:1px 0 0;padding:14px 16px calc(20px + env(safe-area-inset-bottom))}
+  .toasts{bottom:84px;inset-inline:14px}
+}
+@media (max-width:640px){.form-row{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:no-preference){
   .spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 }
 
-.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;display:grid;gap:16px;align-content:start;min-width:0}
-.card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
-.cols{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
-.stack{display:grid;gap:22px;min-width:0}
-
-/* figures of the overview: one strip, not four boxes */
-.figures{display:grid;grid-template-columns:repeat(4,1fr);background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
-.fig{padding:16px 22px;min-width:0}
-.fig+.fig{border-inline-start:1px solid var(--line)}
-.fig span{color:var(--muted);font-size:13px}
-.fig b{display:block;font-size:24px;font-weight:700;line-height:1.5;white-space:nowrap}
-.fig b small{font-size:14px;font-weight:500;color:var(--muted)}
-
-/* what is wrong right now */
-.notice{display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;align-items:center;border-radius:var(--r);padding:16px 20px;background:var(--bad-wash)}
-.notice.info{background:var(--accent-wash)}.notice.warn{background:var(--warn-wash)}.notice.ok{background:var(--ok-wash)}
-.notice>div:first-child{flex:1 1 320px}
-.notice h3{color:var(--bad)}.notice.info h3{color:var(--accent)}.notice.warn h3{color:var(--warn)}.notice.ok h3{color:var(--ok)}
-.notice p{font-size:14px}
-
-/* tunnel row */
-.tun{padding:0;gap:0;overflow:hidden}
-.tun-main{display:grid;grid-template-columns:minmax(190px,1.3fr) minmax(220px,1.6fr) repeat(3,minmax(82px,.7fr));gap:20px;align-items:center;padding:18px 22px 14px;color:inherit;text-decoration:none}
-.tun-main:hover .tun-name{text-decoration:underline;text-underline-offset:5px}
-.tun-name{font-size:17px;font-weight:700;overflow-wrap:anywhere}
-.tun-sub{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:2px 10px}
-.state{display:inline-flex;align-items:center;gap:7px;font-weight:650;font-size:14px;white-space:nowrap}
-.state:before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
-.state.online{color:var(--ok)}.state.no-reply,.state.down{color:var(--bad)}.state.disabled,.state.checking{color:var(--muted)}.state.switching{color:var(--accent)}
-.state.disabled:before{background:none;border:2px solid currentColor}
-
-/* the link itself: Iran - protocol - Foreign */
-.route{direction:ltr;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;font-size:12px}
-.route .end b{display:block;font-size:13px}.route .end{line-height:1.5}
-.route .end:last-child{text-align:right}
-.wire{position:relative;height:26px;display:grid;place-items:center}
-.wire:before{content:"";position:absolute;inset:12px 0;border-top:2px solid var(--line2)}
-.wire span{position:relative;background:var(--surface);border:1px solid var(--line2);border-radius:20px;padding:0 10px;font-weight:650;font-size:12px}
-.online .wire:before{border-color:var(--bar-ok)}
-.no-reply .wire:before,.down .wire:before{border-top:2px dashed var(--bar-bad)}
-.switching .wire:before{border-top:2px dashed var(--accent)}
-.m span{display:block;font-size:12px;color:var(--muted)}
-.m b{font-weight:650;white-space:nowrap}
-.tun-foot{display:flex;align-items:center;gap:16px;padding:0 22px 16px}
-.strip{direction:ltr;flex:1;display:flex;gap:2px;height:26px;min-width:0}
-.strip i{flex:1;border-radius:2px;background:var(--bar-none)}
-.strip i.ok{background:var(--bar-ok)}.strip i.warn{background:var(--bar-warn)}.strip i.bad{background:var(--bar-bad)}
-.strip i:hover{opacity:.7}
-.tun-foot .hint{white-space:nowrap;min-width:104px}
-.tun .notice{border-radius:0;border-top:1px solid var(--line);padding:12px 22px}
-
-.cmd{direction:ltr;display:flex;gap:10px;align-items:flex-start;background:var(--sunken);border-radius:9px;padding:10px 12px}
-.cmd code{flex:1;overflow-wrap:anywhere;font-size:12.5px;line-height:1.65;max-height:110px;overflow:auto;user-select:all}
-.cmd .btn{min-height:32px;padding:2px 12px;font-size:13px}
-
-/* protocol picker */
-.types{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.type{display:grid;gap:2px;text-align:start;padding:12px 14px;border:1px solid var(--line2);border-radius:10px;background:none;color:inherit;font:inherit;cursor:pointer}
-.type:hover:not(:disabled){border-color:var(--accent)}
-.type[aria-pressed=true]{border-color:var(--accent);background:var(--accent-wash);box-shadow:inset 0 0 0 1px var(--accent)}
-.type:disabled{opacity:.5;cursor:default}
-.type b{direction:ltr;text-align:right}
-.type span{font-size:13px;color:var(--muted);line-height:1.6}
-
-/* ports */
-.ports{display:grid;border-top:1px solid var(--line)}
-.port{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-content:start;min-width:0}
+.card.flush{padding:0;overflow:hidden}
+.card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.cols.wide-left{grid-template-columns:minmax(0,1.9fr) minmax(0,1fr)}
+.v-home .cols{align-items:stretch}
+.stack{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+.grow{flex:1}
+.empty{color:var(--muted);text-align:center;justify-items:center;padding:34px 12px}
+.badge{font-size:12px;font-weight:600;color:var(--muted);border:1px solid var(--line2);border-radius:6px;padding:0 8px;white-space:nowrap}
 .tag-ok{color:var(--ok)}.tag-bad{color:var(--bad)}.tag-warn{color:var(--warn)}
 
-/* live test */
+/* headline numbers: one strip */
+.figures{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--line);border:1px solid var(--line);border-radius:var(--r);gap:1px;overflow:hidden}
+.figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.fig{background:var(--surface);padding:12px 16px;min-width:0}
+.fig span,.fig small{display:block;color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
+.fig b{display:block;font-size:20px;font-weight:700;line-height:1.55;white-space:nowrap}
+.fig.bad small{color:var(--bad)}.fig.warn small{color:var(--warn)}
+
+.notice{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;border-radius:8px;padding:12px 16px;background:var(--bad-wash)}
+.notice.info{background:var(--accent-wash)}.notice.warn{background:var(--warn-wash)}.notice.ok{background:var(--ok-wash)}
+.notice>div:first-child{flex:1 1 260px}
+.notice h3{color:var(--bad)}.notice.info h3{color:var(--accent)}.notice.warn h3{color:var(--warn)}.notice.ok h3{color:var(--ok)}
+
+.state{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:13px;white-space:nowrap}
+.state:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.state.online{color:var(--ok)}.state.degraded{color:var(--warn)}.state.no-reply,.state.down{color:var(--bad)}.state.disabled,.state.checking{color:var(--muted)}.state.switching{color:var(--accent)}
+.state.disabled:before{background:none;border:2px solid currentColor}
+.proto{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:550;white-space:nowrap}
+.proto .ic{width:14px;height:14px;color:var(--second)}
+
+.ring{width:38px;height:38px;flex:none}.ring.big{width:54px;height:54px}.ring.huge{width:92px;height:92px}
+.ring circle{fill:none;stroke-width:3.5;stroke:var(--sunken)}.ring .fill{stroke-linecap:round}
+.ring.ok .fill{stroke:var(--bar-ok)}.ring.warn .fill{stroke:var(--bar-warn)}.ring.bad .fill{stroke:var(--bar-bad)}.ring.none .fill{stroke:none}
+.ring text{font:650 12px var(--font);fill:var(--text)}
+.health{display:flex;align-items:center;gap:18px}
+.why{display:flex;justify-content:space-between;gap:12px;padding:3px 0}.why b{color:var(--warn)}
+
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:16px}
+.tun-head{display:flex;align-items:center;gap:10px}
+.tun-name{flex:1;font-size:15.5px;font-weight:700;color:inherit;text-decoration:none;overflow-wrap:anywhere}.tun-name:hover{text-decoration:underline;text-underline-offset:5px}
+.tun-sub{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px}
+.tun-title{display:flex;align-items:center;gap:14px;min-width:0}
+.tun-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;color:var(--muted);font-size:12.5px}
+.route{direction:ltr;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;font-size:12px}
+.route .end{line-height:1.5}.route .end b{display:block;font-size:13px}.route .end:last-child{text-align:right}.route .mono{color:var(--muted)}
+.wire{position:relative;height:26px;display:grid;place-items:center}
+.wire:before{content:"";position:absolute;inset:12px 0;border-top:2px solid var(--line2)}
+.wire span{position:relative;background:var(--surface);border:1px solid var(--line2);border-radius:6px;padding:0 10px;font-weight:600;white-space:nowrap}
+.route.online .wire:before{border-color:var(--bar-ok)}.route.degraded .wire:before{border-color:var(--bar-warn)}
+.route.no-reply .wire:before,.route.down .wire:before{border-top:2px dashed var(--bar-bad)}.route.switching .wire:before{border-top:2px dashed var(--accent)}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px 16px}
+.m{min-width:0}.m span,.m small{display:block;font-size:12px;color:var(--muted)}.m b{white-space:nowrap}
+.strip{direction:ltr;display:flex;gap:2px;height:20px;min-width:0}
+.strip i{flex:1;border-radius:2px;background:var(--bar-none)}
+.strip i.ok{background:var(--bar-ok)}.strip i.warn{background:var(--bar-warn)}.strip i.bad{background:var(--bar-bad)}.strip i:hover{opacity:.7}
+
+.rows{display:grid}
+.row{display:grid;grid-template-columns:38px minmax(0,1.6fr) repeat(3,minmax(76px,.7fr));align-items:center;gap:14px;padding:9px 0;border-top:1px solid var(--line);color:inherit;text-decoration:none}
+.row:hover .row-main b{text-decoration:underline;text-underline-offset:4px}
+.row-main b{display:block}.row-main span{margin-inline-end:10px}
+
+.filters{display:flex;gap:10px}.filters input{flex:1;min-width:0}.filters select{width:auto;min-width:150px}
+.bulk{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 16px;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent-wash)}
+.fab{position:fixed;z-index:8;bottom:calc(80px + env(safe-area-inset-bottom));inset-inline-end:16px;width:54px;height:54px;border:0;border-radius:16px;background:var(--accent);color:var(--on-accent);align-items:center;justify-content:center;cursor:pointer}
+.fab .ic{width:24px;height:24px}
+
+.cmd{direction:ltr;display:flex;gap:10px;align-items:flex-start;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px}
+.cmd code{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px;line-height:1.65;max-height:110px;overflow:auto;user-select:all}
+.cmd .btn{min-height:30px;padding:1px 12px;font-size:13px}
+
+.subtabs{display:flex;gap:2px;overflow-x:auto;border-bottom:1px solid var(--line);scrollbar-width:none}
+.subtabs a{padding:7px 14px;color:var(--muted);text-decoration:none;font-weight:600;white-space:nowrap;border-bottom:2px solid transparent}
+.subtabs a:hover{color:var(--text)}.subtabs a[aria-current]{color:var(--text);border-color:var(--accent)}
+
+.picker{display:grid;gap:14px}
+.pick-group{display:grid;gap:7px}.pick-title{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline}.pick-title span{color:var(--muted);font-size:12.5px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:3px 13px;border:1px solid var(--line2);border-radius:8px;background:none;color:inherit;font:inherit;font-weight:550;cursor:pointer}
+.chip .ic{width:14px;height:14px;color:var(--second)}.chip small{color:var(--muted)}
+.chip:hover:not(:disabled){border-color:var(--accent)}.chip[aria-pressed=true]{border-color:var(--accent);background:var(--accent-wash);color:var(--accent)}
+.chip:disabled{opacity:.45;cursor:default}
+.proto-info{display:grid;gap:8px;background:var(--sunken);border-radius:8px;padding:12px 14px}.proto-info h3{display:flex;gap:10px;align-items:center}
+.facts{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 18px}.facts dt{color:var(--muted)}.facts dd{margin:0;overflow-wrap:anywhere}
+.wizard{list-style:none;margin:0;padding:0 0 4px;display:flex;justify-content:space-between;gap:6px;font-size:12.5px;color:var(--muted)}
+.wizard li{display:flex;align-items:center;gap:6px;white-space:nowrap}.wizard i{width:22px;height:22px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font-style:normal}
+.wizard .now{color:var(--text);font-weight:650}.wizard .now i{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.wizard .done i{border-color:var(--ok);color:var(--ok)}
+.order{list-style:none;margin:0;padding:0;display:grid}
+.order li{display:flex;align-items:center;gap:10px;min-height:40px;border-bottom:1px solid var(--line)}.order li>i{font-style:normal;color:var(--muted);width:16px}
+.line{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding-top:10px}
+
 .steps{list-style:none;margin:0;padding:0}
-.steps li{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
-.steps li:last-child{border:0}
-.mark{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:800;margin-top:2px}
+.steps li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}.steps li:last-child{border:0}
+.mark{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;margin-top:2px}
 .mark.ok{background:var(--ok-wash);color:var(--ok)}.mark.warn{background:var(--warn-wash);color:var(--warn)}.mark.fail{background:var(--bad-wash);color:var(--bad)}.mark.skip{background:var(--sunken);color:var(--muted)}
 .mark.run{border:2.5px solid var(--line2);border-top-color:var(--accent)}
 .steps small{display:block;color:var(--muted);direction:ltr;text-align:right;font-size:12.5px;overflow-wrap:anywhere}
-.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px 18px}
-.nums b{font-size:19px;font-weight:700}
 
-/* charts */
-.chart{position:relative;direction:ltr;width:100%}
-.chart svg{display:block;width:100%;overflow:visible}
+.chart{position:relative;direction:ltr;width:100%}.chart svg{display:block;width:100%;overflow:visible}
 .chart text{font:11px var(--font);fill:var(--muted)}
-.chart .hit{fill:transparent}.chart .hit:hover{fill:var(--text);fill-opacity:.06}
-.legend{display:flex;gap:16px;font-size:13px}.legend span{display:flex;align-items:center;gap:7px}
-.seg{display:inline-flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden}
-.seg button{border:0;background:none;color:var(--muted);font:inherit;font-size:14px;font-weight:600;padding:5px 14px;min-height:36px;cursor:pointer}
-.seg button+button{border-inline-start:1px solid var(--line2)}
-.seg button[aria-pressed=true]{background:var(--accent-wash);color:var(--accent)}
-.empty{color:var(--muted);text-align:center;padding:34px 10px}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th{text-align:start;color:var(--muted);font-weight:600;font-size:13px}
-th,td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.hit{fill:transparent}.hit:hover{fill:var(--text);fill-opacity:.06}.hit.flat:hover{fill-opacity:0}
+.legend{display:flex;gap:16px;font-size:12.5px}.legend.wrap{flex-wrap:wrap}.legend span{display:flex;align-items:center;gap:6px}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden;flex:none}
+.seg button{display:grid;place-items:center;border:0;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:600;padding:3px 12px;min-height:34px;cursor:pointer}
+.seg button+button{border-inline-start:1px solid var(--line2)}.seg button[aria-pressed=true]{background:var(--accent-wash);color:var(--accent)}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:start;color:var(--muted);font-weight:600;font-size:12.5px;white-space:nowrap}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.grid td{vertical-align:middle}.grid th{background:var(--sunken)}.grid tbody tr:hover{background:var(--sunken)}.grid tr:last-child td{border:0}.grid a{color:inherit;text-decoration:none}.grid .off{opacity:.75}
 td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 .scroll{overflow-x:auto}
-.meter{height:8px;border-radius:4px;background:var(--accent-wash);overflow:hidden}
-.meter i{display:block;height:100%;background:var(--accent);border-radius:4px}
-.meter.warn{background:var(--warn-wash)}.meter.warn i{background:var(--bar-warn)}.meter.bad{background:var(--bad-wash)}.meter.bad i{background:var(--bar-bad)}
+.sbar{direction:ltr;display:grid;gap:1px;min-width:110px;font-size:12.5px}.sbar i{display:block;height:7px;border-radius:0 4px 4px 0}.sbar i.a{background:var(--s1)}.sbar i.b{background:var(--s2)}
+.meter{height:6px;border-radius:3px;background:var(--sunken);overflow:hidden}.meter i{display:block;height:100%;background:var(--accent)}
+.meter.warn i{background:var(--bar-warn)}.meter.bad i{background:var(--bar-bad)}
+.gauges{display:grid;grid-template-columns:1fr 1fr;gap:12px 20px}.gauge{display:grid;gap:4px;font-size:13px}.gauge>div:first-child{display:flex;justify-content:space-between;gap:8px}
+
+.mini-topo{direction:ltr}.topo{display:block;width:100%;height:210px}
+.topo text{font:12px var(--font);fill:var(--muted)}.topo .strong{font-weight:650;fill:var(--text)}
+.topo .node rect{fill:var(--sunken);stroke:var(--line2)}.topo .master rect{stroke:var(--accent);stroke-width:1.6}
+.topo .tagbox{fill:var(--surface);stroke:var(--line)}.topo .wide{stroke:transparent;stroke-width:22}
+.topo-card{position:relative}.topo-wrap{direction:ltr;touch-action:none;cursor:grab}.topo-wrap .topo{height:max(420px,calc(100vh - 230px))}
+.topo-wrap .edge,.topo-wrap .node{cursor:pointer}.topo-wrap .edge:hover .tagbox,.topo-wrap .node:hover rect{stroke:var(--accent)}
+.topo-tools{position:absolute;top:12px;inset-inline-start:12px;display:grid;gap:6px}.topo-card:fullscreen .topo{height:100vh}
 
 .events{list-style:none;margin:0;padding:0}
-.events li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}
-.events li:last-child{border:0}
-.events i{width:10px;height:10px;border-radius:50%;margin-top:9px;background:var(--bar-none)}
+.events li{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}.events li:last-child{border:0}
+.events i{width:9px;height:9px;border-radius:50%;margin-top:8px;background:var(--bar-none)}
 .events .bad i{background:var(--bar-bad)}.events .warn i{background:var(--bar-warn)}.events .ok i{background:var(--bar-ok)}.events .info i{background:var(--accent)}
-.events time{color:var(--muted);font-size:13px;white-space:nowrap}
-.events p{font-size:14px;color:var(--muted)}
+.events time{color:var(--muted);font-size:12.5px;white-space:nowrap}.events p{color:var(--muted)}
+.events.small li{padding:7px 0}.events.small h3{font-weight:550;font-size:13.5px}
 
-@media (max-width:1060px){
-  .tun-main{grid-template-columns:repeat(3,1fr)}
-  .tun-main>.who{grid-column:1/-1}.tun-main>.route{grid-column:1/-1}
-  .cols{grid-template-columns:minmax(0,1fr)}
-}
+@media (max-width:1240px){.figures{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:1060px){.cols,.cols.wide-left{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:860px){.chip{min-height:42px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{flex:1;min-width:0}.seg button{min-height:40px}}
 @media (max-width:640px){
-  .figures{grid-template-columns:1fr 1fr}.fig{padding:12px 16px}.fig b{font-size:19px}
-  .fig:nth-child(3){border-inline-start:0}.fig:nth-child(n+3){border-top:1px solid var(--line)}
-  .card{padding:16px}.tun{padding:0}.tun-main{padding:16px 16px 12px;gap:14px}.tun-foot{padding:0 16px 14px;flex-wrap:wrap;gap:8px}
-  .strip{flex-basis:100%;gap:1px}
-  .types{grid-template-columns:1fr}
-  .events li{grid-template-columns:14px minmax(0,1fr)}.events time{grid-column:2}
+  .figures{grid-template-columns:1fr 1fr}.figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}.fig{padding:10px 13px}.fig b{font-size:17px}
+  .card{padding:14px}.card.flush{padding:0}.nums{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.m b{font-size:13.5px}
+  .row{grid-template-columns:38px minmax(0,1fr) auto}.row .m:nth-child(n+4){display:none}
+  .wizard span{display:none}.wizard .now span{display:inline}
+  .tun-head .state{order:3}.strip{gap:1px}
+  .events li{grid-template-columns:10px minmax(0,1fr)}.events time{grid-column:2}
 }
 """.encode()),
     "app.js": ("application/javascript; charset=utf-8", r"""(function () {
@@ -5340,7 +5434,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 // ---------------- helpers
 const $ = (id) => document.getElementById(id);
 const fa = new Intl.NumberFormat("fa-IR");
-const S = { state: null, timer: null, view: "", route: null };
+const S = { state: null, timer: null, view: "", proto: {}, seen: 0 };
 
 // h("div.card", {onclick}, child, "text") - text is always inserted as text, never as HTML.
 function h(spec, props, ...kids) {
@@ -5384,6 +5478,10 @@ const errors = [
   [/Invalid ports|invalid ports/, () => "فرمت پورت‌ها درست نیست"],
   [/Invalid Foreign IPv4|invalid foreign IP/, () => "آی‌پی سرور خارج معتبر نیست"],
   [/kernel does not support/, () => "کرنل این سرور از این نوع تانل پشتیبانی نمی‌کند"],
+  [/GOST could not be downloaded/, () => "فایل GOST از گیت‌هاب دانلود نشد. فایل را روی سرور کپی کنید و دستور mdtun carrier-install را با مسیر فایل بزنید"],
+  [/OpenVPN could not be installed/, () => "OpenVPN نصب نشد؛ دستور apt-get install openvpn را روی سرور بزنید"],
+  [/^no answer$/, () => "جواب نداد؛ این پروتکل در مسیر باز نیست"],
+  [/Port (\d+) is used/, (m) => "پورت را برنامه‌ی دیگری گرفته است: " + m],
   [/WireGuard tools could not/, () => "ابزار WireGuard نصب نشد؛ دستور apt-get install wireguard-tools را روی سرور بزنید"],
   [/has no token yet/, () => "اول دستور اتصال را یک بار روی سرور مقابل اجرا کنید"],
   [/Another SUTAW|Deployment busy/, () => "عملیات دیگری در حال انجام است؛ چند ثانیه دیگر دوباره بزنید"],
@@ -5423,7 +5521,7 @@ function rate(b) {
   if (b == null) return "—";
   if (b >= 1e9) return (b / 1e9).toFixed(2) + " Gb/s";
   if (b >= 1e6) return (b / 1e6).toFixed(1) + " Mb/s";
-  if (b >= 1e3) return (b / 1e3).toFixed(0) + " Kb/s";
+  if (b >= 1e3) return (b / 1e3).toFixed(b < 1e4 ? 1 : 0) + " Kb/s";
   return Math.round(b) + " b/s";
 }
 // Decimal units, like the traffic quotas of hosting providers.
@@ -5497,6 +5595,11 @@ function tip(node, build) {
     t.style.top = Math.max(8, e.clientY - t.offsetHeight - 12) + "px";
   });
   node.addEventListener("pointerleave", () => $("tip").classList.add("hidden"));
+}
+// Small per-browser choices: theme, table view, positions. Never secrets.
+function pref(key, value) {
+  try { if (value === undefined) return localStorage.getItem("sutaw." + key); localStorage.setItem("sutaw." + key, value); } catch (e) { /* private mode */ }
+  return null;
 }
 
 // ---------------- charts (time always runs left to right)
@@ -5618,126 +5721,266 @@ function historyCard(title, path, withLatency) {
   return card;
 }
 
-// ---------------- overview
-const TYPES = {
-  gre: ["GRE", "پروتکل 47. سبک و سریع؛ بعضی مسیرها آن را می‌بندند."],
-  ipip: ["IPIP", "پروتکل 4. کم‌سربارترین نوع؛ وقتی فقط GRE بسته است."],
-  vxlan: ["VXLAN", "داخل UDP می‌رود؛ وقتی GRE در مسیر فیلتر شده است."],
-  wireguard: ["WireGuard", "داخل UDP و رمزنگاری‌شده؛ امن‌ترین نوع."]
-};
-const STATUS = { online: "آنلاین", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر نوع" };
+// ---------------- shared parts
+const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
+const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"]];
+const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
+const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
 const otherSide = () => isIran() ? "خارج" : "ایران";
-const stateTag = (t) => h("span.state." + t.status, null, STATUS[t.status] || t.status);
+const tname = (t) => t.name || "تانل " + fa.format(t.id);
+const isDown = (t) => t.status === "no-reply" || t.status === "down";
+// What the measurements say, on top of the plain up/down state.
+const look = (t) => t.status === "online" && t.health.score != null && t.health.score < 70 ? "degraded" : t.status;
+const stateTag = (t) => h("span.state." + look(t), null, STATUS[look(t)]);
+const ms = (v) => v == null ? "—" : (v < 10 ? v.toFixed(1) : Math.round(v)) + " ms";
+const metric = (label, v, sub) => h("div.m", null, h("span", null, label), h("b", null, ltr(v)), sub ? h("small", null, sub) : null);
+const panelCard = (title, side, ...body) => h("section.card", null, h("div.card-head", null, h("h2", null, title), side || null), body);
+const pageHead = (title, ...acts) => h("div.page-head", null, h("h1", null, title), acts.length ? h("div.actions", null, acts) : null);
+const protoTag = (id) => h("span.proto", null, P(id).enc ? icon("lock") : null, ltr(P(id).name));
+
+function ring(score, size) {
+  const r = 15.5, c = 2 * Math.PI * r, cls = score == null ? "none" : score >= 85 ? "ok" : score >= 60 ? "warn" : "bad";
+  const e = svg("svg", { class: "ring " + cls + (size ? " " + size : ""), viewBox: "0 0 40 40", role: "img", "aria-label": "امتیاز سلامت " + (score == null ? "نامشخص" : score) },
+    svg("circle", { cx: 20, cy: 20, r, class: "back" }), !score ? null : svg("circle", { cx: 20, cy: 20, r, class: "fill", "stroke-dasharray": c * (score || 0) / 100 + " " + c, transform: "rotate(-90 20 20)" }),
+    svg("text", { x: 20, y: 24.3, "text-anchor": "middle" }, score == null ? "—" : String(score)));
+  return e;
+}
+const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخیر", " ms"], rtt: ["تاخیر بیشتر از معمول", " ms"], service: ["سرویس خاموش", ""], conntrack: ["پر شدن جدول اتصال‌ها", "%"], cpu: ["پردازنده‌ی پر", "%"] };
+const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
+  : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
 function route(t) {
   const iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
-  return h("div.route", null, h("div.end", null, h("b", null, "ایران"), mono(iran)),
-    h("div.wire", null, h("span", null, TYPES[t.type][0])), h("div.end", null, h("b", null, "خارج"), mono(out)));
+  return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
 }
-const metric = (label, v) => h("div.m", null, h("span", null, label), h("b", null, ltr(v)));
-
+function spark(a, cls) {
+  const v = a.slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);
+  return svg("svg", { class: "spark " + (cls || ""), viewBox: "0 0 100 24", preserveAspectRatio: "none", "aria-hidden": "true" },
+    svg("path", { d: v.map((y, i) => (i ? "L" : "M") + (i / n * 100).toFixed(1) + " " + (22 - y / max * 20).toFixed(1)).join("") || "M0 22h100" }));
+}
 function problem(t, compact) {
   const acts = [];
-  if (t.op) return h("div.notice." + (t.op.done ? (t.op.ok ? "ok" : "warn") : "info"), null, h("div", null, h("h3", null, t.op.text)));
-  if (t.status !== "no-reply" && t.status !== "down") return null;
+  if (t.op) return h("div.notice." + (t.op.done ? (t.op.ok ? "ok" : "warn") : "info"), null, h("div", null, h("h3", null, trErr(t.op.text))));
+  if (!isDown(t)) return null;
   if (!compact && t.managed && !t.link.up && t.join) acts.push(button("دستور اتصال", "", () => joinModal(t)));
   if (compact) acts.push(h("a.btn", { href: "#/t/" + t.id }, "بررسی و رفع"));
   const d = t.diag;
-  return h("div.notice", null, h("div", null, h("h3", null, d ? d.title : "تانل جواب نمی‌دهد؛ در حال پیدا کردن علت..."),
+  return h("div.notice", null, h("div", null, h("h3", null, compact ? tname(t) + ": " : "", d ? d.title : "تانل جواب نمی‌دهد؛ در حال پیدا کردن علت..."),
     h("p", null, d ? d.hint : "این بررسی حدود ۱۵ ثانیه طول می‌کشد.")), acts.length ? h("div.actions", null, acts) : null);
 }
-
-function tunnelRow(t, now) {
-  const rtt = t.rtt == null ? "—" : t.rtt.toFixed(1) + " ms";
-  const down = t.status === "no-reply" && t.since ? "از " + dur(now - t.since) + " پیش" : null;
-  return [
-    h("a.tun-main", { href: "#/t/" + t.id }, h("div.who", null, h("div.tun-name", null, t.name || "تانل " + fa.format(t.id)),
-      h("div.tun-sub", null, stateTag(t), down ? h("span", null, down) : mono(t.peer))), route(t),
-      metric("تاخیر", rtt), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))),
-    h("div.tun-foot", null, strip(t.strip), h("span.hint", null, "۲۴ ساعت: ", ltr(pct(t.up24)))),
-    problem(t, true)];
+// Live throughput of the last minutes, received and sent.
+function liveChart(box, rx, tx) {
+  const w = box.clientWidth; if (!w) return;
+  const H = 190, pad = { l: 64, t: 10, b: 12 }, n = Math.max(rx.length, tx.length, 2), max = niceMax(Math.max(1000, ...rx, ...tx));
+  const root = svg("svg", { height: H, viewBox: `0 0 ${w} ${H}`, role: "img", "aria-label": "سرعت لحظه‌ای" });
+  axis(root, w, H, pad, max, rate);
+  const X = (i, len) => pad.l + (i + n - len) / (n - 1) * (w - pad.l - 4), Y = (v) => H - pad.b - v / max * (H - pad.t - pad.b);
+  for (const [a, c] of [[rx, "var(--s1)"], [tx, "var(--s2)"]])
+    if (a.length) root.append(svg("path", { d: a.map((v, i) => (i ? "L" : "M") + X(i, a.length).toFixed(1) + " " + Y(v).toFixed(1)).join(""), fill: "none", stroke: c, "stroke-width": 2, "stroke-linejoin": "round" }));
+  const hit = svg("rect", { class: "hit flat", x: pad.l, y: 0, width: Math.max(0, w - pad.l), height: H });
+  let at = 0;
+  hit.addEventListener("pointermove", (e) => { const b = hit.getBoundingClientRect(); at = Math.round((e.clientX - b.left) / b.width * (n - 1)); }, true);
+  tip(hit, () => { const i = (a) => a[at - (n - a.length)]; return [h("b", null, at >= n - 1 ? "همین حالا" : fa.format((n - 1 - at) * 3) + " ثانیه پیش"), h("div", null, h("i.key.s1"), "دریافت ", ltr(rate(i(rx)))), h("div", null, h("i.key.s2"), "ارسال ", ltr(rate(i(tx))))]; });
+  root.append(hit);
+  box.replaceChildren(root);
 }
-
-function inviteCard(inv) {
-  return h("div.card", null, h("div.card-head", null, h("div", null, h("h3", null, (inv.name || "سرور جدید") + "، در انتظار اتصال"),
-    h("p.hint", null, "نوع ", ltr(TYPES[inv.type][0]), "، پورت‌ها: ", inv.ports === "all" ? "همه" : mono(inv.ports))),
-    button("لغو", "quiet", (b) => act(b, () => api("DELETE", "invites/" + inv.token), "دعوت لغو شد"))), cmdBox(inv.command));
+const liveLegend = (rx, tx) => h("div.legend", null, h("span", null, h("i.key.s1"), "دریافت ", ltr(rate(rx))), h("span", null, h("i.key.s2"), "ارسال ", ltr(rate(tx))));
+const sumSeries = (ts, k) => { const n = Math.max(0, ...ts.map((t) => t[k].length)), out = Array(n).fill(0); for (const t of ts) t[k].forEach((v, i) => { out[i + n - t[k].length] += v; }); return out; };
+function save(name, type, text) {
+  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+const csv = (rows) => "\ufeff" + rows.map((r) => r.map((c) => '"' + String(c == null ? "" : c).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"').join(",")).join("\r\n");
 
-const Home = {
-  build(root) {
-    this.fig = h("div.figures"); this.inv = h("div.stack"); this.list = h("div.stack");
-    add(root, [h("div.page-head", null, h("h1", null, "تانل‌ها"), h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.fig, this.inv, this.list]);
-    this.rows = {};
-  },
-  update(s) {
-    const ts = s.tunnels, live = ts.filter((t) => t.enabled), on = ts.filter((t) => t.status === "online");
-    const rt = on.map((t) => t.rtt).filter((x) => x != null), sum = (k) => ts.reduce((a, t) => a + (last(t[k]) || 0), 0);
-    const month = ts.reduce((a, t) => a + (t.month ? t.month.rx + t.month.tx : 0), 0);
-    const fig = (l, v, u) => h("div.fig", null, h("span", null, l), h("b", null, ltr(v), u ? h("small", null, " " + u) : null));
-    this.fig.replaceChildren(fig("تانل‌های آنلاین", on.length + " / " + live.length), fig("میانگین تاخیر", rt.length ? (rt.reduce((a, b) => a + b, 0) / rt.length).toFixed(1) + " ms" : "—"),
-      fig("ترافیک لحظه‌ای", rate(sum("rx_hist") + sum("tx_hist"))), fig("مصرف این ماه", bytes(month)));
-    slot(this.inv, s.invites, () => s.invites.map(inviteCard));
-    this.inv.classList.toggle("hidden", !s.invites.length);
-    const ids = new Set(ts.map((t) => String(t.id)));
-    for (const id in this.rows) if (!ids.has(id)) { this.rows[id].remove(); delete this.rows[id]; }
-    for (const t of ts) {
-      const row = this.rows[t.id] || (this.rows[t.id] = h("article"));
-      if (!row.parentNode) this.list.append(row);
-      row.className = "card tun " + t.status;
-      // Keep the row under the pointer or keyboard focus stable while it is being used.
-      if (row.contains(document.activeElement) && row._sig) continue;
-      slot(row, t, () => tunnelRow(t, s.now));
-    }
-    if (this.empty) this.empty.remove();
-    this.empty = null;
-    if (!ts.length && !s.invites.length) this.list.append(this.empty = h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"),
-      h("p", null, "«افزودن سرور» را بزنید، دستور را روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود.")));
+// ---------------- protocol picker
+function support(id, link) {
+  const sv = S.state.server, here = (sv.types || []).includes(id), later = (sv.installable || []).includes(id);
+  if (sv.types && !here && !later) return ["no", "کرنل این سرور پشتیبانی نمی‌کند"];
+  if (link && link.up && link.types) {
+    if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", "سرور مقابل پشتیبانی نمی‌کند"];
+    if (!link.types.includes(id)) return ["install", "روی سرور مقابل خودکار نصب می‌شود"];
   }
-};
+  return sv.types && !here ? ["install", "نیازهایش خودکار نصب می‌شود"] : ["ok", "آماده"];
+}
+function protoPicker(value, link, onpick) {
+  const e = h("div.picker"), info = h("div.proto-info");
+  e.value = value;
+  const draw = () => {
+    const p = P(e.value), s = support(e.value, link);
+    info.replaceChildren(); add(info, [h("h3", null, ltr(p.name), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null), h("p", null, p.fit), h("p.hint", null, p.limit),
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", "هر دو"], ["سربار هر بسته", ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
+  };
+  for (const [g, title, sub] of GROUPS) {
+    const list = Object.values(S.proto).filter((p) => p.group === g);
+    e.append(h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.chips", null, list.map((p) => {
+      const s = support(p.id, link)[0];
+      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link)[1], onclick: () => {
+        e.value = p.id; e.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
+      } }, p.enc ? icon("lock") : null, ltr(p.name));
+    }))));
+  }
+  draw(); e.append(info);
+  return e;
+}
 
-// ---------------- add server
+// ---------------- add a server, step by step
 const PORTS_RE = /^(\d+(-\d+|:\d+)?)( \d+(-\d+|:\d+)?)*$/;
 const normPorts = (v) => v.replace(/[،,]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 const PORT_HINT = ["با فاصله جدا کنید: ", mono("2050"), " همان پورت، ", mono("2080:443"), " پورت ۲۰۸۰ ایران به ۴۴۳ خارج، ", mono("3000-3100"), " بازه، ", mono("all"), " همه‌ی پورت‌ها."];
-function typePicker(value, disabled, onpick) {
-  const e = h("div.types", { role: "group", "aria-label": "نوع تانل" });
-  e.value = value;
-  for (const k in TYPES) e.append(h("button.type", { type: "button", "aria-pressed": String(k === value), disabled: disabled ? disabled(k) : false, onclick: (ev) => {
-    if (onpick) return onpick(k);
-    e.value = k; e.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === ev.currentTarget)));
-  } }, h("b", null, TYPES[k][0]), h("span", null, TYPES[k][1])));
-  return e;
-}
 function addModal() {
-  const iran = isIran();
-  const name = h("input", { maxlength: "40", placeholder: iran ? "مثلاً فنلاند" : "مثلاً تهران ۱" }), ports = h("input", { dir: "ltr", placeholder: "2050 2080:443" });
-  const ip = h("input", { dir: "ltr", placeholder: "خالی بگذارید تا خودکار پیدا شود" }), err = h("div.form-err", { role: "alert" });
-  const types = typePicker("gre"), go = h("button.btn.primary", { type: "submit" }, "ساخت دستور اتصال");
-  const form = h("form.form", { onsubmit: async (e) => {
-    e.preventDefault(); err.textContent = "";
-    const p = normPorts(ports.value), peer = ip.value.trim();
-    if (p !== "all" && !PORTS_RE.test(p)) { err.textContent = p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه."; ports.focus(); return; }
-    go.disabled = true;
-    try {
-      const body = { name: name.value.trim(), ports: p, type: types.value };
-      const r = peer ? await api("POST", "tunnels", Object.assign(body, { peer })) : await api("POST", "invites", body);
-      openModal("این دستور را روی سرور " + otherSide() + " اجرا کنید", h("div.form", null, cmdBox(r.command),
-        h("p.hint", null, peer ? "این کد فقط برای همان سرور است و هر وقت لازم شد می‌توانید دوباره اجرایش کنید." : "کد یک‌بار مصرف است و ۲۴ ساعت اعتبار دارد. بعد از اجرا، تانل خودش در پنل ظاهر می‌شود."),
-        h("div.actions", null, button("بستن", "", closeModal))));
-      refresh();
-    } catch (x) { err.textContent = x.message; } finally { go.disabled = false; }
-  } }, h("div.form-row", null, h("label.field", null, h("span", null, "نام"), name), h("label.field", null, h("span", null, "پورت‌ها"), ports)), h("p.hint", null, PORT_HINT),
-    h("div.field", null, h("span", null, "نوع تانل"), types), iran ? h("label.field", null, h("span", null, "آی‌پی سرور خارج (اختیاری)"), ip) : null, err, h("div.actions", null, go));
-  openModal("افزودن سرور " + otherSide(), form);
+  const iran = isIran(), known = new Set(S.state.tunnels.map((t) => t.id));
+  const d = { name: "", peer: "", type: ["gre", "vxlan"].concat(Object.keys(S.proto)).find((k) => support(k)[0] !== "no") || "gre", ports: "" };
+  let step = 0, created = null, timer = null;
+  const titles = ["سرورها", "پروتکل", "پورت‌ها", "بررسی", "اتصال"], box = h("div.form");
+  const head = () => h("ol.wizard", null, titles.map((t, i) => h("li" + (i < step ? ".done" : i === step ? ".now" : ""), i === step ? { "aria-current": "step" } : null, h("i", null, i < step ? "✓" : fa.format(i + 1)), h("span", null, t))));
+  const err = h("div.form-err", { role: "alert" });
+  const show = (body, next, label) => {
+    err.textContent = "";
+    const ok = h("button.btn.primary", { type: "submit" }, label || "ادامه");
+    const form = h("form.form", { onsubmit: async (e) => { e.preventDefault(); err.textContent = ""; ok.disabled = true; try { await next(); } catch (x) { err.textContent = x.message; } finally { ok.disabled = false; } } }, body, err,
+      h("div.actions.spread", null, step ? button("قبلی", "", () => { step--; draw(); }) : h("span"), ok));
+    box.replaceChildren(head(), form);
+    const f = form.querySelector("input"); if (f) f.focus();
+  };
+  const draw = () => {
+    if (step === 0) {
+      const name = h("input", { maxlength: "40", value: d.name, placeholder: iran ? "مثلاً فنلاند" : "مثلاً تهران ۱" }), ip = h("input", { dir: "ltr", value: d.peer, placeholder: "65.109.0.0" });
+      show([h("label.field", null, h("span", null, "نام سرور " + otherSide()), name), iran ? h("label.field", null, h("span", null, "آی‌پی سرور خارج (اختیاری)"), ip, h("small.hint", null, "اگر خالی باشد، سرور هنگام اجرای دستور خودش معرفی می‌شود.")) : null],
+        () => { d.name = name.value.trim(); d.peer = ip.value.trim(); step++; draw(); });
+    } else if (step === 1) {
+      const pick = protoPicker(d.type, null, (k) => { d.type = k; });
+      show([pick, h("p.hint", null, "بعداً با یک کلیک عوض می‌شود، و اگر این پروتکل در مسیر بسته شود پنل خودش پروتکل دیگری را آزمایش و جایگزین می‌کند.")], () => { step++; draw(); });
+    } else if (step === 2) {
+      const ports = h("input", { dir: "ltr", value: d.ports, placeholder: "2050 2080:443" });
+      show([h("label.field", null, h("span", null, "پورت‌هایی که از ایران به خارج می‌روند"), ports), h("p.hint", null, PORT_HINT)], () => {
+        const p = normPorts(ports.value);
+        if (p !== "all" && !PORTS_RE.test(p)) throw new Error(p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه.");
+        d.ports = p; step++; draw();
+      });
+    } else if (step === 3) {
+      show([h("dl.facts", null, [["نام", d.name || "خودکار"], ["سرور " + otherSide(), d.peer ? mono(d.peer) : "هنگام اتصال مشخص می‌شود"], ["پروتکل", ltr(P(d.type).name)], ["پورت‌ها", d.ports === "all" ? "همه، به جز SSH و پنل" : mono(d.ports)]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)])),
+        d.peer ? h("p.hint", null, "با ساختن تانل، تانل‌های دیگر چند ثانیه دوباره راه‌اندازی می‌شوند.") : null], async () => {
+        const body = { name: d.name, ports: d.ports, type: d.type };
+        created = d.peer ? await api("POST", "tunnels", Object.assign(body, { peer: d.peer })) : await api("POST", "invites", body);
+        step++; draw(); refresh();
+      }, "ساخت دستور اتصال");
+    } else {
+      const live = h("div.notice.info", null, h("div", null, h("h3", null, "منتظر اتصال سرور " + otherSide() + "..."), h("p", null, "وقتی دستور اجرا شود، همین‌جا وصل شدنش را می‌بینید.")));
+      box.replaceChildren(head(), h("p", null, "این دستور را روی سرور " + otherSide() + " با دسترسی root اجرا کنید:"), cmdBox(created.command),
+        h("p.hint", null, d.peer ? "این کد فقط برای همان سرور است و اجرای دوباره‌اش امن است." : "کد یک‌بار مصرف است و ۲۴ ساعت اعتبار دارد."), live, h("div.actions", null, button("بستن", "", closeModal)));
+      timer = setInterval(() => {
+        if ($("modal").classList.contains("hidden") || !box.isConnected) return clearInterval(timer);
+        const t = S.state && S.state.tunnels.find((x) => d.peer ? x.peer === d.peer : !known.has(x.id));
+        if (!t || t.status !== "online") return;
+        clearInterval(timer);
+        live.className = "notice ok"; live.replaceChildren(h("div", null, h("h3", null, "وصل شد"), h("p", null, "تاخیر ", ltr(ms(t.rtt)))), h("div.actions", null, button("اجرای تست کامل", "primary", () => { closeModal(); location.hash = "#/t/" + t.id + "/diag"; Tunnel.autotest = true; })));
+      }, 1000);
+    }
+  };
+  openModal("افزودن سرور " + otherSide(), box); draw();
 }
 function joinModal(t) {
   openModal("دستور اتصال سرور خارج", h("div.form", null, h("p", null, "روی سرور ", mono(t.peer), " با دسترسی root اجرا کنید:"), cmdBox(t.join),
     h("p.hint", null, "اجرای دوباره‌اش امن است: سرور را آپدیت و به پنل وصل می‌کند. پورت‌ها و نام تانل عوض نمی‌شوند.")));
 }
 
-// ---------------- one tunnel
+// ---------------- dashboard
+const Home = {
+  title: "داشبورد",
+  build(root) {
+    for (const k of ["figs", "inv", "warn"]) this[k] = h("div." + (k === "figs" ? "figures" : "stack"));
+    this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card"); this.topo = h("div.mini-topo");
+    add(root, [pageHead("داشبورد", h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
+      h("div.cols.wide-left", null, h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart), h("section.card", null, h("div.card-head", null, h("h2", null, "توپولوژی"), h("a.link", { href: "#/topology" }, "نمای کامل")), this.topo)),
+      h("div.cols.wide-left", null, this.top, this.ev)]);
+    this.next = 0;
+  },
+  update(s) {
+    const ts = s.tunnels, on = ts.filter((t) => t.status === "online"), bad = ts.filter((t) => t.enabled && isDown(t)), weak = ts.filter((t) => look(t) === "degraded");
+    const scores = ts.filter((t) => t.enabled && t.health.score != null).map((t) => t.health.score), rx = sumSeries(ts, "rx_hist"), tx = sumSeries(ts, "tx_hist");
+    const conns = ts.every((t) => t.conns == null) ? null : ts.reduce((a, t) => a + (t.conns || 0), 0), month = ts.reduce((a, t) => a + (t.month ? t.month.rx + t.month.tx : 0), 0);
+    const fig = (l, v, sub, cls) => h("div.fig" + (cls ? "." + cls : ""), null, h("span", null, l), h("b", null, ltr(v)), h("small", null, sub));
+    slot(this.figs, [ts.map((t) => t.status), on.length, bad.length, weak.length, scores, Math.round(last(rx) / 1e4), Math.round(last(tx) / 1e4), conns, Math.round(month / 1e7)], () => [
+      fig("سلامت شبکه", scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) + " / 100" : "—", scores.length ? "میانگین تانل‌های روشن" : "داده‌ای نیست"),
+      fig("تانل‌های سالم", on.length - weak.length + " / " + ts.filter((t) => t.enabled).length, bad.length ? fa.format(bad.length) + " قطع" : weak.length ? fa.format(weak.length) + " دارای اختلال" : ts.some((t) => t.enabled && t.status !== "online") ? "در حال بررسی یا تغییر" : "بدون قطعی", bad.length ? "bad" : weak.length ? "warn" : ""),
+      fig("نودهای متصل", ts.filter((t) => t.link.up).length + 1 + " / " + (ts.length + 1), "با همین سرور"),
+      fig("ترافیک لحظه‌ای", rate((last(rx) || 0) + (last(tx) || 0)), "دریافت و ارسال"),
+      fig("اتصال‌های فعال", conns == null ? "—" : conns.toLocaleString("en-US"), conns == null ? "کرنل این آمار را نمی‌دهد" : "تعداد اتصال، نه کاربر"),
+      fig("مصرف این ماه", bytes(month), "ماه میلادی")]);
+    slot(this.warn, ts.map((t) => [t.status, t.diag, t.op, t.name]), () => ts.map((t) => problem(t, true)).filter(Boolean));
+    this.warn.classList.toggle("hidden", !this.warn.childNodes.length);
+    slot(this.inv, s.invites, () => s.invites.map(inviteCard)); this.inv.classList.toggle("hidden", !s.invites.length);
+    this.leg.replaceChildren(liveLegend(last(rx), last(tx)));
+    if (ts.length) liveChart(this.chart, rx, tx); else this.chart.replaceChildren(h("div.empty", null, "با وصل شدن اولین سرور، ترافیک اینجا می‌آید."));
+    slot(this.topo, ts.map((t) => [t.id, t.name, look(t), t.type, Math.round(t.rtt)]), () => topoSvg(s, true));
+    const order = ts.slice().sort((a, b) => (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 6);
+    slot(this.top, order.map((t) => [t.id, t.name, look(t), t.type, t.rtt, last(t.rx_hist), last(t.tx_hist), t.health.score]), () => [h("div.card-head", null, h("h2", null, "تانل‌ها"), h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها")),
+      order.length ? h("div.rows", null, order.map((t) => h("a.row", { href: "#/t/" + t.id }, ring(t.health.score), h("div.row-main", null, h("b", null, tname(t)), h("span", null, stateTag(t), protoTag(t.type))),
+        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), button("افزودن سرور " + otherSide(), "primary", addModal))]);
+    slot(this.ev, (S.events || []).slice(0, 6).map((e) => [e.id, e.end, e.title]), () => [h("div.card-head", null, h("h2", null, "آخرین رویدادها"), h("a.link", { href: "#/events" }, "همه")), (S.events || []).length ? eventList(S.events.slice(0, 6), true) : h("div.empty", null, "هنوز رویدادی ثبت نشده است.")]);
+  }
+};
+function inviteCard(inv) {
+  return h("div.card", null, h("div.card-head", null, h("div", null, h("h3", null, (inv.name || "سرور جدید") + "، در انتظار اتصال"), h("p.hint", null, "پروتکل ", ltr(P(inv.type).name), "، پورت‌ها: ", inv.ports === "all" ? "همه" : mono(inv.ports), "، اعتبار تا ", when(inv.expires))),
+    button("لغو", "quiet", (b) => act(b, () => api("DELETE", "invites/" + inv.token), "دعوت لغو شد"))), cmdBox(inv.command));
+}
+
+// ---------------- tunnels
+const Tunnels = {
+  title: "تانل‌ها",
+  build(root) {
+    this.f = { q: "", st: "all", sort: "name", view: pref("tview") || "cards" }; this.sel = new Set();
+    const redraw = () => { this.list._sig = null; this.update(S.state); };
+    const q = h("input", { type: "search", placeholder: "نام، آی‌پی، پورت یا پروتکل", "aria-label": "جستجو در تانل‌ها", oninput: () => { this.f.q = q.value.trim().toLowerCase(); redraw(); } });
+    const st = h("select", { "aria-label": "وضعیت", onchange: () => { this.f.st = st.value; redraw(); } }, [["all", "همه‌ی وضعیت‌ها"], ["online", "سالم"], ["bad", "قطع"], ["degraded", "دارای اختلال"], ["disabled", "متوقف"]].map(([v, l]) => h("option", { value: v }, l)));
+    const so = h("select", { "aria-label": "ترتیب", onchange: () => { this.f.sort = so.value; redraw(); } }, [["name", "به ترتیب نام"], ["health", "بدترین سلامت اول"], ["rtt", "بیشترین تاخیر اول"], ["traffic", "پرترافیک‌ترین اول"]].map(([v, l]) => h("option", { value: v }, l)));
+    const mode = h("div.seg.wide-only", { role: "group", "aria-label": "نوع نمایش" }, [["cards", "cards", "کارت"], ["table", "rows", "جدول"]].map(([v, i, l]) => h("button", { type: "button", "aria-label": l, "aria-pressed": String(this.f.view === v), onclick: (e) => {
+      this.f.view = v; pref("tview", v); mode.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); redraw(); } }, icon(i))));
+    this.bulk = h("div.bulk.hidden"); this.list = h("div.stack"); this.inv = h("div.stack");
+    add(root, [pageHead("تانل‌ها", button("خروجی CSV", "", () => this.export()), h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), h("div.filters", null, q, st, so, mode), this.bulk, this.inv, this.list,
+      h("button.fab.narrow-only", { type: "button", "aria-label": "افزودن سرور", onclick: addModal }, icon("plus"))]);
+  },
+  rows(s) {
+    const f = this.f, load = (t) => (last(t.rx_hist) || 0) + (last(t.tx_hist) || 0);
+    return s.tunnels.filter((t) => (!f.q || [t.name, t.peer, t.ports, P(t.type).name, t.link.hostname].join(" ").toLowerCase().includes(f.q)) && (f.st === "all" || (f.st === "bad" ? isDown(t) : look(t) === f.st)))
+      .sort(f.sort === "health" ? (a, b) => (a.health.score ?? 101) - (b.health.score ?? 101) : f.sort === "rtt" ? (a, b) => (b.rtt || 0) - (a.rtt || 0) : f.sort === "traffic" ? (a, b) => load(b) - load(a) : (a, b) => tname(a).localeCompare(tname(b), "fa"));
+  },
+  update(s) {
+    slot(this.inv, s.invites, () => s.invites.map(inviteCard)); this.inv.classList.toggle("hidden", !s.invites.length);
+    for (const id of this.sel) if (!s.tunnels.some((t) => t.id === id)) this.sel.delete(id);
+    const ts = this.rows(s), table = this.f.view === "table" && innerWidth > 860;
+    this.drawBulk();
+    if (this.list.contains(document.activeElement) && this.list._sig && document.activeElement.type !== "checkbox") return;
+    slot(this.list, [table, [...this.sel], ts.map((t) => [t.id, t.name, look(t), t.type, t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.health.score, t.conns, t.up24, t.op, t.diag, t.month, t.ports, t.backups])], () => {
+      if (!s.tunnels.length) return s.invites.length ? [] : h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"), h("p", null, "دستور اتصال را بسازید و روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود."), button("افزودن سرور", "primary", addModal));
+      if (!ts.length) return h("div.card.empty", null, "تانلی با این فیلتر پیدا نشد.");
+      const pick = (t) => h("input", { type: "checkbox", checked: this.sel.has(t.id), "aria-label": "انتخاب " + tname(t), onchange: (e) => { if (e.target.checked) this.sel.add(t.id); else this.sel.delete(t.id); this.drawBulk(); } });
+      if (table) return h("div.card.flush", null, h("div.scroll", null, h("table.grid", null, h("thead", null, h("tr", null, ["", "تانل", "وضعیت", "سلامت", "پروتکل", "تاخیر", "گم شدن", "دریافت", "ارسال", "اتصال", "۲۴ ساعت"].map((x) => h("th", null, x)))),
+        h("tbody", null, ts.map((t) => h("tr", null, h("td", null, pick(t)), h("td", null, h("a", { href: "#/t/" + t.id }, h("b", null, tname(t))), h("div.hint", null, mono(t.peer))), h("td", null, stateTag(t)), h("td", null, ring(t.health.score)), h("td", null, protoTag(t.type)),
+          [ms(t.rtt), t.loss == null ? "—" : t.loss.toFixed(0) + "%", rate(last(t.rx_hist)), rate(last(t.tx_hist)), t.conns == null ? "—" : t.conns, pct(t.up24)].map((v) => h("td.n", null, ltr(v)))))))));
+      return h("div.tgrid", null, ts.map((t) => h("article.card.tun." + look(t), null, h("div.tun-head", null, pick(t), h("a.tun-name", { href: "#/t/" + t.id }, tname(t)), stateTag(t), ring(t.health.score)), route(t),
+        h("div.nums", null, metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist))), metric("اتصال‌ها", t.conns == null ? "—" : t.conns), metric("این ماه", t.month ? bytes(t.month.rx + t.month.tx) : "—"), metric("آپتایم ۲۴ ساعت", pct(t.up24))),
+        strip(t.strip), h("div.tun-foot", null, h("span", null, "پورت‌ها: ", t.ports === "all" ? "همه" : mono(t.ports.length > 34 ? t.ports.slice(0, 34) + "…" : t.ports)), h("span", null, t.node_of_other ? "مدیریت از پنل مستر" : t.link.up ? (t.backups.length ? "پشتیبان آماده: " + fa.format(t.backups.length) : "بدون پشتیبان") : "نود به پنل وصل نیست")), problem(t))));
+    });
+  },
+  drawBulk() {
+    const n = this.sel.size;
+    this.bulk.classList.toggle("hidden", !n);
+    slot(this.bulk, [...this.sel], () => {
+      const each = (body, text) => (b) => act(b, async () => { for (const id of [...this.sel]) await api("POST", "tunnels/" + id + "/enable", body); this.sel.clear(); this.list._sig = null; }, text);
+      return [h("b", null, fa.format(n) + " تانل انتخاب شده"), button("فعال کردن", "", each({ on: true }, "تانل‌ها فعال شدند")), button("توقف", "", () => confirmBox("توقف " + fa.format(n) + " تانل", "ترافیک پورت‌های این تانل‌ها تا فعال کردن دوباره قطع می‌شود.", "توقف", async () => {
+        for (const id of [...this.sel]) await api("POST", "tunnels/" + id + "/enable", { on: false }); this.sel.clear(); this.list._sig = null; })), button("لغو انتخاب", "quiet", () => { this.sel.clear(); this.list._sig = null; this.update(S.state); })];
+    });
+  },
+  export() {
+    save("sutaw-tunnels.csv", "text/csv", csv([["id", "name", "protocol", "status", "health", "peer", "ports", "rtt_ms", "loss_percent", "connections", "month_rx_bytes", "month_tx_bytes", "uptime_24h_percent"]].concat(
+      this.rows(S.state).map((t) => [t.id, t.name, t.type, look(t), t.health.score, t.peer, t.ports, t.rtt, t.loss, t.conns, t.month && t.month.rx, t.month && t.month.tx, t.up24]))));
+  }
+};
+
+// ---------------- one tunnel, in tabs
 const CHECKS = [
   [/^Tunnel interface on this server$/, "تانل روی سرور ساخته شده"], [/^Tunnel ping \(ICMP\)$|^GRE ping \(ICMP\)$/, "پینگ داخل تانل"],
   [/^TCP through tunnel$/, "اتصال TCP داخل تانل"], [/^UDP through tunnel$/, "اتصال UDP داخل تانل"], [/^Path MTU$/, "اندازه‌ی بسته (MTU)"],
@@ -5746,91 +5989,104 @@ const CHECKS = [
 const checkName = (n) => { for (const [re, t] of CHECKS) if (re.test(n)) return n.replace(re, t); return n; };
 const num = (l, v, u) => v == null ? null : h("div", null, h("span.hint", null, l), h("div", null, h("b", null, ltr(v + (u ? " " + u : "")))));
 
+const TABS = [["", "نمای کلی"], ["config", "پیکربندی"], ["ports", "پورت‌ها"], ["monitor", "مانیتورینگ"], ["failover", "پشتیبان"], ["diag", "عیب‌یابی"], ["log", "رویدادها"]];
+
 const Tunnel = {
-  build(root, id) {
-    this.id = id; this.root = root; this.test = null; this.testSig = null;
-    for (const k of ["head", "alert", "link", "live", "ports", "type", "set"]) this[k] = h(k === "head" || k === "alert" ? "div" : "section.card");
-    this.testBox = h("section.card"); this.hist = historyCard("ترافیک", "tunnels/" + id + "/history", true);
-    this.past = h("section.card"); this.hist.onhistory = (d) => this.renderPast(d.tests);
-    add(root, [this.head, this.alert, this.link, this.live, this.testBox, h("div.cols", null, h("div.stack", null, this.type, this.ports), h("div.stack", null, this.set, this.past)), this.hist]);
-    this.pollTest();
+  title: "تانل",
+  build(root, id, tab) {
+    this.id = id; this.tab = TABS.some((x) => x[0] === tab) ? tab : ""; this.test = null; this.pastCard = null; this.hist = null; this.boxes = {};
+    this.head = h("div"); this.alert = h("div"); this.body = h("div.stack");
+    this.nav = h("nav.subtabs", { "aria-label": "بخش‌های تانل" }, TABS.map(([k, l]) => h("a", { href: "#/t/" + id + (k ? "/" + k : ""), "aria-current": k === this.tab ? "page" : null }, l)));
+    add(root, [this.head, this.alert, this.nav, this.body]);
+    this["build_" + (this.tab || "overview")](id);
+    const on = this.nav.querySelector("[aria-current]"); if (on) on.scrollIntoView({ block: "nearest", inline: "center" });
   },
+  box(name, cls) { const b = this.boxes[name] = h(cls || "section.card"); return b; },
   destroy() { clearTimeout(this.testTimer); this.id = null; },
   update(s) {
     const t = s.tunnels.find((x) => x.id === this.id);
-    if (!t) { location.hash = "#/"; return; }
+    if (!t) { location.hash = "#/tunnels"; return; }
     this.t = t;
-    slot(this.head, [t.name, t.status, t.peer, t.link.hostname, t.enabled, t.managed], () => h("div.page-head", null,
-      h("div", null, h("a.btn.quiet", { href: "#/" }, icon("back"), "همه‌ی تانل‌ها"), h("h1", null, t.name || "تانل " + fa.format(t.id)),
-        h("div.tun-sub", null, stateTag(t), mono(t.peer), t.link.hostname ? mono(t.link.hostname) : null, mono(t.iface))),
-      h("div.actions", null, button("تست تانل", "primary", () => this.startTest()), t.node_of_other ? null : [
+    crumb([["تانل‌ها", "#/tunnels"], [tname(t)]]);
+    slot(this.head, [t.name, look(t), t.peer, t.link.hostname, t.enabled, t.managed, t.health.score, t.type], () => h("div.page-head", null,
+      h("div.tun-title", null, ring(t.health.score, "big"), h("div", null, h("h1", null, tname(t)), h("div.tun-sub", null, stateTag(t), protoTag(t.type), mono(t.peer), t.link.hostname ? mono(t.link.hostname) : null))),
+      h("div.actions", null, h("a.btn.primary", { href: "#/t/" + t.id + "/diag", onclick: () => { Tunnel.autotest = true; if (this.tab === "diag") this.startTest(); } }, "تست کامل"), t.node_of_other ? null : [
         button(t.enabled ? "توقف" : "فعال کردن", "", (b) => t.enabled ? confirmBox("توقف تانل", "ترافیک پورت‌های این تانل تا فعال کردن دوباره قطع می‌شود.", "توقف تانل", () => api("POST", "tunnels/" + t.id + "/enable", { on: false }))
           : act(b, () => api("POST", "tunnels/" + t.id + "/enable", { on: true }), "تانل فعال شد")),
-        button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/"; }))])));
+        button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/tunnels"; }))])));
     const p = problem(t);
     slot(this.alert, [t.op, t.status, t.diag, t.link.up], () => p);
     this.alert.classList.toggle("hidden", !p);
+    this["update_" + (this.tab || "overview")](t, s);
+  },
 
-    const needs = t.managed && !t.link.up;
-    slot(this.link, [needs, t.link, t.join], () => h("div.form", null, h("h2", null, "این سرور هنوز به پنل گزارش نمی‌دهد"),
-      h("p", null, t.link.version && newer("5", t.link.version) ? "نسخه‌ی " : "", t.link.version && newer("5", t.link.version) ? ltr(t.link.version) : "", t.link.version && newer("5", t.link.version) ? " روی آن نصب است. " : "",
-        "تست کامل، پیدا کردن دقیق علت قطعی و تغییر خودکار نوع تانل به این ارتباط نیاز دارند."),
-      t.join ? [h("p", null, "یک بار روی سرور خارج اجرا کنید:"), cmdBox(t.join)] : h("p", null, "روی سرور ایران ", mono("sudo sutaw-gre.sh update"), " را بزنید؛ اگر وصل نشد، با «افزودن سرور» یک دستور اتصال تازه بسازید و آنجا اجرا کنید.")));
-    this.link.classList.toggle("hidden", !needs);
+  // --- overview
+  build_overview() {
+    add(this.body, [this.box("link"), this.box("live"), h("div.cols.wide-left", null, h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg = h("div")), this.chart = h("div.chart")), this.box("health"))]);
+  },
+  update_overview(t) {
+    const needs = t.managed && !t.link.up, b = this.boxes;
+    slot(b.link, [needs, t.join], () => [h("h2", null, "این سرور به پنل گزارش نمی‌دهد"), h("p", null, "تست کامل، پیدا کردن دقیق علت قطعی، مقایسه‌ی پروتکل‌ها و تغییر خودکار به این ارتباط نیاز دارند."),
+      t.join ? [h("p", null, "یک بار روی سرور خارج اجرا کنید:"), cmdBox(t.join)] : h("p", null, "روی سرور ایران ", mono("sudo sutaw-gre.sh update"), " را بزنید؛ اگر وصل نشد، با «افزودن سرور» یک دستور اتصال تازه بسازید و آنجا اجرا کنید.")]);
+    b.link.classList.toggle("hidden", !needs);
+    slot(b.live, [t.rtt, t.loss, t.strip, t.up7, t.type, look(t), t.iface_mtu, t.conns, t.since && Math.floor((S.state.now - t.since) / 60), t.month], () => [route(t), h("div.nums", null, metric("تاخیر", ms(t.rtt)), metric("گم شدن بسته (۱ دقیقه)", t.loss == null ? "—" : t.loss.toFixed(0) + "%"),
+      metric("اتصال‌های فعال", t.conns == null ? "—" : t.conns), metric("مصرف این ماه", t.month ? bytes(t.month.rx + t.month.tx) : "—"), metric("آپتایم ۲۴ ساعت", pct(t.up24)), metric("آپتایم ۷ روز", pct(t.up7)),
+      h("div.m", null, h("span", null, isDown(t) ? "قطع از" : t.status === "online" ? "وصل از" : "این وضعیت از"), h("b", null, t.since ? dur(S.state.now - t.since) + " پیش" : "—"))), strip(t.strip)]);
+    slot(b.health, [t.health, t.settings.failover, t.backups], () => [h("h2", null, "امتیاز سلامت"), h("div.health", null, ring(t.health.score, "huge"), h("div.grow", null, healthWhy(t))),
+      h("p.hint", null, "از اندازه‌گیری‌های چند دقیقه‌ی گذشته حساب می‌شود."), h("div.line", null, h("span", null, "پشتیبان بعدی"), t.settings.failover ? t.backups.length ? protoTag(t.backups[0]) : h("span.tag-warn", null, "آماده نیست") : h("span.hint", null, "خاموش"))]);
+    this.leg.replaceChildren(liveLegend(last(t.rx_hist), last(t.tx_hist))); liveChart(this.chart, t.rx_hist, t.tx_hist);
+  },
 
-    this.live.className = "card " + t.status;
-    slot(this.live, [t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.strip, t.up7, t.type, t.status, t.iface_mtu], () => [route(t),
-      h("div.nums", null, metric("تاخیر", t.rtt == null ? "—" : t.rtt.toFixed(1) + " ms"), metric("پکت‌لاس ۱ دقیقه", t.loss == null ? "—" : t.loss.toFixed(0) + "%"), metric("دریافت", rate(last(t.rx_hist))),
-        metric("ارسال", rate(last(t.tx_hist))), metric("آپتایم ۲۴ ساعت", pct(t.up24)), metric("آپتایم ۷ روز", pct(t.up7)), metric("MTU", t.iface_mtu || "—")), strip(t.strip)]);
-
-    const types = t.link.types && S.state.server.types ? t.link.types.filter((x) => S.state.server.types.includes(x)) : S.state.server.types;
-    slot(this.type, [t.type, t.udp_port, t.port, types, t.status === "switching", t.link.up, t.node_of_other], () => {
-      const udp = h("input", { dir: "ltr", inputmode: "numeric", placeholder: String(t.port), value: t.udp_port });
-      const go = (k) => {
-        const port = udp.value.trim();
-        if (k === t.type && port === t.udp_port) return;
-        confirmBox("تغییر به " + TYPES[k][0], t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر نوع جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
-          : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر نوع", async () => {
-          const r = await api("POST", "tunnels/" + t.id + "/type", { type: k, port });
-          if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
-        });
-      };
-      return [h("h2", null, "نوع تانل"), typePicker(t.type, (k) => t.node_of_other || t.status === "switching" || (types ? !types.includes(k) : false), go),
-        t.type === "vxlan" || t.type === "wireguard" ? h("label.field", null, h("span", null, "پورت UDP"), h("div.actions", null, h("div", null, udp), button("ذخیره", "", () => go(t.type)))) : null];
+  // --- configuration
+  build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("mtu")))]); },
+  update_config(t) {
+    const b = this.boxes, sv = S.state.server, ro = [h("h2", null, "پیکربندی"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
+    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
+      if (t.node_of_other) return ro;
+      const pick = protoPicker(t.type, t.link, () => sync()), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
+      dial.value = t.dial;
+      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF);
+      const ok = button("اعمال روی هر دو سرور", "primary", () => confirmBox("تغییر به " + P(pick.value).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
+        : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
+        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value });
+        if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
+      }));
+      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); extra.classList.toggle("hidden", portF.classList.contains("hidden"));
+        port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
+      sync();
+      if (t.busy) ok.disabled = true;
+      return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "مقایسه‌ی واقعی پروتکل‌ها"))];
     });
-
-    slot(this.ports, [t.ports, t.services, t.managed], () => {
-      const sv = t.services || [], map = Object.fromEntries(sv.map((x) => [x.iran, x]));
-      const rows = t.ports === "all" ? [h("div.port", null, "همه‌ی پورت‌ها به جز SSH، پنل و استثناها")] : t.ports.split(" ").map((p) => {
-        const x = map[parseInt(p, 10)];
-        return h("div.port", null, mono(p.replace(":", " → ")), x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "سرویس روشن است" : "سرویسی گوش نمی‌دهد") : h("span.hint", null, "وضعیت سرویس نامشخص"));
-      });
-      return [h("div.card-head", null, h("h2", null, "پورت‌ها"), t.node_of_other ? null : button("ویرایش", "quiet", () => this.editPorts(t))), h("div.ports", null, rows)];
-    });
-
-    if (!this.set.contains(document.activeElement)) slot(this.set, [t.settings, t.month, t.name, t.mtu, t.managed, t.node_of_other, t.link.version, S.state.server.latest], () => this.settings(t));
+    if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : this.settings(t));
+    slot(b.mtu, [t.mtu, t.iface_mtu, t.node_of_other, t.status, t.link.version, sv.version], () => [h("h2", null, "اندازه‌ی بسته و نسخه"), h("dl.facts", null, [["MTU فعلی", ltr(t.iface_mtu || "—")], ["تنظیم", t.mtu === "auto" ? "خودکار" : "اندازه‌گیری‌شده"], ["رابط شبکه", mono(t.iface)], ["نسخه‌ی سرور مقابل", ltr(t.link.version || "—")]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
+      t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online", onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
+        t.link.up && newer(sv.version, t.link.version) ? button("آپدیت سرور مقابل", "", (x) => act(x, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null)]);
+  },
+  saveSettings(t, change) {
+    const c = t.settings;
+    return api("POST", "tunnels/" + t.id + "/settings", Object.assign({ name: t.name, failover: c.failover, failback: c.failback, policy: c.policy, order: c.order, degrade_loss: c.degrade_loss, quota_gb: c.quota_gb, quota_action: c.quota_action }, change));
   },
   settings(t) {
-    if (t.node_of_other) return [h("h2", null, "تنظیمات"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
     const c = t.settings, used = t.month ? t.month.rx + t.month.tx : 0, share = c.quota_gb ? Math.min(100, used / c.quota_gb / 1e7) : 0;
-    const name = h("input", { maxlength: "40", value: t.name }), fo = h("input", { type: "checkbox", checked: c.failover });
-    const quota = h("input", { dir: "ltr", inputmode: "decimal", placeholder: "بدون سقف", value: c.quota_gb ? String(c.quota_gb) : "" });
-    const action = h("select", null, h("option", { value: "notify" }, "فقط خبر بده"), h("option", { value: "pause" }, "تانل را متوقف کن"));
+    const name = h("input", { maxlength: "40", value: t.name }), quota = h("input", { dir: "ltr", inputmode: "decimal", placeholder: "بدون سقف", value: c.quota_gb ? String(c.quota_gb) : "" });
+    const action = h("select", null, h("option", { value: "notify" }, "فقط خبر بده"), h("option", { value: "pause" }, "تانل را متوقف کن")), ok = h("button.btn.primary", { type: "submit" }, "ذخیره");
     action.value = c.quota_action;
-    const save = h("button.btn.primary", { type: "submit" }, "ذخیره");
-    const upd = t.link.up && newer(S.state.server.version, t.link.version);
-    return [h("h2", null, "تنظیمات"), h("form.form", { onsubmit: (e) => { e.preventDefault(); save.focus(); act(save, async () => {
-      const q = parseFloat(quota.value.replace(/[^\d.]/g, "")) || 0;
-      await api("POST", "tunnels/" + t.id + "/settings", { name: name.value.trim(), failover: fo.checked, quota_gb: q, quota_action: action.value });
-      save.blur(); this.set._sig = null;
-    }, "ذخیره شد"); } },
-      h("label.field", null, h("span", null, "نام"), name),
-      h("label.check", null, fo, h("span", null, h("b", null, "تغییر خودکار نوع تانل"), h("div.hint", null, "اگر مسیر پروتکل فعلی بسته شد، نوع‌های دیگر را امتحان کن تا تانل وصل شود."))),
-      h("div.form-row", null, h("label.field", null, h("span", null, "سقف ترافیک ماهانه (GB)"), quota), h("label.field", null, h("span", null, "وقتی پر شد"), action)),
-      h("div", null, c.quota_gb ? h("div.meter" + (share >= 100 ? ".bad" : share >= 80 ? ".warn" : ""), null, (() => { const i = h("i"); i.style.width = share + "%"; return i; })()) : null,
-        h("p.hint", null, "مصرف این ماه میلادی: ", ltr(bytes(used)), c.quota_gb ? [" از ", ltr(c.quota_gb + " GB")] : null)),
-      h("div.actions", null, save, button("تنظیم خودکار MTU", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد")),
-        upd ? button("آپدیت سرور مقابل", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null))];
+    return [h("h2", null, "نام و سقف ترافیک"), h("form.form", { onsubmit: (e) => { e.preventDefault(); ok.focus(); act(ok, async () => {
+      await this.saveSettings(this.t, { name: name.value.trim(), quota_gb: parseFloat(quota.value.replace(/[^\d.]/g, "")) || 0, quota_action: action.value }); ok.blur(); this.boxes.set._sig = null; }, "ذخیره شد"); } },
+      h("label.field", null, h("span", null, "نام"), name), h("div.form-row", null, h("label.field", null, h("span", null, "سقف ماهانه (GB)"), quota), h("label.field", null, h("span", null, "وقتی پر شد"), action)),
+      h("div", null, c.quota_gb ? meter(share) : null, h("p.hint", null, "مصرف این ماه میلادی: ", ltr(bytes(used)), c.quota_gb ? [" از ", ltr(c.quota_gb + " GB")] : null)), h("div.actions", null, ok))];
+  },
+
+  // --- ports
+  build_ports() { add(this.body, [this.box("ports")]); },
+  update_ports(t) {
+    slot(this.boxes.ports, [t.ports, t.services, t.node_of_other, t.link.up], () => {
+      const map = Object.fromEntries((t.services || []).map((x) => [x.iran, x]));
+      const rows = t.ports === "all" ? [["همه‌ی پورت‌ها", "همان پورت", null]] : t.ports.split(" ").map((p) => [p.split(":")[0], p.split(":")[1] || p, map[parseInt(p, 10)]]);
+      return [h("div.card-head", null, h("h2", null, "پورت‌های فوروارد شده"), t.node_of_other ? null : button("ویرایش پورت‌ها", "", () => this.editPorts(t))), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["پورت روی ایران", "پورت روی خارج", "پروتکل", "سرویس مقصد"].map((x) => h("th", null, x)))),
+        h("tbody", null, rows.map(([a, b, x]) => h("tr", null, h("td", null, t.ports === "all" ? a : mono(a)), h("td", null, t.ports === "all" ? b : mono(b)), h("td", null, ltr("TCP + UDP")), h("td", null, x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "گوش می‌دهد" : "برنامه‌ای گوش نمی‌دهد") : h("span.hint", null, "نامشخص"))))))),
+        h("p.hint", null, "پورت SSH، پورت پنل و پورت‌های استثنا هیچ‌وقت فوروارد نمی‌شوند.")];
+    });
   },
   editPorts(t) {
     const inp = h("input", { dir: "ltr", value: t.ports }), err = h("div.form-err", { role: "alert" }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره‌ی پورت‌ها");
@@ -5842,9 +6098,61 @@ const Tunnel = {
     } }, h("label.field", null, h("span", null, "پورت‌ها"), inp), h("p.hint", null, PORT_HINT), h("p.hint", null, "با ذخیره، همه‌ی تانل‌ها چند لحظه دوباره راه‌اندازی می‌شوند."), err, h("div.actions", null, ok)));
   },
 
+
+  // --- monitoring
+  build_monitor(id) { this.hist = historyCard("ترافیک و تاخیر", "tunnels/" + id + "/history", true); add(this.body, [this.hist]); },
+  update_monitor() {},
+
+  // --- failover
+  build_failover() { add(this.body, [h("div.cols.wide-left", null, this.box("fo"), this.box("plan"))]); },
+  update_failover(t) {
+    const b = this.boxes, ready = Object.keys(S.proto).filter((k) => k !== t.type && support(k, t.link)[0] !== "no");
+    if (!b.fo.contains(document.activeElement)) slot(b.fo, [t.settings, t.type, t.node_of_other, ready], () => {
+      if (t.node_of_other) return h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.");
+      const c = t.settings, order = c.order.slice(), list = h("ol.order"), fo = h("input", { type: "checkbox", checked: c.failover }), fb = h("input", { type: "checkbox", checked: c.failback });
+      const policy = h("select", null, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))), loss = h("input", { type: "number", min: "5", max: "90", dir: "ltr", value: String(c.degrade_loss) }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره");
+      policy.value = c.policy;
+      const addSel = h("select", { "aria-label": "افزودن پشتیبان", onchange: () => { if (addSel.value) { order.push(addSel.value); draw(); } } });
+      const draw = () => {
+        list.replaceChildren(...order.map((k, i) => h("li", null, h("i", null, fa.format(i + 1)), protoTag(k), h("span.grow"), h("button.btn.quiet.icon", { type: "button", disabled: !i, "aria-label": "بالاتر", onclick: () => { order.splice(i - 1, 0, order.splice(i, 1)[0]); draw(); } }, icon("up")),
+          h("button.btn.quiet.icon", { type: "button", disabled: i === order.length - 1, "aria-label": "پایین‌تر", onclick: () => { order.splice(i + 1, 0, order.splice(i, 1)[0]); draw(); } }, icon("down")), h("button.btn.quiet.icon", { type: "button", "aria-label": "حذف از فهرست", onclick: () => { order.splice(i, 1); draw(); } }, icon("close")))));
+        if (!order.length) list.append(h("li.hint", null, "خودکار: پنل بر اساس اولویت بالا و آخرین مقایسه انتخاب می‌کند."));
+        addSel.replaceChildren(h("option", { value: "" }, "افزودن پروتکل به فهرست..."), ...ready.filter((k) => !order.includes(k)).map((k) => h("option", { value: k }, P(k).name)));
+      };
+      draw();
+      return [h("h2", null, "تغییر خودکار به مسیر پشتیبان"), h("form.form", { onsubmit: (e) => { e.preventDefault(); ok.focus(); act(ok, async () => {
+        await this.saveSettings(this.t, { failover: fo.checked, failback: fb.checked, policy: policy.value, order, degrade_loss: +loss.value || 20 }); ok.blur(); b.fo._sig = null; }, "ذخیره شد"); } },
+        h("label.check", null, fo, h("span", null, h("b", null, "اگر مسیر پروتکل فعلی بسته شد، عوضش کن"), h("div.hint", null, "هر پشتیبان اول جدا آزمایش می‌شود و تا جواب ندهد تانل فعلی دست نمی‌خورد."))),
+        h("label.check", null, fb, h("span", null, h("b", null, "وقتی پروتکل اصلی درست شد، برگرد"), h("div.hint", null, "هر ۵ دقیقه آزمایش می‌شود و بعد از چند بار موفق پشت سر هم برمی‌گردد."))),
+        h("div.form-row", null, h("label.field", null, h("span", null, "اولویت انتخاب"), policy), h("label.field", null, h("span", null, "حد گم شدن بسته برای تغییر (٪)"), loss)),
+        h("div.field", null, h("span", null, "ترتیب پشتیبان‌ها"), list, addSel), h("div.actions", null, ok))];
+    });
+    slot(b.plan, [t.type, t.primary, t.backups, t.settings.failover, t.settings.failback, t.link.up], () => [h("h2", null, "وضعیت"), h("dl.facts", null, [["پروتکل فعلی", protoTag(t.type)], ["پروتکل اصلی", protoTag(t.primary)]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
+      t.primary !== t.type ? h("p.tag-warn", null, t.settings.failback ? "روی پشتیبان کار می‌کند؛ پروتکل اصلی مرتب آزمایش می‌شود." : "روی پشتیبان کار می‌کند و بازگشت خودکار خاموش است.") : null, h("h3", null, "ترتیب آزمایش در قطعی"),
+      !t.link.up ? h("p.tag-warn", null, "سرور مقابل به پنل وصل نیست، پس تغییر خودکار ممکن نیست.") : t.backups.length ? h("ol.order", null, t.backups.map((k, i) => h("li", null, h("i", null, fa.format(i + 1)), protoTag(k)))) : h("p.tag-warn", null, "هیچ پشتیبانی روی هر دو سرور آماده نیست."),
+      h("p.hint", null, "پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با اجرای مقایسه، نیازهایشان نصب می‌شود."), h("a.btn", { href: "#/bench/" + t.id }, "مقایسه و آماده‌سازی")]);
+  },
+
+  // --- diagnostics
+  build_diag(id) {
+    this.testBox = h("section.card"); this.pastCard = h("section.card.hidden");
+    add(this.body, [this.testBox, this.pastCard]);
+    this.pollTest().then(() => { if (Tunnel.autotest && this.id === id) { Tunnel.autotest = false; this.startTest(); } });
+    this.loadPast();
+  },
+  update_diag() {},
+  async loadPast() { const id = this.id; try { const d = await api("GET", "tunnels/" + id + "/history?range=24h"); if (this.id === id && this.pastCard) this.renderPast(d.tests); } catch (e) { /* shown on the next visit */ } },
+
+  // --- events
+  build_log() { add(this.body, [this.box("log")]); },
+  update_log(t) {
+    const ev = (S.events || []).filter((e) => e.tid === t.id);
+    slot(this.boxes.log, ev.map((e) => [e.id, e.end, e.title, e.detail]), () => [h("h2", null, "رویدادهای این تانل"), ev.length ? eventList(ev) : h("div.empty", null, "رویدادی ثبت نشده است.")]);
+  },
+
   // ---------------- test, inside the page
   async startTest() {
-    try { this.testSig = null; this.renderTest(await api("POST", "tunnels/" + this.id + "/test", {})); this.testBox.scrollIntoView({ block: "center", behavior: "smooth" }); this.pollTest(); }
+    try { this.testSig = null; this.renderTest(await api("POST", "tunnels/" + this.id + "/test", {})); this.pollTest(); }
     catch (e) { toast(e.message, "err"); }
   },
   async pollTest() {
@@ -5856,7 +6164,7 @@ const Tunnel = {
     const was = this.test && this.test.state;
     this.renderTest(d);
     if (d.state === "running") this.testTimer = setTimeout(() => this.pollTest(), 1000);
-    else if (was === "running") this.hist.reload();
+    else if (was === "running" && this.pastCard) this.loadPast();
   },
   renderTest(d) {
     this.test = d;
@@ -5878,39 +6186,204 @@ const Tunnel = {
     });
   },
   renderPast(list) {
-    this.past.classList.toggle("hidden", !list.length);
+    this.pastCard.classList.toggle("hidden", !list.length);
     const w = { ok: ["سالم", "tag-ok"], warn: ["با هشدار", "tag-warn"], fail: ["ناموفق", "tag-bad"] };
-    slot(this.past, list, () => [h("h2", null, "تست‌های قبلی"), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "نتیجه", "پینگ", "سرعت به ایران"].map((x) => h("th", null, x)))),
+    slot(this.pastCard, list, () => [h("h2", null, "تست‌های قبلی"), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "نتیجه", "پینگ", "سرعت به ایران"].map((x) => h("th", null, x)))),
       h("tbody", null, list.map((x) => h("tr", null, h("td", null, when(x.t)), h("td." + w[x.verdict][1], null, w[x.verdict][0]), h("td.n", null, ltr(x.metrics.ping_avg == null ? "—" : x.metrics.ping_avg.toFixed(1) + " ms")),
         h("td.n", null, ltr(x.metrics.upload_mbps == null ? "—" : x.metrics.upload_mbps.toFixed(0) + " Mb/s")))))))]);
   }
 };
 
-// ---------------- events
-const Events = {
+// ---------------- topology
+const TOPO_COLOR = { online: "var(--bar-ok)", degraded: "var(--bar-warn)", "no-reply": "var(--bar-bad)", down: "var(--bar-bad)", disabled: "var(--line2)", checking: "var(--line2)", switching: "var(--accent)" };
+// This server in the middle, the others around it; positions the user dragged are kept.
+function topoLayout(ts, mini) {
+  const saved = mini ? {} : JSON.parse(pref("topo") || "{}"), pos = { 0: saved[0] || { x: 0, y: 0 } }, n = ts.length;
+  ts.forEach((t, i) => {
+    const ringNo = Math.floor(i / 8), k = Math.min(8, n - ringNo * 8), a = n === 1 ? Math.PI : Math.PI + (i % 8) * 2 * Math.PI / k + ringNo * 0.4, R = 1 + ringNo * 0.75;
+    pos[t.id] = saved[t.id] || { x: Math.cos(a) * (mini && n < 3 ? 250 : 300) * R, y: Math.sin(a) * (mini ? 130 : 190) * R };
+  });
+  return pos;
+}
+function topoSvg(s, mini) {
+  const ts = s.tunnels, pos = topoLayout(ts, mini), all = Object.values(pos), pad = mini ? 90 : 130;
+  const x0 = Math.min(...all.map((p) => p.x)) - pad, x1 = Math.max(...all.map((p) => p.x)) + pad, y0 = Math.min(...all.map((p) => p.y)) - 70, y1 = Math.max(...all.map((p) => p.y)) + 70;
+  // Few servers: keep the boxes at a normal size instead of filling the page.
+  const wide = Math.max(x1 - x0, mini ? 0 : innerWidth > 860 ? 900 : 520), left = (x0 + x1 - wide) / 2;
+  const root = svg("svg", { class: "topo", viewBox: [left, y0, wide, Math.max(y1 - y0, 220)].join(" "), role: "img", "aria-label": "نقشه‌ی سرورها و تانل‌ها" }), edges = svg("g", {}), nodes = svg("g", {});
+  const place = () => {
+    edges.replaceChildren(...ts.map((t) => {
+      const a = pos[0], b = pos[t.id], st = look(t), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, label = P(t.type).name, w = Math.max(label.length * 7.2, 70) + 18, backup = t.primary !== t.type;
+      const g = svg("g", { class: "edge", tabindex: mini ? null : 0, role: mini ? null : "link", "aria-label": tname(t) + "، " + STATUS[st] }, svg("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "wide" }),
+        svg("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: TOPO_COLOR[st], "stroke-width": 2.5, "stroke-dasharray": isDown(t) ? "3 7" : t.status === "disabled" ? "2 6" : null }),
+        svg("g", { transform: `translate(${mx} ${my})` }, svg("rect", { x: -w / 2, y: mini ? -12 : -21, width: w, height: mini ? 24 : 42, rx: 7, class: "tagbox" }), svg("text", { y: mini ? 4.5 : -4, "text-anchor": "middle", class: "strong" }, label),
+          mini ? null : svg("text", { y: 13, "text-anchor": "middle" }, t.status === "online" ? ms(t.rtt) + (backup ? " · backup" : "") : "—")));
+      if (!mini) { const go = () => { location.hash = "#/t/" + t.id; }; g.addEventListener("click", go); g.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+        tip(g, () => [h("b", null, tname(t) + " · " + STATUS[st]), h("div", null, h("i.key.s1"), "دریافت ", ltr(rate(last(t.rx_hist)))), h("div", null, h("i.key.s2"), "ارسال ", ltr(rate(last(t.tx_hist)))), h("div", null, "سلامت ", ltr(t.health.score == null ? "—" : t.health.score + " / 100"))]); }
+      return g;
+    }));
+  };
+  const node = (id, title, sub, cls, href) => {
+    const p = pos[id], g = svg("g", { class: "node " + cls, transform: `translate(${p.x} ${p.y})`, tabindex: mini ? null : 0 }, svg("rect", { x: -74, y: -27, width: 148, height: 54, rx: 9 }), svg("text", { y: -3, "text-anchor": "middle", class: "strong" }, title.length > 17 ? title.slice(0, 16) + "…" : title), svg("text", { y: 15, "text-anchor": "middle" }, sub));
+    if (mini) return g;
+    let moved = false;
+    g.addEventListener("pointerdown", (e) => {
+      e.stopPropagation(); g.setPointerCapture(e.pointerId); moved = false;
+      const m = root.getScreenCTM(), sx = e.clientX, sy = e.clientY, ox = p.x, oy = p.y;
+      const mv = (ev) => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4 && !moved) return; moved = true; p.x = ox + (ev.clientX - sx) / m.a; p.y = oy + (ev.clientY - sy) / m.d; g.setAttribute("transform", `translate(${p.x} ${p.y})`); place(); };
+      const up = () => { g.removeEventListener("pointermove", mv); if (moved) pref("topo", JSON.stringify(pos)); };
+      g.addEventListener("pointermove", mv); g.addEventListener("pointerup", up, { once: true }); g.addEventListener("pointercancel", up, { once: true });
+    });
+    g.addEventListener("click", () => { if (!moved) location.hash = href; });
+    g.addEventListener("keydown", (e) => { if (e.key === "Enter") location.hash = href; });
+    return g;
+  };
+  place();
+  nodes.append(node(0, s.server.hostname || "panel", s.server.public_ip, "master", "#/nodes"), ...ts.map((t) => node(t.id, tname(t), t.peer, look(t), "#/nodes")));
+  root.append(edges, nodes);
+  return root;
+}
+const Topology = {
+  title: "توپولوژی",
   build(root) {
-    this.list = h("section.card"); this.only = "all"; this.next = 0;
-    add(root, [h("div.page-head", null, h("h1", null, "رویدادها"), segmented([["all", "همه"], ["down", "فقط قطعی‌ها"]], "all", (v) => { this.only = v; this.list._sig = null; this.draw(); })), this.list]);
+    this.view = null; this.wrap = h("div.topo-wrap");
+    const zoom = (k) => this.zoom(k);
+    add(root, [pageHead("توپولوژی شبکه", button("چیدمان خودکار", "", () => { pref("topo", "{}"); this.view = null; this.draw(); })), h("section.card.flush.topo-card", null, this.wrap, h("div.topo-tools", null, h("button.btn.icon", { type: "button", "aria-label": "بزرگ‌تر", onclick: () => zoom(0.8) }, "+"), h("button.btn.icon", { type: "button", "aria-label": "کوچک‌تر", onclick: () => zoom(1.25) }, "−"),
+      h("button.btn.icon", { type: "button", "aria-label": "تمام‌صفحه", onclick: () => { const c = this.wrap.parentNode; if (document.fullscreenElement) document.exitFullscreen(); else if (c.requestFullscreen) c.requestFullscreen(); } }, icon("fit")))),
+      h("div.legend.wrap", null, [["ok", "سالم"], ["warn", "دارای اختلال"], ["bad", "قطع"], ["none", "متوقف یا نامشخص"]].map(([c, l]) => h("span", null, h("i.key." + c), l)), h("span.hint", null, "روی هر خط یا سرور بزنید؛ سرورها را بکشید تا جابه‌جا شوند."))]);
+    this.down = false;
+    this.wrap.addEventListener("pointerdown", () => { this.down = true; }); addEventListener("pointerup", this.upH = () => { this.down = false; });
   },
-  async update() {
-    if (Date.now() < this.next) return;
-    this.next = Date.now() + 6000;
-    try { this.data = (await api("GET", "events")).events; this.draw(); } catch (e) { /* next poll retries */ }
+  destroy() { removeEventListener("pointerup", this.upH); },
+  zoom(k) { const v = this.view; v[0] += v[2] * (1 - k) / 2; v[1] += v[3] * (1 - k) / 2; v[2] *= k; v[3] *= k; this.svg.setAttribute("viewBox", v.join(" ")); },
+  update(s) { if (!this.down) slot(this.wrap, [s.server.public_ip, s.tunnels.map((t) => [t.id, t.name, look(t), t.type, Math.round(t.rtt * 10), t.primary])], () => { this.make(s); return this.svg; }); },
+  draw() { this.wrap._sig = null; this.update(S.state); },
+  make(s) {
+    const e = this.svg = topoSvg(s, false);
+    if (this.view) e.setAttribute("viewBox", this.view.join(" ")); else this.view = e.getAttribute("viewBox").split(" ").map(Number);
+    e.addEventListener("wheel", (ev) => { ev.preventDefault(); this.zoom(ev.deltaY > 0 ? 1.12 : 0.89); }, { passive: false });
+    e.addEventListener("pointerdown", (ev) => {
+      if (ev.target.closest(".edge")) return;
+      e.setPointerCapture(ev.pointerId);
+      const m = e.getScreenCTM(), sx = ev.clientX, sy = ev.clientY, ox = this.view[0], oy = this.view[1];
+      const mv = (x) => { this.view[0] = ox - (x.clientX - sx) / m.a; this.view[1] = oy - (x.clientY - sy) / m.d; e.setAttribute("viewBox", this.view.join(" ")); };
+      e.addEventListener("pointermove", mv); e.addEventListener("pointerup", () => e.removeEventListener("pointermove", mv), { once: true });
+    });
+  }
+};
+
+// ---------------- nodes
+const meter = (v) => { const i = h("i"); i.style.width = Math.min(100, v || 0) + "%"; return h("div.meter" + (v >= 90 ? ".bad" : v >= 75 ? ".warn" : ""), null, i); };
+function nodeCard(n) {
+  const x = n.sys || {}, mem = x.mem_total ? 100 * x.mem_used / x.mem_total : null, ct = x.conntrack_max ? 100 * x.conntrack / x.conntrack_max : null;
+  const bar = (l, v, text) => h("div.gauge", null, h("div", null, h("span", null, l), ltr(v == null ? "—" : text || Math.round(v) + "%")), meter(v));
+  return h("article.card", null, h("div.card-head", null, h("div", null, h("h2", null, n.name), h("div.tun-sub", null, h("span.state." + (n.up ? "online" : n.silent ? "checking" : "no-reply"), null, n.up ? "متصل به پنل" : n.silent ? "بدون گزارش" : "قطع از پنل"), mono(n.ip))), h("span.badge", null, n.role)),
+    n.sys ? [h("div.gauges", null, bar("پردازنده", x.cpu), bar("حافظه", mem), bar("دیسک", x.disk), bar("جدول اتصال‌ها", ct, x.conntrack == null ? "" : x.conntrack.toLocaleString("en-US") + " / " + x.conntrack_max.toLocaleString("en-US"))),
+      h("dl.facts", null, [["نام میزبان", ltr(x.hostname || "—")], ["سیستم‌عامل", ltr(x.os || "—")], ["کرنل", ltr(x.kernel || "—")], ["هسته و معماری", ltr(x.cpus ? x.cpus + " × " + (x.arch || "") : "—")], ["روشن از", x.uptime ? dur(x.uptime) + " پیش" : "—"], ["نسخه", ltr(x.version || "—")]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]
+      : h("p.hint", null, "وقتی این سرور به پنل وصل شود، منابع و نسخه‌اش اینجا می‌آید."), n.acts ? h("div.actions", null, n.acts) : null);
+}
+const Nodes = {
+  title: "نودها",
+  build(root) { this.grid = h("div.tgrid"); add(root, [pageHead("نودها", h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.grid]); },
+  update(s) {
+    const sv = s.server, old = s.tunnels.filter((t) => t.link.up && newer(sv.version, t.link.version));
+    slot(this.grid, [Math.round(sv.cpu), Math.round(sv.load * 10), s.tunnels.map((t) => [t.id, t.name, t.link.up, t.link.version, Math.round((t.link.sys || {}).cpu), (t.link.sys || {}).conntrack])], () => [
+      nodeCard({ name: "این سرور", ip: sv.public_ip, up: true, sys: sv, role: isIran() ? "مستر · ایران" : "مستر · خارج" }),
+      s.tunnels.map((t) => nodeCard({ name: tname(t), ip: t.peer, up: t.link.up, silent: !t.link.up && !isDown(t), sys: t.link.sys && t.link.sys.hostname ? t.link.sys : null, role: "نود · " + otherSide(), acts: [h("a.btn", { href: "#/t/" + t.id }, "تانل"),
+        old.includes(t) && !t.node_of_other ? button("آپدیت به " + sv.version, "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null, !t.link.up && t.join ? button("دستور اتصال", "", () => joinModal(t)) : null] }))]);
+  }
+};
+
+// ---------------- comparing protocols on the real path
+const Bench = {
+  title: "مقایسه‌ی پروتکل‌ها",
+  build(root, id) {
+    this.id = id || null; this.root = root; this.policy = null; this.data = null; this.picked = null; this.shown = null;
+    this.form = h("section.card"); this.out = h("section.card");
+    add(root, [pageHead("مقایسه‌ی پروتکل‌ها"), this.form, this.out]);
+  },
+  destroy() { clearTimeout(this.timer); this.root = null; },
+  update(s) {
+    const ts = s.tunnels.filter((t) => !t.node_of_other);
+    if (!this.id || !ts.some((t) => t.id === this.id)) this.id = ts.length ? ts[0].id : null;
+    const t = this.t = ts.find((x) => x.id === this.id);
+    if (!t) { slot(this.form, 0, () => h("div.empty", null, "اول یک سرور اضافه کنید.")); this.out.classList.add("hidden"); return; }
+    if (this.shown !== t.id) { this.shown = t.id; this.picked = null; this.poll(); }
+    const running = this.data && this.data.job && this.data.job.state === "running";
+    slot(this.form, [ts.map((x) => [x.id, x.name]), t.id, t.link.up, t.link.types, s.server.types, running], () => {
+      const sel = h("select", { "aria-label": "تانل", onchange: () => { location.hash = "#/bench/" + sel.value; } }, ts.map((x) => h("option", { value: String(x.id) }, tname(x)))); sel.value = String(t.id);
+      const can = Object.keys(S.proto).filter((k) => support(k, t.link)[0] !== "no");
+      this.picked = this.picked || new Set(can.filter((k) => support(k, t.link)[0] === "ok"));
+      const secs = h("select", null, [[2, "۲ ثانیه"], [3, "۳ ثانیه"], [6, "۶ ثانیه"], [10, "۱۰ ثانیه"]].map(([v, l]) => h("option", { value: String(v) }, l))); secs.value = "3";
+      const go = button(running ? "در حال آزمایش..." : "شروع مقایسه", "primary", (b) => act(b, async () => { await api("POST", "tunnels/" + t.id + "/benchmark", { types: [...this.picked], secs: +secs.value }); await this.poll(); }));
+      go.disabled = running || !t.link.up || !this.picked.size;
+      return [h("p", null, "هر پروتکل چند ثانیه به صورت یک تانل موقت جدا بین همین دو سرور بالا می‌آید و اندازه‌گیری می‌شود. تانل اصلی قطع نمی‌شود، ولی تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود ", ltr("64 MB"), " در هر جهت برای هر پروتکل."),
+        t.link.up ? null : h("div.notice.warn", null, h("div", null, h("h3", null, "سرور مقابل به پنل وصل نیست"), h("p", null, "دستور اتصال را یک بار روی آن اجرا کنید."))),
+        h("div.form-row", null, h("label.field", null, h("span", null, "تانل"), sel), h("label.field", null, h("span", null, "مدت تست سرعت در هر جهت"), secs)),
+        GROUPS.filter(([g]) => can.some((k) => P(k).group === g)).map(([g, title]) => h("div.pick-group", null, h("div.pick-title", null, h("b", null, title)), h("div.chips", null, can.filter((k) => P(k).group === g).map((k) => h("button.chip", { type: "button", disabled: running, title: support(k, t.link)[1], "aria-pressed": String(this.picked.has(k)), onclick: (e) => {
+          if (this.picked.has(k)) this.picked.delete(k); else this.picked.add(k); e.currentTarget.setAttribute("aria-pressed", String(this.picked.has(k))); go.disabled = !this.picked.size || !t.link.up; } }, ltr(P(k).name), support(k, t.link)[0] === "install" ? h("small", null, "نصب می‌شود") : null))))),
+        h("div.actions", null, go, running ? button("توقف", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/benchmark_stop", {}))) : null)];
+    });
+  },
+  async poll() {
+    clearTimeout(this.timer);
+    const id = this.id;
+    try { const d = await api("GET", "tunnels/" + id + "/benchmark" + (this.policy ? "?policy=" + this.policy : "")); if (!this.root || this.id !== id) return; this.data = d; this.policy = d.policy; this.draw(); } catch (e) { if (e.auth) return; }
+    if (this.root && this.data && this.data.job && this.data.job.state === "running") this.timer = setTimeout(() => this.poll(), 1500);
+    if (S.state) this.update(S.state);
   },
   draw() {
-    const ev = (this.data || []).filter((e) => this.only === "all" || e.kind === "down");
-    slot(this.list, [this.only, ev, Math.floor(Date.now() / 60000)], () => ev.length ? h("ol.events", null, ev.map((e) => h("li." + e.level, null, h("i"),
-      h("div", null, h("h3", null, e.name ? e.name + ": " : "", e.title), e.detail ? h("p", null, e.detail) : null,
-        e.kind === "down" ? h("p", null, e.end ? "مدت قطعی: " + dur(e.end - e.t) : h("span.tag-bad", null, "هنوز قطع است، از " + dur(Date.now() / 1000 - e.t) + " پیش")) : null),
-      h("time", null, when(e.t))))) : h("div.empty", null, this.only === "down" ? "قطعی ثبت نشده است." : "هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید."));
+    const d = this.data, job = d.job, run = job && (job.state === "running" || job.error) ? job : d.history[0];
+    this.out.classList.toggle("hidden", !run && !job);
+    if (!run) return;
+    slot(this.out, [d.policy, run, job && job.now], () => {
+      const rows = run.results.slice().sort((a, b) => (b.score ?? -1) - (a.score ?? -1)), best = rows[0] && rows[0].score != null ? rows[0] : null, top = Math.max(1, ...rows.map((r) => Math.max(r.down || 0, r.up || 0)));
+      const pol = h("select", { "aria-label": "معیار رتبه‌بندی", onchange: () => { this.policy = pol.value; this.poll(); } }, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))); pol.value = d.policy;
+      const bar = (v, c) => { const i = h("i." + c); i.style.width = (v ? Math.max(1.5, 100 * v / top) : 0) + "%"; return h("div.sbar", null, i, ltr(v ? rate(v) : "—")); };
+      return [h("div.card-head", null, h("h2", null, job && job.state === "running" ? "نتیجه‌ی زنده" : "آخرین نتیجه"), h("div.actions", null, pol, button("CSV", "", () => this.export("csv", run)), button("JSON", "", () => this.export("json", run)))),
+        job && job.state === "running" ? h("div.notice.info", null, h("div", null, h("h3", null, job.stage === "install" ? "در حال آماده کردن دو سرور و نصب نیازها..." : "در حال آزمایش " + (job.now ? P(job.now).name : "") + " (" + fa.format(job.results.length + 1) + " از " + fa.format(job.types.length) + ")")))
+          : job && job.error && run === job ? h("div.notice.warn", null, h("div", null, h("h3", null, trErr(job.error)))) : best ? h("div.notice.ok", null, h("div", null, h("h3", null, "پیشنهاد برای «" + POLICY[d.policy] + "»: ", ltr(P(best.type).name)), h("p", null, P(best.type).fit)),
+            best.type !== this.t.type ? h("div.actions", null, h("a.btn", { href: "#/t/" + this.id + "/config" }, "رفتن به تغییر پروتکل")) : h("span", null, "همین حالا فعال است")) : null,
+        rows.length ? h("div.scroll", null, h("table.grid.bench", null, h("thead", null, h("tr", null, ["امتیاز", "پروتکل", "خارج به ایران", "ایران به خارج", "تاخیر", "نوسان", "گم شدن", "زمان اتصال", "پردازنده"].map((x) => h("th", null, x)))), h("tbody", null, rows.map((r) => r.ok ? h("tr", null, h("td", null, ring(r.score)), h("td", null, protoTag(r.type)), h("td", null, bar(r.down, "a")), h("td", null, bar(r.up, "b")),
+          [ms(r.rtt), ms(r.jitter), Math.round(r.loss) + "%", r.setup + " s", r.cpu == null ? "—" : Math.round(r.cpu) + "%"].map((v) => h("td.n", null, ltr(v)))) : h("tr.off", null, h("td", null, "—"), h("td", null, protoTag(r.type)), h("td", { colSpan: 7 }, h("span.tag-bad", null, trErr(r.error)))))))) : null,
+        run.t ? h("p.hint", null, "اندازه‌گیری در ", when(run.t), ". امتیاز فقط برای مقایسه‌ی همین اجرا است؛ پردازنده، مصرف کل همین سرور هنگام تست سرعت است.") : null];
+    });
+  },
+  export(kind, run) {
+    const name = "sutaw-benchmark-" + this.id + "." + kind;
+    if (kind === "json") return save(name, "application/json", JSON.stringify({ tunnel: this.t.name, policy: this.data.policy, time: run.t || run.at, results: run.results }, null, 2));
+    save(name, "text/csv", csv([["protocol", "ok", "score", "foreign_to_iran_bps", "iran_to_foreign_bps", "rtt_ms", "jitter_ms", "loss_percent", "setup_s", "cpu_percent", "error"]].concat(run.results.map((r) => [r.type, r.ok, r.score, r.down, r.up, r.rtt, r.jitter, r.loss, r.setup, r.cpu, r.error]))));
+  }
+};
+
+// ---------------- events
+const KIND = { down: "قطعی", failover: "تغییر خودکار", failback: "بازگشت", switch: "تغییر پروتکل", service: "سرویس", quota: "سقف ترافیک", loss: "گم شدن بسته", mtu: "MTU", up: "وصل", pause: "توقف", delete: "حذف", restore: "بازیابی" };
+function eventList(ev, small) {
+  return h("ol.events" + (small ? ".small" : ""), null, ev.map((e) => h("li." + e.level, null, h("i"), h("div", null, h("h3", null, e.name ? e.name + ": " : "", e.title), e.detail && !small ? h("p", null, e.detail) : null,
+    e.kind === "down" ? h("p", null, e.end ? "مدت قطعی: " + dur(e.end - e.t) : h("span.tag-bad", null, "هنوز قطع است، از " + dur(Date.now() / 1000 - e.t) + " پیش")) : null), h("time", null, when(e.t)))));
+}
+const Events = {
+  title: "رویدادها",
+  build(root) {
+    this.kind = "all"; this.q = ""; this.list = h("section.card"); this.sum = h("div.figures.three");
+    const q = h("input", { type: "search", placeholder: "جستجو در رویدادها", "aria-label": "جستجو در رویدادها", oninput: () => { this.q = q.value.trim(); this.update(); } });
+    const k = h("select", { "aria-label": "نوع رویداد", onchange: () => { this.kind = k.value; this.update(); } }, h("option", { value: "all" }, "همه‌ی رویدادها"), Object.entries(KIND).map(([v, l]) => h("option", { value: v }, l)));
+    add(root, [pageHead("رویدادها", button("خروجی CSV", "", () => save("sutaw-events.csv", "text/csv", csv([["time", "end", "tunnel", "kind", "level", "title", "detail"]].concat(this.rows().map((e) => [new Date(e.t * 1000).toISOString(), e.end ? new Date(e.end * 1000).toISOString() : "", e.name, e.kind, e.level, e.title, e.detail])))))), this.sum, h("div.filters", null, q, k), this.list]);
+  },
+  rows() { return (S.events || []).filter((e) => (this.kind === "all" || e.kind === this.kind) && (!this.q || (e.name + " " + e.title + " " + e.detail).includes(this.q))); },
+  update() {
+    const ev = this.rows(), now = Date.now() / 1000, d = (S.events || []).filter((e) => e.kind === "down" && e.t > now - 7 * 86400), lost = d.reduce((a, e) => a + (e.end || now) - e.t, 0);
+    slot(this.sum, [d.length, Math.floor(lost / 60)], () => [["قطعی در ۷ روز", fa.format(d.length)], ["مجموع زمان قطعی", d.length ? dur(lost) : "—"], ["تغییر خودکار در ۷ روز", fa.format((S.events || []).filter((e) => (e.kind === "failover" || e.kind === "failback") && e.level === "ok" && e.t > now - 7 * 86400).length)]].map(([l, v]) => h("div.fig", null, h("span", null, l), h("b", null, v))));
+    slot(this.list, [this.kind, this.q, ev.map((e) => [e.id, e.end, e.title, e.detail]), Math.floor(now / 60)], () => ev.length ? eventList(ev) : h("div.empty", null, (S.events || []).length ? "رویدادی با این فیلتر پیدا نشد." : "هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید."));
   }
 };
 
 // ---------------- usage
 const Usage = {
+  title: "ترافیک",
   build(root) {
     this.tab = h("section.card");
-    add(root, [h("h1", null, "مصرف"), historyCard("همه‌ی تانل‌ها", "history"), this.tab]);
+    add(root, [pageHead("ترافیک"), historyCard("همه‌ی تانل‌ها", "history"), this.tab]);
   },
   update(s) {
     slot(this.tab, s.tunnels.map((t) => [t.id, t.name, t.month, t.settings]), () => [h("h2", null, "این ماه، به تفکیک تانل"), s.tunnels.length ? h("div.scroll", null, h("table", null,
@@ -5924,9 +6397,10 @@ const Usage = {
 
 // ---------------- settings
 const Settings = {
+  title: "تنظیمات",
   build(root) {
     this.tg = h("section.card"); this.up = h("section.card"); this.acc = h("section.card"); this.bak = h("section.card"); this.srv = h("section.card");
-    add(root, [h("h1", null, "تنظیمات"), h("div.cols", null, h("div.stack", null, this.tg, this.acc), h("div.stack", null, this.up, this.srv, this.bak))]);
+    add(root, [pageHead("تنظیمات"), h("div.cols", null, h("div.stack", null, this.tg, this.acc), h("div.stack", null, this.up, this.srv, this.bak))]);
   },
   update(s) {
     if (!this.tg.contains(document.activeElement)) slot(this.tg, s.telegram, () => this.telegram(s.telegram));
@@ -5946,7 +6420,7 @@ const Settings = {
     const chat = h("input", { dir: "ltr", value: c.chat, placeholder: "123456789" }), label = h("input", { maxlength: "40", value: c.label, placeholder: S.state.server.hostname || "" });
     const save = h("button.btn.primary", { type: "submit" }, "ذخیره");
     return [h("h2", null, "هشدار تلگرام"), h("form.form", { onsubmit: (e) => { e.preventDefault(); save.focus(); act(save, async () => { await api("POST", "telegram", { enabled: on.checked, token: token.value, chat: chat.value, label: label.value }); save.blur(); this.tg._sig = null; }, "ذخیره شد"); } },
-      h("label.check", null, on, h("span", null, h("b", null, "قطع و وصل شدن تانل‌ها را خبر بده"), h("div.hint", null, "علت قطعی، تغییر نوع تانل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود."))),
+      h("label.check", null, on, h("span", null, h("b", null, "قطع و وصل شدن تانل‌ها را خبر بده"), h("div.hint", null, "علت قطعی، تغییر پروتکل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود."))),
       h("label.field", null, h("span", null, "توکن ربات"), token), h("div.form-row", null, h("label.field", null, h("span", null, "شناسه‌ی چت"), chat), h("label.field", null, h("span", null, "نام سرور در پیام"), label)),
       h("p.hint", null, "ربات را از ", ltr("@BotFather"), " بسازید، یک پیام به آن بدهید و شناسه‌ی خودتان را از ", ltr("@userinfobot"), " بگیرید.", isIran() ? " اگر تلگرام از ایران بسته باشد، پیام از سرور خارجِ وصل به پنل فرستاده می‌شود." : ""),
       h("div.actions", null, save, c.has_token && c.chat ? button("ارسال پیام آزمایشی", "", (b) => act(b, () => api("POST", "telegram/test", {}), "پیام ارسال شد")) : null))];
@@ -5972,43 +6446,82 @@ const Settings = {
 };
 
 // ---------------- shell, routing, polling
-const VIEWS = { home: Home, events: Events, usage: Usage, settings: Settings, tunnel: Tunnel };
+const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, settings: Settings };
+const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "usage", "events"]], ["سیستم", ["settings"]]];
+const link = (v) => h("a", { href: "#/" + (v === "home" ? "" : v), "data-v": v, title: VIEWS[v].title }, icon(v), h("span", null, VIEWS[v].title));
+add($("nav"), MENU.map(([g, vs]) => [h("h4", null, g), vs.map(link)]));
+add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "usage", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
+
+function crumb(parts) {
+  slot($("crumbs"), parts, () => parts.map(([t, href], i) => [i ? h("i", { "aria-hidden": "true" }, "/") : null, href ? h("a", { href }, t) : h("b", null, t)]));
+}
 function navigate() {
-  const m = /^#\/(?:t\/(\d+)|(\w+))?/.exec(location.hash) || [];
-  const name = m[1] ? "tunnel" : VIEWS[m[2]] ? m[2] : "home";
+  const m = /^#\/(?:t\/(\d+)(?:\/(\w+))?|(\w+)(?:\/(\d+))?)?/.exec(location.hash) || [];
+  const name = m[1] ? "tunnel" : m[3] !== "tunnel" && VIEWS[m[3]] ? m[3] : "home", keep = S.view === "tunnel" && name === "tunnel";
   if (S.view && VIEWS[S.view].destroy) VIEWS[S.view].destroy();
   $("tip").classList.add("hidden");
   S.view = name;
   const root = $("view");
-  root.replaceChildren();
-  VIEWS[name].build(root, m[1] ? +m[1] : undefined);
-  document.querySelectorAll("#nav a").forEach((a) => {
-    if (a.dataset.v === (name === "tunnel" ? "home" : name)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-  });
-  scrollTo(0, 0);
+  root.replaceChildren(); root.className = "v-" + name;
+  VIEWS[name].build(root, m[1] ? +m[1] : m[4] ? +m[4] : undefined, m[2] || "");
+  crumb([[VIEWS[name].title]]);
+  const cur = name === "tunnel" ? "tunnels" : name;
+  document.querySelectorAll("#nav a,#tabs a").forEach((a) => { if (a.dataset.v === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  $("more-btn").classList.toggle("on", ["nodes", "bench", "usage", "settings"].includes(cur));
+  if (!keep) scrollTo(0, 0);
   if (S.state) VIEWS[name].update(S.state);
 }
 function renderSide(s) {
   const v = s.server;
-  slot($("side-server"), [v.hostname, v.public_ip, v.role, v.version, Math.floor(v.uptime / 600), v.service], () => h("dl", null,
-    h("dt", null, "سرور"), h("dd", null, ltr(v.hostname || "—")), h("dt", null, v.role === "iran" ? "ایران" : "خارج"), h("dd", null, mono(v.public_ip)),
-    h("dt", null, "نسخه"), h("dd", null, ltr(v.version || "—")), h("dt", null, "روشن"), h("dd", null, v.uptime ? dur(v.uptime) : "—")));
-  const bad = s.tunnels.filter((t) => t.status === "no-reply" || t.status === "down").length;
-  document.title = (bad ? "(" + bad + " قطع) " : "") + "SUTAW-Gre";
+  slot($("side-server"), [v.public_ip, v.role, v.version, v.service, v.latest], () => [h("span.state." + (v.service === "active" ? "online" : "down"), null, v.service === "active" ? "سرویس فعال" : "سرویس متوقف"), mono(v.public_ip), h("span.hint", null, "نسخه ", ltr(v.version || "—"), v.latest && newer(v.latest, v.version) ? h("a", { href: "#/settings" }, " آپدیت هست") : null), h("span.hint", null, "ساخته‌ی MDJE")]);
+  const bad = s.tunnels.filter(isDown).length;
+  document.title = (bad ? "(" + bad + " قطع) " : "") + "SUTAW Tunnel";
 }
-let offline = false;
+function renderBell() {
+  const n = (S.events || []).filter((e) => e.id > S.seen && e.level !== "info").length;
+  $("bell-n").textContent = n > 9 ? "9+" : n; $("bell-n").classList.toggle("hidden", !n);
+}
+$("bell-btn").addEventListener("click", () => {
+  const ev = (S.events || []).slice(0, 25);
+  openModal("اعلان‌ها", ev.length ? eventList(ev) : h("div.empty", null, "اعلانی نیست."), h("div.actions", null, h("a.btn", { href: "#/events", onclick: closeModal }, "همه‌ی رویدادها")));
+  if (ev.length) { S.seen = ev[0].id; pref("seen", String(S.seen)); } renderBell();
+});
+
+// ---------------- search and commands
+function palette() {
+  if (!S.state) return;
+  const ts = S.state.tunnels, go = (x) => () => { location.hash = x; };
+  const items = [...Object.keys(VIEWS).filter((v) => v !== "tunnel").map((v) => [VIEWS[v].title, "صفحه", go("#/" + (v === "home" ? "" : v))]), ...ts.flatMap((t) => [[tname(t), P(t.type).name + " · " + t.peer, go("#/t/" + t.id)], ["تست کامل " + tname(t), "فرمان", () => { Tunnel.autotest = true; location.hash = "#/t/" + t.id + "/diag"; }], ["مقایسه‌ی پروتکل‌ها روی " + tname(t), "فرمان", go("#/bench/" + t.id)]]),
+    ["افزودن سرور", "فرمان", addModal], ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], ["خروج", "فرمان", logout]];
+  let at = 0, shown = [];
+  const list = h("div.pal", { role: "listbox" }), q = h("input", { type: "search", placeholder: "نام تانل، آی‌پی، صفحه یا فرمان", "aria-label": "جستجو", oninput: () => { at = 0; draw(); }, onkeydown: (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % (shown.length || 1); draw(); }
+    if (e.key === "Enter" && shown[at]) { e.preventDefault(); closeModal(); shown[at][2](); } } });
+  const draw = () => {
+    const v = q.value.trim().toLowerCase(); shown = items.filter((i) => !v || (i[0] + " " + i[1]).toLowerCase().includes(v)).slice(0, 9);
+    list.replaceChildren(...shown.map((i, n) => h("button", { type: "button", role: "option", "aria-selected": String(n === at), onclick: () => { closeModal(); i[2](); } }, h("span", null, i[0]), h("small", null, i[1]))));
+    if (!shown.length) list.append(h("div.empty", null, "چیزی پیدا نشد."));
+  };
+  openModal("جستجو و فرمان", q, list); draw(); q.focus();
+}
+$("find-btn").addEventListener("click", palette);
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") { e.preventDefault(); palette(); } });
+
+// ---------------- data
+let lost = 0, evAt = 0;
 async function refresh() {
   try {
     const s = await api("GET", "state");
-    if (offline) { offline = false; toast("ارتباط با پنل برقرار شد"); }
+    lost = 0; $("stale").classList.add("hidden");
     // After an update the page itself is old.
     if (S.state && S.state.server.version && s.server.version && s.server.version !== S.state.server.version) return location.reload();
     S.state = s;
+    if (Date.now() > evAt) { evAt = Date.now() + 6000; try { S.events = (await api("GET", "events")).events; } catch (e) { evAt = 0; } if (!S.seen && S.events && S.events[0] && pref("seen") == null) { S.seen = S.events[0].id; pref("seen", String(S.seen)); } renderBell(); }
     renderSide(s);
     VIEWS[S.view].update(s);
   } catch (e) {
-    if (e.net && !offline) { offline = true; toast("ارتباط با پنل قطع شد؛ دوباره تلاش می‌کنم", "err"); }
-    else if (!e.net && !e.auth) console.error(e);
+    if (e.net) { lost = lost || Date.now(); $("stale").textContent = "ارتباط با پنل قطع است؛ اطلاعات این صفحه مال " + (S.state ? when(S.state.now) : "قبل") + " است."; $("stale").classList.remove("hidden"); }
+    else if (!e.auth) console.error(e);
   }
 }
 function loop() { clearTimeout(S.timer); S.timer = setTimeout(async () => { if (!document.hidden) await refresh(); if (S.timer) loop(); }, 3000); }
@@ -6018,8 +6531,13 @@ function showLogin() {
 }
 async function showApp() {
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
-  if (!S.view) navigate(); else if (S.view === "tunnel") navigate();
-  await refresh(); loop();
+  try { S.proto = Object.fromEntries((await api("GET", "protocols")).protocols.map((p) => [p.id, p])); } catch (e) { if (e.auth) return; }
+  navigate(); await refresh(); loop();
+}
+function logout() { api("POST", "logout", {}).catch(() => {}).then(showLogin); }
+function toggleTheme() {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light"; pref("theme", root.dataset.theme);
 }
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -6031,14 +6549,13 @@ $("login-form").addEventListener("submit", async (e) => {
   } catch (x) { $("login-err").textContent = x instanceof TypeError ? "ارتباط با پنل برقرار نشد." : x.message; }
   $("login-btn").disabled = false;
 });
-$("logout-btn").addEventListener("click", () => api("POST", "logout", {}).catch(() => {}).then(showLogin));
-$("theme-btn").addEventListener("click", () => {
-  const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-  root.dataset.theme = dark ? "light" : "dark";
-  try { localStorage.setItem("theme", root.dataset.theme); } catch (e) { /* private mode */ }
-});
-try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) { /* private mode */ }
-addEventListener("hashchange", navigate);
+$("logout-btn").addEventListener("click", logout);
+$("theme-btn").addEventListener("click", toggleTheme);
+$("side-btn").addEventListener("click", () => { const on = $("app").classList.toggle("slim"); pref("slim", on ? "1" : ""); });
+document.documentElement.dataset.theme = pref("theme") === "light" ? "light" : "dark";
+if (pref("slim")) $("app").classList.add("slim");
+S.seen = +(pref("seen") || 0);
+addEventListener("hashchange", () => { if (S.state || S.timer) navigate(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.timer) refresh(); });
 fetch("api/session", { credentials: "same-origin" }).then((r) => r.json()).then((j) => j.ok ? showApp() : showLogin()).catch(showLogin);
 })();

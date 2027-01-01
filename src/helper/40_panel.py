@@ -381,7 +381,12 @@ def run_panel():
             m = re.fullmatch(r"/api/tunnels/(\d+)/benchmark", r)
             if m:
                 tid = int(m.group(1))
-                return self.send_json(200, {"job": panel.mon.benches.get(tid), "history": panel.mon.store.benches(tid)})
+                policy = query.get("policy") if query.get("policy") in POLICIES else panel.mon.settings.tunnel(tid)["policy"]
+                job, past = panel.mon.benches.get(tid), panel.mon.store.benches(tid)
+                job = dict(job, results=[dict(x) for x in job["results"]]) if job else None
+                for run in past + ([job] if job else []):
+                    rank(run["results"], policy)
+                return self.send_json(200, {"job": job, "history": past, "policy": policy})
             if r == "/api/protocols":
                 return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
