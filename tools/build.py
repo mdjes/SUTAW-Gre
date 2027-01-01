@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Build the single-file installer sutaw-gre.sh from src/.
+
+Servers install and update from that one file, so it is committed.
+Usage: tools/build.py           write sutaw-gre.sh
+       tools/build.py --check   fail if sutaw-gre.sh does not match src/
+"""
+import base64
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+OUT = ROOT / "sutaw-gre.sh"
+
+
+def join(folder, pattern):
+    return "\n".join(p.read_text(encoding="utf-8").rstrip("\n") + "\n" for p in sorted((SRC / folder).glob(pattern)))
+
+
+def literal(text):
+    if '"""' in text or text.endswith(("\\", '"')) or "SUTAW_PY_EOF" in text:
+        raise SystemExit("web asset cannot be embedded as a raw Python string")
+    return f'r"""{text}"""'
+
+
+def assets():
+    html = (SRC / "web/index.html").read_text(encoding="utf-8")
+    css = join("web/css", "*.css")
+    js = '(function () {\n"use strict";\n' + join("web/js", "*.js") + "})();\n"
+    lines = ["# ------------------------------------------------------------------ web assets (src/web)", "ASSETS = {",
+             f'    "index.html": ("text/html; charset=utf-8", {literal(html)}.encode()),',
+             f'    "app.css": ("text/css; charset=utf-8", {literal(css)}.encode()),',
+             f'    "app.js": ("application/javascript; charset=utf-8", {literal(js)}.encode()),']
+    for font in sorted((SRC / "web/fonts").glob("*.woff2")):
+        lines.append(f'    "{font.name}": ("font/woff2", base64.b64decode("""\n{base64.encodebytes(font.read_bytes()).decode()}""")),')
+    return "\n".join(lines + ["}"]) + "\n"
+
+
+def helper():
+    parts = sorted((SRC / "helper").glob("*.py"))
+    body = [p.read_text(encoding="utf-8").rstrip("\n") + "\n" for p in parts]
+    return "\n\n".join(body[:-1] + [assets(), body[-1]])
+
+
+def build():
+    parts = sorted((SRC / "cli").glob("*.sh"))
+    body = [p.read_text(encoding="utf-8").rstrip("\n") + "\n" for p in parts]
+    heredoc = "emit_helper() {\ncat <<'SUTAW_PY_EOF'\n" + helper() + "SUTAW_PY_EOF\n}\n"
+    return "\n".join(body[:-1] + [heredoc, body[-1]])
+
+
+if __name__ == "__main__":
+    text = build()
+    if "--check" in sys.argv:
+        if not OUT.exists() or OUT.read_text(encoding="utf-8") != text:
+            raise SystemExit("sutaw-gre.sh is out of date: run tools/build.py")
+        print("sutaw-gre.sh is up to date")
+    else:
+        OUT.write_text(text, encoding="utf-8")
+        OUT.chmod(0o755)
+        print(f"wrote {OUT.name}: {len(text) // 1024} KB")

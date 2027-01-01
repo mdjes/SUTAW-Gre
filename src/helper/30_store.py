@@ -1,0 +1,101 @@
+# ------------------------------------------------------------------ history database
+class Store:
+    """Traffic, latency and event history of the master panel."""
+
+    def __init__(self, path=None):
+        os.makedirs(STATE, exist_ok=True)
+        path = path or os.path.join(STATE, "panel.db")
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        if path != ":memory:":
+            os.chmod(path, 0o600)
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            CREATE TABLE IF NOT EXISTS minute(tid INT, t INT, n INT, ok INT, rtt REAL, rx INT, tx INT, PRIMARY KEY(tid, t)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS hour(tid INT, t INT, rx INT, tx INT, PRIMARY KEY(tid, t)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS counters(tid INT PRIMARY KEY, rx INT, tx INT, created INT);
+            CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, t INT, end INT, tid INT, name TEXT, kind TEXT, level TEXT,
+                                              title TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY, t INT, tid INT, verdict TEXT, data TEXT);
+        """)
+
+    def q(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
+
+    def run(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).lastrowid
+
+    def add_minute(self, tid, minute, n, ok, rtt, rx, tx):
+        self.run("INSERT INTO minute VALUES(?,?,?,?,?,?,?) ON CONFLICT(tid,t) DO UPDATE SET n=n+excluded.n, ok=ok+excluded.ok, "
+                 "rtt=COALESCE(excluded.rtt,rtt), rx=rx+excluded.rx, tx=tx+excluded.tx", tid, minute, n, ok, rtt, rx, tx)
+        self.run("INSERT INTO hour VALUES(?,?,?,?) ON CONFLICT(tid,t) DO UPDATE SET rx=rx+excluded.rx, tx=tx+excluded.tx",
+                 tid, minute - minute % 3600, rx, tx)
+
+    def prune(self, now):
+        self.run("DELETE FROM minute WHERE t<?", now - 8 * 86400)
+        self.run("DELETE FROM hour WHERE t<?", now - 400 * 86400)
+        self.run("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+        self.run("DELETE FROM tests WHERE id NOT IN (SELECT id FROM tests ORDER BY id DESC LIMIT 200)")
+
+    def forget(self, tid):
+        for table in ("minute", "hour", "counters", "tests"):
+            self.run(f"DELETE FROM {table} WHERE tid=?", tid)
+        self.run("UPDATE events SET tid=NULL, end=COALESCE(end, ?) WHERE tid=?", int(time.time()), tid)
+
+    def event(self, t, kind, level, title, detail="", open_=False):
+        now = int(time.time())
+        return self.run("INSERT INTO events(t,end,tid,name,kind,level,title,detail) VALUES(?,?,?,?,?,?,?,?)", now,
+                        None if open_ else now, t["id"] if t else None, (t["name"] or f"#{t['id']}") if t else "", kind, level, title, detail)
+
+    def events(self, limit=200, tid=None):
+        rows = self.q("SELECT id,t,end,tid,name,kind,level,title,detail FROM events WHERE (? IS NULL OR tid=?) ORDER BY id DESC LIMIT ?",
+                      tid, tid, limit)
+        return [dict(zip(("id", "t", "end", "tid", "name", "kind", "level", "title", "detail"), r)) for r in rows]
+
+    def uptime(self, tid, since):
+        n, ok = self.q("SELECT SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=?", tid, int(since))[0]
+        return 100.0 * ok / n if n else None
+
+    def strip(self, tid, now, hours=24, buckets=48):
+        """Availability per half hour, oldest first; None where the panel was not recording."""
+        size = hours * 3600 // buckets
+        start = now - now % size - (buckets - 1) * size
+        got = {b: 100.0 * ok / n for b, n, ok in self.q(
+            "SELECT (t-?)/?, SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=? GROUP BY 1", start, size, tid, start) if n}
+        return [{"t": start + i * size, "up": got.get(i)} for i in range(buckets)]
+
+    def usage(self, tid, since):
+        rx, tx = self.q("SELECT COALESCE(SUM(rx),0), COALESCE(SUM(tx),0) FROM hour WHERE tid=? AND t>=?", tid, int(since))[0]
+        return {"rx": rx, "tx": tx}
+
+    def history(self, tid, rng):
+        # Buckets follow the server's local midnight so "a day" means the same as on the server clock.
+        now = int(time.time())
+        hours, size = {"24h": (24, 3600), "7d": (168, 21600), "30d": (720, 86400)}[rng]
+        off = time.localtime(now).tm_gmtoff if size > 3600 else 0
+        last = (now + off) - (now + off) % size - off
+        start = last - hours * 3600 + size
+        sel = "SELECT (t-?)/?, SUM(rx), SUM(tx) FROM hour WHERE t>=? AND (? IS NULL OR tid=?) GROUP BY 1"
+        got = {b: (rx, tx) for b, rx, tx in self.q(sel, start, size, start, tid, tid)}
+        traffic = [{"t": start + i * size, "rx": got.get(i, (0, 0))[0], "tx": got.get(i, (0, 0))[1]} for i in range(hours * 3600 // size)]
+        lat = []
+        if tid is not None:
+            span, step = (86400, 600) if rng == "24h" else (7 * 86400, 3600)
+            s0 = now - now % step - span + step
+            rows = {b: (rtt, n, ok) for b, rtt, n, ok in self.q(
+                "SELECT (t-?)/?, AVG(rtt), SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=? GROUP BY 1", s0, step, tid, s0)}
+            for i in range(span // step):
+                r = rows.get(i)
+                lat.append({"t": s0 + i * step, "rtt": r[0] if r else None, "loss": 100.0 * (r[1] - r[2]) / r[1] if r and r[1] else None})
+        return {"traffic": traffic, "latency": lat, "bucket": size}
+
+    def add_test(self, tid, result):
+        self.run("INSERT INTO tests(t,tid,verdict,data) VALUES(?,?,?,?)", int(time.time()), tid, result.get("verdict"),
+                 json.dumps(result.get("metrics") or {}))
+
+    def tests(self, tid):
+        return [{"t": t, "verdict": v, "metrics": json.loads(d)} for t, v, d in
+                self.q("SELECT t,verdict,data FROM tests WHERE tid=? ORDER BY id DESC LIMIT 12", tid)]

@@ -1,0 +1,160 @@
+"""Unit tests for the Python helper; they need no root and no network. Run: python3 -m unittest discover tests"""
+import importlib.util
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TMP = tempfile.mkdtemp()
+os.environ.update(SUTAW_STATE=TMP + "/state", SUTAW_CONF_DIR=TMP + "/conf", SUTAW_CONFIG=TMP + "/main.conf")
+sys.path.insert(0, str(ROOT / "tools"))
+import build  # noqa: E402
+
+path = pathlib.Path(TMP) / "helper_under_test.py"
+path.write_text(build.helper(), encoding="utf-8")
+spec = importlib.util.spec_from_file_location("helper_under_test", path)
+h = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(h)
+
+TUNNEL = {"id": 1, "name": "fin", "peer": "45.0.2.2", "local_tun": "10.200.7.1", "peer_tun": "10.200.7.2", "ports": "3090 2080:443", "enabled": True,
+          "iface": "sgre1", "agent_token": "a" * 64, "ctrl": "", "type": "gre", "udp_port": "", "mtu": "auto", "created": 0}
+
+
+class FakePanel:
+    def __init__(self):
+        self.calls, self.tests = [], {}
+
+    def cli(self, *args):
+        self.calls.append(args)
+        return 0, "", ""
+
+
+class Build(unittest.TestCase):
+    def test_single_file_is_up_to_date(self):
+        self.assertEqual((ROOT / "sutaw-gre.sh").read_text(encoding="utf-8"), build.build())
+
+    def test_v41_updater_accepts_the_file(self):
+        # v4.1 servers check the download with this pattern and then run `emit-helper`.
+        out = subprocess.run(["bash", str(ROOT / "sutaw-gre.sh"), "emit-helper"], capture_output=True, text=True, check=True).stdout
+        version = subprocess.run(["bash", str(ROOT / "sutaw-gre.sh"), "version"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        self.assertIn(f'HELPER_VERSION = "{version}"', out)
+
+
+class Basics(unittest.TestCase):
+    def test_udp_port_matches_shell(self):
+        for net, port in (("10.200.7", 21007), ("10.201.7", 21263)):
+            self.assertEqual(h.udp_port(dict(TUNNEL, local_tun=net + ".1")), port)
+            conf = pathlib.Path(TMP) / "conf/tunnels"
+            conf.mkdir(parents=True, exist_ok=True)
+            (conf / "7.conf").write_text(f"ID='7'\nNAME='x'\nPEER_IP='45.0.2.2'\nLOCAL_TUN='{net}.1'\nPEER_TUN='{net}.2'\nPORTS='all'\nENABLED='yes'\n")
+            r = subprocess.run(["bash", "-c", f"source {ROOT}/sutaw-gre.sh; TUN_DIR={conf}; load_tunnel 7; echo $T_UDP $T_TYPE"],
+                               env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True)
+            self.assertEqual(r.stdout.split(), [str(port), "gre"], r.stderr)
+            (conf / "7.conf").unlink()
+
+    def test_panel_join_code_is_readable_by_the_shell(self):
+        raw = "|".join(["k", "45.0.1.2", "45.0.2.2", "10.200.7.1", "10.200.7.2", "3090 2080:443", "auto", "vxlan", "-", "a" * 64, "5000", "b" * 64])
+        r = subprocess.run(["bash", "-c", f'source {ROOT}/sutaw-gre.sh; decode_code "$1" && echo "$J_TYPE $J_TTYPE [$J_UDP] $J_PPORT $J_PORTS"', "_", "SGJ-" + h.b64e(raw)],
+                           env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "j vxlan [] 5000 3090 2080:443", r.stderr)
+
+    def test_wireguard_keys_of_both_ends_match(self):
+        script = f"source {ROOT}/sutaw-gre.sh; T_AGENT_TOKEN={'a' * 64}; wg_pub \"$(wg_priv iran)\"; echo; wg_pub \"$(wg_priv foreign)\""
+        a, b = subprocess.run(["bash", "-c", script], env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual((len(a), len(b)), (44, 44))
+        self.assertNotEqual(a, b)
+
+    def test_port_targets(self):
+        self.assertEqual(h.port_targets("3090 2080:443 5000-5010"), [(3090, 3090), (2080, 443), (5000, 5000)])
+        self.assertEqual(h.port_targets("all"), [])
+
+    def test_clean_report_drops_unexpected_data(self):
+        r = h.clean_report({"type": "evil", "hostname": "x" * 500, "counters": {"rx_packets": "1"}, "listen": {"tcp": [1, "a"]}, "extra": 1,
+                            "test": {"steps": [{"name": 1, "status": "<b>"}], "result": {"verdict": "ok", "metrics": {"a": "b", "c": 2}}}})
+        self.assertIsNone(r["type"])
+        self.assertEqual(len(r["hostname"]), 80)
+        self.assertIsNone(r["counters"]["rx_packets"])
+        self.assertEqual(r["listen"]["tcp"], [1])
+        self.assertEqual(r["test"]["result"]["metrics"], {"c": 2})
+        self.assertNotIn("extra", r)
+
+
+class StoreTests(unittest.TestCase):
+    def test_uptime_usage_and_strip(self):
+        s, now = h.Store(":memory:"), int(time.time())
+        m = now - now % 60
+        s.add_minute(1, m - 60, 20, 20, 50.0, 1000, 100)
+        s.add_minute(1, m, 20, 10, 60.0, 1000, 100)
+        self.assertEqual(s.uptime(1, now - 3600), 75.0)
+        self.assertEqual(s.usage(1, now - 7200), {"rx": 2000, "tx": 200})
+        self.assertEqual(len(s.strip(1, now)), 48)
+        for rng, n in (("24h", 24), ("7d", 28), ("30d", 30)):
+            hist = s.history(1, rng)["traffic"]
+            self.assertEqual(len(hist), n)
+            self.assertEqual(sum(x["rx"] for x in hist), 2000)
+            self.assertTrue(hist[-1]["t"] <= now < hist[-1]["t"] + {"24h": 3600, "7d": 21600, "30d": 86400}[rng])
+
+
+class LinksTests(unittest.TestCase):
+    def test_call_round_trip_and_replay(self):
+        links, out = h.Links(), {}
+        links.poll(1, {"hold": 0}, "n0", dict)
+        th = threading.Thread(target=lambda: out.update(links.call(1, "status", timeout=5)))
+        th.start()
+        cmd = links.poll(1, {"hold": 5}, "n1", dict)["cmds"][0]
+        links.poll(1, {"hold": 0, "results": [{"id": cmd["id"], "ok": True, "x": 7}]}, "n2", dict)
+        th.join(5)
+        self.assertEqual(out["x"], 7)
+        with self.assertRaises(ValueError):
+            links.poll(1, {"hold": 0}, "n2", dict)
+
+
+class DiagnoseTests(unittest.TestCase):
+    """The receive counters of both ends decide which direction is blocked."""
+
+    def diagnose(self, reports, local, peer_ping=10.0, here="iran", t=TUNNEL, fresh=True):
+        mon = h.Monitor(FakePanel())
+        mon.links.fresh = lambda tid: fresh
+        mon.links.next_report = lambda tid, timeout=10: reports.pop(0) if reports else None
+        seq = list(local)
+        saved = h.iface_counters, h.ping_stats, h.load_global
+        clock = [time.time()]
+        h.iface_counters = lambda i: {"rx_packets": seq.pop(0), "rx_bytes": 0, "tx_bytes": 0, "tx_packets": 0}
+        h.ping_stats = lambda host, **kw: {"avg": peer_ping if host == t["peer"] else None, "loss": 0, "jitter": 0}
+        h.load_global = lambda: {"role": here, "public_ip": "45.0.1.2"}
+
+        class Clock:
+            time = staticmethod(lambda: clock[0])
+            sleep = staticmethod(lambda s: clock.__setitem__(0, clock[0] + 5))
+        real, h.time = h.time, Clock
+        try:
+            return mon.diagnose(t)["code"]
+        finally:
+            h.time = real
+            h.iface_counters, h.ping_stats, h.load_global = saved
+
+    @staticmethod
+    def rep(rx, **kw):
+        return dict({"iface": True, "type": "gre", "counters": {"rx_packets": rx}}, **kw)
+
+    def test_directions(self):
+        self.assertEqual(self.diagnose([self.rep(5), self.rep(5)], [9, 9, 9]), "forward_blocked")
+        self.assertEqual(self.diagnose([self.rep(5), self.rep(50)], [9, 9, 9]), "return_blocked")
+        self.assertEqual(self.diagnose([self.rep(5), self.rep(50)], [9, 9, 40]), "icmp_only")
+
+    def test_other_causes(self):
+        self.assertEqual(self.diagnose([], [None]), "local_down")
+        self.assertEqual(self.diagnose([self.rep(5, iface=False)], [1]), "node_iface_down")
+        self.assertEqual(self.diagnose([self.rep(5, type="vxlan")], [1]), "type_mismatch")
+        self.assertEqual(self.diagnose([], [1], fresh=False), "peer_silent")
+        self.assertEqual(self.diagnose([], [1], fresh=False, peer_ping=None), "no_internet")
+
+
+if __name__ == "__main__":
+    unittest.main()
