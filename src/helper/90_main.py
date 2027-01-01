@@ -36,6 +36,8 @@ def main(argv):
         r = echo_stats(("iran", int(argv[2]), argv[4]), int(argv[3]), 0.2, 1)
         print("-" if r["avg"] is None else round(r["avg"], 3), round(r["loss"]))
         return
+    if cmd == "bpstatus":   # bpstatus NAME: succeeds while that BackPack engine holds its control connection
+        sys.exit(0 if engine_connected(argv[2]) else 1)
     if cmd == "agent":
         run_agent()
         return

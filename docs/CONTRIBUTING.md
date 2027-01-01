@@ -10,6 +10,7 @@ tests/lab/lab.sh up
 tests/lab/e2e.sh        # install, join, panel
 tests/lab/types.sh      # every type
 tests/lab/backhaul.sh   # needs the Backhaul binary (tools/build-backhaul.sh)
+tests/lab/backpack.sh   # needs the BackPack binary in $BACKPACK (tools/build-backpack.sh)
 tests/lab/live.sh       # changing one tunnel must not disturb another (short)
 tests/lab/relay.sh      # lab.sh up first, before each of these
 tests/lab/pool.sh

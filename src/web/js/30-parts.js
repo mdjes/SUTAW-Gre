@@ -1,7 +1,7 @@
 // ---------------- shared parts
 const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
 const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
-const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["stealth", "استتار", "ترافیک شبیه چیز دیگری دیده می‌شود"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["stealth", "استتار", "ترافیک شبیه چیز دیگری دیده می‌شود"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"], ["backpack", "BackPack", "پورت‌فوروارد رمزنگاری‌شده؛ بر پایه‌ی BackPack از AminMGMT"]];
 const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP", icmp: "ICMP", dns: "DNS 53" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
@@ -31,7 +31,7 @@ const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخ�
 const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
   : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
-const isForward = (id) => ["backhaul", "reality"].includes(P(id).kind);
+const isForward = (id) => ["backhaul", "backpack", "reality"].includes(P(id).kind);
 // One direction of the wire. The dashes run faster the more traffic there is.
 function lane(cls, bits) {
   const i = h("i.lane." + cls);
@@ -130,7 +130,7 @@ function protoPicker(value, link, onpick, ports, opts) {
     const p = P(e.value), s = support(e.value, link, ports), r = results[e.value];
     info.replaceChildren(); add(info, [h("div.pk-head", null, h("h3", null, p.enc ? icon("lock") : null, ltr(p.name)), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null, h("span.grow"), h("span.pk-state", null, h("span.dot." + s[0]), s[1])),
       h("p", null, p.fit), h("p.hint", null, p.limit),
-      h("dl.facts", null, [["انتقال", ltr(netLabel(p) || "—")], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" || p.kind === "reality" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")]].map(([a, b]) => h("div", null, h("dt", null, a), h("dd", null, b)))),
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p) || "—")], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", ["backhaul", "backpack", "reality"].includes(p.kind) ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")]].map(([a, b]) => h("div", null, h("dt", null, a), h("dd", null, b)))),
       !o.results ? null : h("div.pk-test", null, !r ? h("span.hint", null, "روی این مسیر هنوز تست نشده است.")
         : r.ok ? [ring(r.score), metric("به ایران", rate(r.down)), metric("به خارج", rate(r.up)), metric("تاخیر", ms(r.rtt)), h("small.hint", null, when(r.t))]
           : [h("span.tag-bad", null, "در آخرین تست جواب نداد"), h("span", null, trErr(r.error)), h("small.hint", null, when(r.t))])]);

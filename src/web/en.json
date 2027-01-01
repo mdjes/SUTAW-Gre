@@ -213,7 +213,7 @@
 "این فایل رمزدار است؛ رمز آن را وارد کنید": "This file is encrypted; enter its password",
 "این فایل پشتیبان SUTAW نیست": "This is not a SUTAW backup file",
 "این فایل پشتیبان نیست": "This file is not a backup",
-"این فهرست مربوط به همین سرور است. نسخه‌ی GOST، Backhaul، Xray و udp2raw ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و": "This list is for this server only. The GOST, Backhaul, Xray and udp2raw versions are fixed and only a file with the same SHA-256 is accepted. Installing without GitHub access: copy the file to the server and run",
+"این فهرست مربوط به همین سرور است. نسخه‌ی GOST، Backhaul، BackPack، Xray و udp2raw ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و": "This list is for this server only. The GOST, Backhaul, BackPack, Xray and udp2raw versions are fixed and only a file with the same SHA-256 is accepted. Installing without GitHub access: copy the file to the server and run",
 "این ماه": "This month",
 "این ماه، به تفکیک تانل": "This month, by tunnel",
 "این مرجع برای آی‌پی گواهی نمی‌دهد": "This authority does not issue certificates for IPs",
@@ -1190,5 +1190,13 @@
   "روی این مسیر هنوز تست نشده است.": "Not tested on this path yet.",
   "در آخرین تست جواب نداد": "Did not answer in the last test",
   "موقع اولین استفاده نصب می‌شود": "Installed on first use",
-  "انتخاب": "Select"
+  "انتخاب": "Select",
+  "پورت‌فوروارد رمزنگاری‌شده؛ بر پایه‌ی BackPack از AminMGMT": "Encrypted port forwarding, based on BackPack by AminMGMT",
+  "BackPack (چهار ترنسپورت رمزنگاری‌شده)": "BackPack (four encrypted transports)",
+  "TCP با رمزنگاری Noise بدون امضای قابل تشخیص؛ TCP و UDP هر دو رد می‌شوند.": "TCP with Noise encryption and no recognisable signature; carries TCP and UDP.",
+  "پورت‌فوروارد است و آی‌پی داخلی نمی‌سازد. هر دو سرور باید 6.4 یا تازه‌تر باشند.": "Port forwarding only, no tunnel addresses. Both servers need 6.4 or newer.",
+  "داخل TLS و وب‌سوکت با اثر انگشت مرورگر؛ اتصال‌های زیاد روی چند اتصال.": "Inside TLS and WebSocket with a browser fingerprint; many connections over a few.",
+  "برای مسیر پرتلفات: بسته‌ی گم‌شده بدون ارسال دوباره ترمیم می‌شود.": "For lossy paths: a lost packet is repaired without sending it again.",
+  "پورت‌فوروارد است. روی UDP کار می‌کند؛ اگر مسیر UDP را می‌بندد وصل نمی‌شود.": "Port forwarding only. Runs over UDP; it cannot connect where the path blocks UDP.",
+  "QUIC با TLS 1.3؛ روی مسیری که UDP باز است.": "QUIC with TLS 1.3, for paths where UDP is open."
 }

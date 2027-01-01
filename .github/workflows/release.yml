@@ -1,6 +1,6 @@
 # Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once each: the Xray and udp2raw
 # builds, the GOST builds
-# that the wg-* carried types download, and the Backhaul builds that the bh-* types download.
+# that the wg-* carried types download, and the Backhaul and BackPack builds that the bh-* and bp-* types download.
 name: Release
 on:
   push:
@@ -67,6 +67,29 @@ jobs:
         run: |
           printf '%s\n' 'Backhaul (https://github.com/Musixal/Backhaul, AGPL-3.0), built by tools/build-backhaul.sh from upstream source plus tools/patches/backhaul-tls-pin.patch (the dialing end verifies the server key); the patched source is attached. SUTAW Tunnel downloads these files for the Backhaul tunnel types and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Backhaul builds" --notes-file notes.md out/*
+  backpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^BACKPACK_VERSION=\K[0-9.]+' src/cli/29-backpack.sh)
+          echo "tag=backpack-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "backpack-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build BackPack from the pinned source and compare with the checksums in src/cli/29-backpack.sh
+        run: tools/build-backpack.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'Based on BackPack by Amin Mohammadi (AminMGMT), https://github.com/AminMGMT/BackPack (AGPL-3.0). Built unchanged from upstream source by tools/build-backpack.sh; that source is attached. SUTAW Tunnel downloads these files for the BackPack tunnel types and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "BackPack builds" --notes-file notes.md out/*
   xray:
     runs-on: ubuntu-latest
     steps:
@@ -109,7 +132,7 @@ jobs:
           printf '%s\n' 'udp2raw (https://github.com/wangyu-/udp2raw, MIT license), built by tools/build-udp2raw.sh; the source as built is attached. SUTAW Tunnel downloads these files for the WireGuard + FakeTCP type and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "udp2raw builds" --notes-file notes.md out/*
   offline:
-    needs: [panel, carriers, backhaul, xray, udp2raw]
+    needs: [panel, carriers, backhaul, backpack, xray, udp2raw]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,6 +143,7 @@ jobs:
           backhaul=$(bash -c 'eval "$(grep -E "^BACKHAUL_(VERSION|RELEASE)=" src/cli/27-backhaul.sh)"; echo "$BACKHAUL_RELEASE"')
           gh release download carriers-1 --pattern 'gost-linux-*.xz' --dir cores
           gh release download "$backhaul" --pattern 'backhaul-linux-*.xz' --dir cores
+          gh release download "backpack-$(grep -oP '^BACKPACK_VERSION=\K[0-9.]+' src/cli/29-backpack.sh)" --pattern 'backpack-linux-*.xz' --dir cores
           gh release download "xray-$(grep -oP '^XRAY_VERSION=\K[0-9.]+' src/cli/28-reality.sh)" --pattern 'xray-linux-*.xz' --dir cores
           gh release download "udp2raw-$(grep -oP '^UDP2RAW_COMMIT=\K[0-9a-f]{7}' src/cli/26-faketcp.sh)" --pattern 'udp2raw-linux-*.xz' --dir cores
           tools/build-offline.sh cores bundle

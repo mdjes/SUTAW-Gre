@@ -48,8 +48,8 @@ TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
 def is_forward(ttype):
-    """Backhaul and REALITY types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
-    return PROTOCOLS.get(ttype, {}).get("kind") in ("backhaul", "reality")
+    """Backhaul, BackPack and REALITY types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
+    return PROTOCOLS.get(ttype, {}).get("kind") in ("backhaul", "backpack", "reality")
 
 
 # The delegated domain of a DNS tunnel (the shell checks the same pattern).

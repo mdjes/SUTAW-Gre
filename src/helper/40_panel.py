@@ -700,7 +700,7 @@ def run_panel():
                     return self.send_json(200, {"ok": True, "passed": bool(res.get("passed")), "summary": str(res.get("summary", ""))[:300], "lines": [str(x)[:300] for x in (res.get("lines") or [])[:40]]})
                 if r == "/api/cores":
                     action, core = b.get("action"), b.get("core")
-                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "xray", "udp2raw", "wireguard", "openvpn", "iodine"):
+                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "backpack", "xray", "udp2raw", "wireguard", "openvpn", "iodine"):
                         raise ValueError("درخواست درست نیست")
                     rc, _, msg = panel.cli("core-" + action, core, timeout=900)
                     if rc != 0:

@@ -3,7 +3,7 @@ TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
 FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-fake", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
                   "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns",
-                  "reality", "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
+                  "reality", "bp-stealth", "bp-wssmux", "bp-kcp", "bp-quic", "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -510,8 +510,8 @@ class Monitor:
         if load_global()["role"] != "iran" or t["ports"] == "all":
             order = [x for x in order if not is_forward(x)]
         elif not cfg["order"]:
-            # Of the port forwarders, only REALITY and bh-tcp keep forwarding UDP; dropping it is for the user to decide.
-            order = [x for x in order if not is_forward(x) or x in ("reality", "bh-tcp")]
+            # Of the port forwarders, REALITY, bh-tcp and BackPack keep forwarding UDP; dropping it is for the user to decide.
+            order = [x for x in order if not is_forward(x) or x in ("reality", "bh-tcp") or PROTOCOLS[x]["kind"] == "backpack"]
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")

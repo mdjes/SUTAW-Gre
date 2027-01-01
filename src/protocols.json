@@ -68,5 +68,9 @@
  {"id":"bh-wssmux","name":"Backhaul WebSocket TLS Mux","kind":"backhaul","via":"wssmux","net":"tcp","overhead":0,"enc":true,"group":"backhaul","level":"beta","deps":"",
   "fit":"WebSocket داخل TLS برای اتصال‌های زیاد.","limit":"فقط TCP. کلید سرور ایران بررسی می‌شود؛ هر دو سرور را آپدیت کنید (اول ایران)."},
  {"id":"bh-udp","name":"Backhaul UDP","kind":"backhaul","via":"udp","net":"udp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
-  "fit":"فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.","limit":"فقط UDP. رمزنگاری ندارد."}
+  "fit":"فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.","limit":"فقط UDP. رمزنگاری ندارد."},
+ {"id": "bp-stealth", "name": "BackPack Stealth", "kind": "backpack", "via": "stealth", "net": "tcp", "overhead": 0, "enc": true, "group": "backpack", "level": "beta", "deps": "", "fit": "TCP با رمزنگاری Noise بدون امضای قابل تشخیص؛ TCP و UDP هر دو رد می‌شوند.", "limit": "پورت‌فوروارد است و آی‌پی داخلی نمی‌سازد. هر دو سرور باید 6.4 یا تازه‌تر باشند."},
+ {"id": "bp-wssmux", "name": "BackPack WSS Mux", "kind": "backpack", "via": "wssmux", "net": "tcp", "overhead": 0, "enc": true, "group": "backpack", "level": "beta", "deps": "", "fit": "داخل TLS و وب‌سوکت با اثر انگشت مرورگر؛ اتصال‌های زیاد روی چند اتصال.", "limit": "پورت‌فوروارد است و آی‌پی داخلی نمی‌سازد. هر دو سرور باید 6.4 یا تازه‌تر باشند."},
+ {"id": "bp-kcp", "name": "BackPack KCP + FEC", "kind": "backpack", "via": "kcp", "net": "udp", "overhead": 0, "enc": true, "group": "backpack", "level": "beta", "deps": "", "fit": "برای مسیر پرتلفات: بسته‌ی گم‌شده بدون ارسال دوباره ترمیم می‌شود.", "limit": "پورت‌فوروارد است. روی UDP کار می‌کند؛ اگر مسیر UDP را می‌بندد وصل نمی‌شود."},
+ {"id": "bp-quic", "name": "BackPack QUIC", "kind": "backpack", "via": "quic", "net": "udp", "overhead": 0, "enc": true, "group": "backpack", "level": "beta", "deps": "", "fit": "QUIC با TLS 1.3؛ روی مسیری که UDP باز است.", "limit": "پورت‌فوروارد است. روی UDP کار می‌کند؛ اگر مسیر UDP را می‌بندد وصل نمی‌شود."}
 ]
