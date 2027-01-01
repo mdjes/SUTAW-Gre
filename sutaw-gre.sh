@@ -4,7 +4,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="5.9.0"
+VERSION="5.10.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -1925,6 +1925,8 @@ cat <<'SUTAW_PY_EOF'
 HELPER_VERSION = "__VERSION__"
 
 import base64
+import email.message
+import email.utils
 import hashlib
 import hmac
 import ipaddress
@@ -1933,6 +1935,7 @@ import os
 import re
 import secrets
 import signal
+import smtplib
 import socket
 import sqlite3
 import ssl
@@ -3127,6 +3130,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, t INT, end INT, tid INT, name TEXT, kind TEXT, level TEXT,
                                               title TEXT, detail TEXT);
             CREATE TABLE IF NOT EXISTS benches(id INTEGER PRIMARY KEY, t INT, tid INT, data TEXT);
+            CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, t INT, user TEXT, ip TEXT, action TEXT, status INT);
             CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY, t INT, tid INT, verdict TEXT, data TEXT);
         """)
 
@@ -3148,6 +3152,7 @@ class Store:
         self.run("DELETE FROM minute WHERE t<?", now - 8 * 86400)
         self.run("DELETE FROM hour WHERE t<?", now - 400 * 86400)
         self.run("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+        self.run("DELETE FROM audit WHERE id NOT IN (SELECT id FROM audit ORDER BY id DESC LIMIT 5000)")
         self.run("DELETE FROM tests WHERE id NOT IN (SELECT id FROM tests ORDER BY id DESC LIMIT 200)")
 
     def forget(self, tid):
@@ -3164,6 +3169,12 @@ class Store:
         rows = self.q("SELECT id,t,end,tid,name,kind,level,title,detail FROM events WHERE (? IS NULL OR tid=?) ORDER BY id DESC LIMIT ?",
                       tid, tid, limit)
         return [dict(zip(("id", "t", "end", "tid", "name", "kind", "level", "title", "detail"), r)) for r in rows]
+
+    def add_audit(self, user, ip, action, status):
+        self.run("INSERT INTO audit(t,user,ip,action,status) VALUES(?,?,?,?,?)", int(time.time()), user, ip, action, status)
+
+    def audit(self, limit=200):
+        return [dict(zip(("id", "t", "user", "ip", "action", "status"), r)) for r in self.q("SELECT id,t,user,ip,action,status FROM audit ORDER BY id DESC LIMIT ?", limit)]
 
     def uptime(self, tid, since):
         n, ok = self.q("SELECT SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=?", tid, int(since))[0]
@@ -3208,10 +3219,19 @@ class Store:
 
     def add_bench(self, tid, results):
         self.run("INSERT INTO benches(t,tid,data) VALUES(?,?,?)", int(time.time()), tid, json.dumps(results))
-        self.run("DELETE FROM benches WHERE tid=? AND id NOT IN (SELECT id FROM benches WHERE tid=? ORDER BY id DESC LIMIT 20)", tid, tid)
+        self.run("DELETE FROM benches WHERE tid=? AND id NOT IN (SELECT id FROM benches WHERE tid=? ORDER BY id DESC LIMIT 60)", tid, tid)
 
     def benches(self, tid):
-        return [{"t": t, "results": json.loads(d)} for t, d in self.q("SELECT t,data FROM benches WHERE tid=? ORDER BY id DESC LIMIT 20", tid)]
+        return [{"t": t, "results": json.loads(d)} for t, d in self.q("SELECT t,data FROM benches WHERE tid=? ORDER BY id DESC LIMIT 60", tid)]
+
+    def measured(self, tid, days=14):
+        """The newest result of every tunnel type, each with its time; types may have been tested one by one."""
+        out = {}
+        for run in self.benches(tid):
+            if run["t"] > time.time() - days * 86400:
+                for r in run["results"]:
+                    out.setdefault(r["type"], dict(r, t=run["t"]))
+        return list(out.values())
 
     def usual_rtt(self, tid, now):
         """Median latency of the last day, used to notice when it rises."""
@@ -3395,6 +3415,546 @@ def rank(results, policy):
     return sorted(good, key=lambda r: -r["score"])
 
 
+# ------------------------------------------------------------------ accounts, roles, two-step login, API tokens
+ACCESS = os.path.join(CONF_DIR, "access.json")
+ROLES = ("viewer", "operator", "admin", "owner")   # each role can do everything the ones before it can
+SESSION_HOURS, SESSION_IDLE = 12, 2 * 3600
+SCRYPT = (2 ** 15, 8, 1)
+hash_lock = threading.Lock()    # one scrypt (32 MB) at a time, so many logins cannot use up a small server
+
+
+def hash_password(pw):
+    n, r, p = SCRYPT
+    salt = os.urandom(16)
+    with hash_lock:
+        return f"scrypt${n}${r}${p}${salt.hex()}$" + hashlib.scrypt(pw.encode(), salt=salt, n=n, r=r, p=p, maxmem=2 ** 26, dklen=32).hex()
+
+
+def verify_password(pw, stored):
+    """Accepts scrypt and the PBKDF2 hashes ("salt$hash") of older versions and of `mdtun` password resets."""
+    f = stored.split("$")
+    try:
+        if f[0] == "scrypt":
+            with hash_lock:
+                calc = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(f[4]), n=int(f[1]), r=int(f[2]), p=int(f[3]), maxmem=2 ** 26, dklen=32)
+        else:
+            calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(f[0]), 200000)
+        return hmac.compare_digest(calc.hex(), f[-1])
+    except (ValueError, IndexError):
+        return False
+
+
+def totp(secret, counter):
+    """RFC 6238 with the defaults of every authenticator app: SHA-1, 30 seconds, 6 digits."""
+    mac = hmac.new(base64.b32decode(secret), counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(int.from_bytes(mac[at:at + 4], 'big') & 0x7fffffff) % 1000000:06d}"
+
+
+def digest(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+class Access:
+    """Who may use the panel. The owner account lives in panel.conf (so `mdtun` can reset it); the rest in access.json."""
+
+    def __init__(self, user, hash_):
+        self.lock = threading.RLock()
+        self.owner, self.owner_hash = user, hash_
+        self.sessions, self.pending, self.fails = {}, {}, {}
+        self.dummy = hash_password(secrets.token_hex(8))
+        d = self.data = read_json(ACCESS, {})
+        for k in ("users", "tokens", "owner"):
+            if not isinstance(d.get(k), dict):
+                d[k] = {}
+        if d["owner"].get("for") != digest(hash_):
+            # The password was reset on the server itself: that also turns two-step login off, for a lost phone.
+            d["owner"] = {"for": digest(hash_)}
+            self.save()
+
+    def save(self):
+        os.makedirs(CONF_DIR, exist_ok=True)
+        write_json(ACCESS, self.data)
+
+    # --- accounts
+    def account(self, name):
+        """{role, hash, totp...} of a user name, or None."""
+        if name == self.owner:
+            return dict(self.data["owner"], role="owner", hash=self.owner_hash)
+        u = self.data["users"].get(name)
+        return dict(u) if u else None
+
+    def record(self, name):
+        return self.data["owner"] if name == self.owner else self.data["users"][name]
+
+    def users(self):
+        with self.lock:
+            return [{"name": n, "role": self.account(n)["role"], "totp": bool(self.account(n).get("totp")), "last": self.account(n).get("last")}
+                    for n in [self.owner] + sorted(self.data["users"])]
+
+    def add_user(self, name, role, pw):
+        if not re.fullmatch(r"[A-Za-z0-9_.@-]{3,32}", name):
+            raise ValueError("نام کاربری ۳ تا ۳۲ حرف انگلیسی باشد")
+        if role not in ROLES[:3]:
+            raise ValueError("سطح دسترسی درست نیست")
+        check_strength(pw)
+        new = hash_password(pw)
+        with self.lock:
+            if self.account(name):
+                raise ValueError("این نام کاربری وجود دارد")
+            self.data["users"][name] = {"role": role, "hash": new, "created": int(time.time())}
+            self.save()
+
+    def change_user(self, name, role=None, pw=None, reset_totp=False):
+        new = None
+        if pw:
+            check_strength(pw)
+            new = hash_password(pw)
+        with self.lock:
+            u = self.data["users"].get(name)
+            if not u:
+                raise ValueError("این کاربر پیدا نشد")
+            if role is not None:
+                if role not in ROLES[:3]:
+                    raise ValueError("سطح دسترسی درست نیست")
+                u["role"] = role
+            if new:
+                u["hash"] = new
+            if reset_totp:
+                u.pop("totp", None)
+                u.pop("codes", None)
+            self.save()
+            self.end_sessions(name)
+
+    def delete_user(self, name):
+        with self.lock:
+            if not self.data["users"].pop(name, None):
+                raise ValueError("این کاربر پیدا نشد")
+            for k in [k for k, t in self.data["tokens"].items() if t.get("by") == name]:
+                self.data["tokens"].pop(k)
+            self.save()
+            self.end_sessions(name)
+
+    # --- login
+    def limited(self, key, most=5):
+        now = time.time()
+        with self.lock:
+            arr = self.fails[key] = [t for t in self.fails.get(key, []) if now - t < 300]
+            if not arr:
+                del self.fails[key]
+            return len(arr) >= most
+
+    def failed(self, *keys):
+        with self.lock:
+            for k in keys:
+                self.fails.setdefault(k, []).append(time.time())
+
+    def check(self, name, pw):
+        """The account when name and password match. Takes the same time for unknown names."""
+        with self.lock:
+            a = self.account(name)
+        good = verify_password(pw, a["hash"] if a else self.dummy)
+        return a if a and good else None
+
+    def check_code(self, name, code):
+        """A current app code, each usable once, or an unused recovery code."""
+        code = re.sub(r"[\s-]", "", str(code)).lower()
+        with self.lock:
+            r = self.record(name)
+            if re.fullmatch(r"\d{6}", code):
+                now = int(time.time()) // 30
+                for c in (now - 1, now, now + 1):
+                    if c > r.get("totp_used", 0) and hmac.compare_digest(totp(r["totp"], c), code):
+                        r["totp_used"] = c
+                        self.save()
+                        return True
+            elif digest(code) in r.get("codes", []):
+                r["codes"].remove(digest(code))
+                self.save()
+                return True
+        return False
+
+    def start_totp(self, name):
+        secret = base64.b32encode(os.urandom(20)).decode()
+        with self.lock:
+            self.pending[name] = (secret, time.time() + 900)
+        label = urllib.parse.quote(f"SUTAW Tunnel:{name}@{socket.gethostname()}")
+        return {"secret": secret, "uri": f"otpauth://totp/{label}?secret={secret}&issuer=SUTAW%20Tunnel"}
+
+    def finish_totp(self, name, code):
+        with self.lock:
+            secret, until = self.pending.get(name, (None, 0))
+            now = int(time.time()) // 30
+            used = next((c for c in (now - 1, now, now + 1) if secret and until > time.time() and hmac.compare_digest(totp(secret, c), str(code).strip())), None)
+            if used is None:
+                raise ValueError("کد درست نیست. ساعت گوشی و سرور باید دقیق باشد")
+            codes = [secrets.token_hex(5) for _ in range(8)]
+            self.pending.pop(name)
+            self.record(name).update(totp=secret, totp_used=used, codes=[digest(c) for c in codes])
+            self.save()
+            return [c[:5] + "-" + c[5:] for c in codes]
+
+    def stop_totp(self, name):
+        with self.lock:
+            for k in ("totp", "totp_used", "codes"):
+                self.record(name).pop(k, None)
+            self.save()
+
+    # --- sessions (in memory only; a panel restart signs everyone out)
+    def new_session(self, name, ip, agent):
+        tok, now = secrets.token_urlsafe(32), time.time()
+        with self.lock:
+            self.sessions[tok] = {"user": name, "ip": ip, "agent": agent[:160], "created": now, "seen": now}
+            self.record(name)["last"] = int(now)
+            self.save()
+        return tok
+
+    def session(self, tok):
+        now = time.time()
+        with self.lock:
+            s = self.sessions.get(tok or "")
+            if not s:
+                return None
+            a = self.account(s["user"])
+            if not a or now - s["created"] > SESSION_HOURS * 3600 or now - s["seen"] > SESSION_IDLE:
+                self.sessions.pop(tok, None)
+                return None
+            s["seen"] = now
+            return {"name": s["user"], "role": a["role"], "via": "session"}
+
+    def list_sessions(self, name, everyone, current):
+        with self.lock:
+            return [{"id": digest(k)[:12], "user": s["user"], "ip": s["ip"], "agent": s["agent"], "created": int(s["created"]), "seen": int(s["seen"]), "current": k == current}
+                    for k, s in sorted(self.sessions.items(), key=lambda x: -x[1]["seen"]) if everyone or s["user"] == name]
+
+    def end_sessions(self, name, sid=None, keep=None, everyone=False):
+        with self.lock:
+            for k in [k for k, s in self.sessions.items() if (everyone or s["user"] == name) and (sid is None or digest(k)[:12] == sid) and k != keep]:
+                self.sessions.pop(k)
+
+    # --- API tokens; only their hash is stored
+    def add_token(self, by, name, role, days):
+        name = str(name).strip()[:40]
+        if not name or role not in ROLES[:3] or not 1 <= days <= 3650:
+            raise ValueError("نام، سطح دسترسی و مدت اعتبار توکن را درست وارد کنید")
+        tok = "sutaw_" + secrets.token_urlsafe(32)
+        with self.lock:
+            self.data["tokens"][digest(tok)] = {"name": name, "role": role, "by": by, "created": int(time.time()), "expires": int(time.time() + days * 86400)}
+            self.save()
+        return tok
+
+    def token(self, tok):
+        with self.lock:
+            t = self.data["tokens"].get(digest(tok))
+            if not t or t["expires"] < time.time():
+                return None
+            owner = self.account(t["by"]) if t["by"] != self.owner else {"role": "owner"}
+            if not owner:
+                return None
+            t["used"] = int(time.time())    # saved with the next change; exact times are not worth a disk write per call
+            # A token never outranks the person who made it.
+            return {"name": "api:" + t["name"], "role": min(t["role"], owner["role"], key=ROLES.index), "via": "token", "key": digest(tok)[:12]}
+
+    def tokens(self):
+        with self.lock:
+            return [dict({k: t.get(k) for k in ("name", "role", "by", "created", "expires", "used")}, id=k[:12]) for k, t in sorted(self.data["tokens"].items(), key=lambda x: -x[1]["created"])]
+
+    def delete_token(self, tid):
+        with self.lock:
+            hit = [k for k in self.data["tokens"] if k[:12] == tid]
+            for k in hit:
+                self.data["tokens"].pop(k)
+            self.save()
+            return bool(hit)
+
+
+def check_strength(pw):
+    if len(pw) < 10 or len(set(pw)) < 5:
+        raise ValueError("رمز حداقل ۱۰ حرف و متنوع باشد")
+
+
+def allows(role, need):
+    return ROLES.index(role) >= ROLES.index(need)
+
+
+# What each request needs; the first matching line decides. Anything not listed needs the owner.
+RULES = [(m, re.compile(p), role) for m, p, role in (
+    ("POST", r"/api/(logout|me/.*|account)", "viewer"),
+    ("DELETE", r"/api/me/.*", "viewer"),
+    ("GET", r"/api/(state|me|protocols|events|history|metrics|health|openapi\.json|server|nodes|tunnels(/.*)?)", "viewer"),
+    ("GET", r"/api/(alerts|invites)", "admin"),
+    ("GET", r"/api/(audit|users|tokens|backups|backup)(/.*)?", "owner"),
+    ("POST", r"/api/tunnels/\d+/(test|benchmark|benchmark_stop|mtu|type|enable)", "operator"),
+    ("POST", r"/api/service/restart", "operator"),
+    ("POST", r"/api/update/check", "operator"),
+    ("POST", r"/api/(tunnels(/\d+/(ports|settings|update))?|invites|telegram(/test)?|update|alerts(/.*)?)", "admin"),
+    ("DELETE", r"/api/(tunnels/\d+|invites/\w+|alerts/.*)", "admin"),
+)]
+
+
+def needed_role(method, path):
+    return next((role for m, rx, role in RULES if m == method and rx.fullmatch(path)), "owner")
+
+
+# ------------------------------------------------------------------ alert channels
+LEVELS = ("info", "warning", "critical")
+# kind: (level, name in the panel)
+ALERTS = {
+    "down": ("critical", "قطع شدن تانل"), "up": ("info", "وصل شدن دوباره‌ی تانل"), "failover": ("warning", "تغییر خودکار به پشتیبان"), "failback": ("info", "برگشت به پروتکل اصلی"),
+    "loss": ("warning", "گم شدن زیاد بسته‌ها"), "latency": ("warning", "تاخیر زیاد"), "node_down": ("warning", "قطع ارتباط نود با پنل"), "node_up": ("info", "وصل شدن نود به پنل"),
+    "cpu": ("warning", "پر شدن پردازنده"), "memory": ("warning", "پر شدن حافظه"), "service": ("warning", "خاموش شدن سرویس پشت پورت"), "quota": ("warning", "سقف ترافیک"),
+    "login": ("warning", "ورود ناموفق تکراری"), "update": ("info", "نسخه‌ی جدید"), "backup": ("warning", "خطای پشتیبان‌گیری"), "cert": ("warning", "نزدیک شدن انقضای گواهی پنل")}
+ALERT_DEFAULTS = {"muted": [], "cooldown": 10, "remind": 0, "quiet": False, "quiet_from": 0, "quiet_to": 7, "cpu": 90, "memory": 90, "loss": 20, "latency": 0}
+# type: {field: (pattern, secret)}
+CHANNELS = {
+    "email": {"host": (r"[\w.-]{1,200}", False), "port": (r"\d{1,5}", False), "security": (r"ssl|starttls|none", False), "user": (r"[^\r\n]{0,200}", False),
+              "password": (r"[^\r\n]{0,300}", True), "from": (r"[^\s<>@,]+@[^\s<>@,]+", False), "to": (r"[^\s<>@,]+@[^\s<>@,]+(,[^\s<>@,]+@[^\s<>@,]+){0,9}", False)},
+    "discord": {"url": (r"https://(discord|discordapp)\.com/api/webhooks/\d+/[\w-]+", True)},
+    "ntfy": {"url": (r"https?://[\w.-]+(:\d+)?/[\w-]{1,64}", False), "token": (r"[\w.-]{0,200}", True)},
+    "webhook": {"url": (r"https?://[^\s\"'<>]{3,500}", True), "secret": (r"[^\r\n]{0,200}", True)},
+}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def post_out(url, data, headers, timeout=12):
+    """POST to an address an admin entered. This server itself and link-local (cloud metadata) addresses are refused."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        addrs = {ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except (OSError, ValueError):
+        raise OSError(f"{host}: name not found") from None
+    if any((a.is_loopback or a.is_link_local or a.is_unspecified or a.is_multicast) for a in addrs) and not os.environ.get("SUTAW_LAB"):
+        raise ValueError("این آدرس مجاز نیست")
+    req = urllib.request.Request(url, data, dict({"User-Agent": "SUTAW-Tunnel"}, **headers))
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=timeout) as r:
+            r.read(1000)
+    except urllib.error.HTTPError as e:
+        raise ValueError(f"{host}: HTTP {e.code}") from None
+
+
+def send_email(c, subject, text):
+    msg = email.message.EmailMessage()
+    msg["Subject"], msg["From"], msg["To"], msg["Date"] = subject, c["from"], c["to"], email.utils.formatdate()
+    msg.set_content(text)
+    tls = ssl.create_default_context()
+    if c["security"] == "ssl":
+        s = smtplib.SMTP_SSL(c["host"], int(c["port"]), timeout=15, context=tls)
+    else:
+        s = smtplib.SMTP(c["host"], int(c["port"]), timeout=15)
+    try:
+        if c["security"] == "starttls":
+            s.starttls(context=tls)
+        if c.get("user"):
+            if c["security"] == "none":
+                raise ValueError("رمز ایمیل بدون TLS فرستاده نمی‌شود؛ ssl یا starttls را انتخاب کنید")
+            s.login(c["user"], c.get("password", ""))
+        s.send_message(msg)
+    except smtplib.SMTPResponseException as e:
+        raise ValueError(f"SMTP {e.smtp_code}: {e.smtp_error.decode(errors='replace')[:200] if isinstance(e.smtp_error, bytes) else e.smtp_error}") from None
+    except (smtplib.SMTPRecipientsRefused, smtplib.SMTPNotSupportedError) as e:
+        raise ValueError(f"SMTP: {str(e)[:200]}") from None
+    finally:
+        s.close()
+
+
+def deliver(ch, a):
+    """Send one alert {kind, level, title, text, tunnel, time, server}. OSError means: try again later."""
+    c, body = ch["config"], f"{a['title']}\n{a['text']}".strip() + f"\n\n{a['server']}"
+    js = {"Content-Type": "application/json"}
+    if ch["type"] == "email":
+        send_email(c, f"[{a['server']}] {a['title']}", body)
+    elif ch["type"] == "discord":
+        post_out(c["url"], json.dumps({"content": body[:1900], "allowed_mentions": {"parse": []}}).encode(), js)
+    elif ch["type"] == "ntfy":
+        head = {"Title": base64_header(a["title"]), "Priority": {"critical": "5", "warning": "4"}.get(a["level"], "3")}
+        if c.get("token"):
+            head["Authorization"] = "Bearer " + c["token"]
+        post_out(c["url"], f"{a['text']}\n{a['server']}".strip().encode(), head)
+    elif ch["type"] == "webhook":
+        raw = json.dumps(a, ensure_ascii=False).encode()
+        head = dict(js)
+        if c.get("secret"):
+            head["X-SUTAW-Signature"] = "sha256=" + hmac.new(c["secret"].encode(), raw, hashlib.sha256).hexdigest()
+        post_out(c["url"], raw, head)
+
+
+def base64_header(s):
+    return "=?UTF-8?B?" + base64.b64encode(s.encode()).decode() + "?="
+
+
+def clean_channel(b, old=None):
+    """A validated channel from a form. Secret fields left empty keep their saved value."""
+    kind = old["type"] if old else b.get("type")
+    if kind not in CHANNELS:
+        raise ValueError("نوع کانال درست نیست")
+    given = b.get("config") if isinstance(b.get("config"), dict) else {}
+    cfg = {}
+    for k, (rx, secret) in CHANNELS[kind].items():
+        v = str(given.get(k, "")).strip()
+        if secret and not v and old:
+            v = old["config"].get(k, "")
+        if not re.fullmatch(rx, v):
+            raise ValueError(f"مقدار «{k}» درست نیست")
+        cfg[k] = v
+    if kind == "email" and not 1 <= int(cfg["port"]) <= 65535:
+        raise ValueError("مقدار «port» درست نیست")
+    level = b.get("level", "info")
+    return {"id": old["id"] if old else secrets.token_hex(4), "type": kind, "name": str(b.get("name", "")).strip()[:40] or kind, "enabled": bool(b.get("enabled", True)),
+            "level": level if level in LEVELS else "info", "config": cfg}
+
+
+def show_channel(ch):
+    """A channel without its secrets, for the panel and the API."""
+    spec = CHANNELS[ch["type"]]
+    return dict(ch, config={k: ("" if spec[k][1] else v) for k, v in ch["config"].items()}, saved=[k for k, v in ch["config"].items() if spec[k][1] and v])
+
+
+def clean_rules(b):
+    r = dict(ALERT_DEFAULTS)
+    r["muted"] = [k for k in ALERTS if k in (b.get("muted") or [])]
+    r["quiet"] = bool(b.get("quiet"))
+    for k, lo, hi in (("cooldown", 0, 1440), ("remind", 0, 1440), ("quiet_from", 0, 23), ("quiet_to", 0, 23), ("cpu", 0, 100), ("memory", 0, 100), ("loss", 0, 100), ("latency", 0, 10000)):
+        v = float(b.get(k, r[k]) or 0)
+        if not lo <= v <= hi:
+            raise ValueError(f"مقدار «{k}» درست نیست")
+        r[k] = int(v)
+    return r
+
+
+class Alerts:
+    """Decides what is sent, when and where. Every alert is also an event in the panel, whatever is decided here."""
+
+    def __init__(self, mon):
+        self.mon, self.queue, self.ev, self.lock = mon, deque(), threading.Event(), threading.Lock()
+        self.sent, self.skipped, self.told, self.bad = {}, {}, set(), {}
+
+    def rules(self):
+        return dict(ALERT_DEFAULTS, **self.mon.settings.get().get("alerts", {}))
+
+    def channels(self):
+        return self.mon.settings.get().get("channels", [])
+
+    def add(self, kind, title, text="", t=None, key=None):
+        r, now, tid = self.rules(), time.time(), t["id"] if t else 0
+        level = ALERTS[kind][0]
+        with self.lock:
+            if kind in r["muted"]:
+                return
+            pair = {"up": "down", "node_up": "node_down"}.get(kind)
+            if pair:
+                # "It is back" only makes sense to someone who was told that it was gone.
+                if (pair, tid) not in self.told:
+                    return
+                self.told.discard((pair, tid))
+            else:
+                k = (kind, tid, key)
+                if key != "remind" and now - self.sent.get(k, 0) < r["cooldown"] * 60:
+                    self.skipped[k] = self.skipped.get(k, 0) + 1
+                    return
+                self.sent[k] = now
+                if kind in ("down", "node_down"):
+                    self.told.add((kind, tid))
+                n = self.skipped.pop(k, 0)
+                if n:
+                    text = f"{text}\n({n} هشدار مشابه در این فاصله فرستاده نشد)".strip()
+            self.queue.append({"kind": kind, "level": level, "title": title, "text": text, "tunnel": t["name"] if t else None, "time": int(now),
+                               "server": self.mon.settings.get()["telegram"].get("label") or socket.gethostname(), "_left": None, "_tries": 0})
+        self.ev.set()
+
+    def quiet_now(self, r):
+        h, a, b = time.localtime().tm_hour, r["quiet_from"], r["quiet_to"]
+        return r["quiet"] and a != b and (a <= h < b if a < b else h >= a or h < b)
+
+    def targets(self, a):
+        out = [c["id"] for c in self.channels() if c["enabled"] and LEVELS.index(a["level"]) >= LEVELS.index(c["level"])]
+        return out + (["telegram"] if self.mon.settings.get()["telegram"].get("enabled") else [])
+
+    def send_pending(self):
+        r = self.rules()
+        for a in list(self.queue):
+            if a["level"] != "critical" and self.quiet_now(r):
+                continue    # kept until the quiet hours are over
+            if a["_left"] is None:
+                a["_left"] = self.targets(a)
+            public = {k: v for k, v in a.items() if k[0] != "_"}
+            for cid in list(a["_left"]):
+                ch = next((c for c in self.channels() if c["id"] == cid), None)
+                try:
+                    if cid == "telegram":
+                        done = self.mon.telegram(f"{'🔴' if a['level'] == 'critical' else '⚠️' if a['level'] == 'warning' else '✅'} {a['title']}\n{a['text']}".strip())
+                        if not done:
+                            raise OSError("تلگرام در دسترس نیست")
+                    elif ch:
+                        deliver(ch, public)
+                    self.bad.pop(cid, None)
+                    a["_left"].remove(cid)
+                except OSError as e:
+                    self.bad[cid] = {"error": str(e)[:200], "time": int(time.time())}
+                except Exception as e:  # a wrong setting; trying again cannot help
+                    self.bad[cid] = {"error": str(e)[:200], "time": int(time.time())}
+                    a["_left"].remove(cid)
+            a["_tries"] += 1
+            if not a["_left"] or a["_tries"] > 20:
+                self.queue.remove(a)
+
+    def loop(self):
+        while True:
+            self.ev.wait(30)
+            self.ev.clear()
+            try:
+                self.send_pending()
+            except Exception as e:
+                print("alerts:", repr(e), file=sys.stderr)
+
+    # --- thresholds, looked at every 15 seconds
+    def over(self, key, value, limit, need=8):
+        """True once when a value stayed over its limit for `need` checks; rearmed after it dropped clearly."""
+        s = self.sent_over = getattr(self, "sent_over", {})
+        n, told = s.get(key, (0, False))
+        if not limit or value is None or value < limit * 0.9:
+            s[key] = (0, False)
+            return False
+        n = n + 1 if value >= limit else n
+        s[key] = (n, told or n >= need)
+        return n >= need and not told
+
+    def check(self, tunnels, info):
+        r, mon = self.rules(), self.mon
+        if self.over("cpu", info.get("cpu"), r["cpu"]):
+            self.add("cpu", f"پردازنده‌ی سرور {info['cpu']:.0f}٪ پر است", "چند دقیقه است که پایین نیامده.")
+        mem = 100 * info["mem_used"] / info["mem_total"] if info.get("mem_total") else None
+        if self.over("memory", mem, r["memory"]):
+            self.add("memory", f"حافظه‌ی سرور {mem:.0f}٪ پر است")
+        for t in tunnels:
+            s, tid = mon.st(t["id"]), t["id"]
+            loss = mon.loss(s) if s["up"] else None
+            if self.over(("loss", tid), loss, r["loss"]):
+                self.add("loss", f"تانل «{t['name']}»: {loss:.0f}٪ بسته‌ها گم می‌شود", TYPE_NAMES[t["type"]], t)
+                mon.store.event(t, "loss", "warn", f"{loss:.0f}٪ بسته‌ها گم می‌شود", "بیشتر از حدی که در هشدارها تعیین شده است.")
+            if self.over(("latency", tid), s["last_rtt"] if s["up"] else None, r["latency"]):
+                self.add("latency", f"تانل «{t['name']}»: تاخیر {s['last_rtt']:.0f} میلی‌ثانیه است", TYPE_NAMES[t["type"]], t)
+            if mon.managed(t):
+                fresh, was = mon.links.fresh(tid), s.get("node_seen")
+                if was and not fresh:
+                    self.add("node_down", f"نود «{t['name']}» دیگر به پنل وصل نیست", "اگر تانل هنوز کار می‌کند، فقط مدیریت از راه دور قطع است.", t)
+                elif fresh and was is False:
+                    self.add("node_up", f"نود «{t['name']}» دوباره به پنل وصل شد", "", t)
+                if fresh or was:
+                    s["node_seen"] = fresh
+            if r["remind"] and s["up"] is False and s["since"]:
+                n = int((time.time() - s["since"]) // (r["remind"] * 60))
+                if n > s.get("reminded", 0):
+                    self.add("down", f"تانل «{t['name']}» هنوز قطع است", f"مدت قطعی: {fmt_dur(time.time() - s['since'])}", t, key="remind")
+                s["reminded"] = n
+            elif s["up"]:
+                s["reminded"] = 0
+
+
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
@@ -3420,6 +3980,10 @@ def udp_port(t):
         return int(t["udp_port"])
     b, c = (int(x) for x in t["local_tun"].split(".")[1:3])
     return 21000 + c + (256 if b == 201 else 0)
+
+
+def newer_version(a, b):
+    return [int(x) for x in re.findall(r"\d+", a)[:3]] > [int(x) for x in re.findall(r"\d+", b)[:3]]
 
 
 def fmt_dur(sec):
@@ -3545,15 +4109,15 @@ class Monitor:
         self.server_info = {}
         self.local_types, self.local_installable = None, []
         self.cpu = None
-        self.benches = {}
+        self.benches, self.bench_lock = {}, threading.Lock()
         self.conns = None
         self.latest = {"version": None, "checked": 0}
         self.switch_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=16)
-        self.notes = deque()
-        self.note_ev = threading.Event()
+        self.alerts = Alerts(self)
         # Outages left open by a previous run are closed or reopened by what the pings show now.
         self.open_events = {tid: eid for eid, tid in self.store.q("SELECT id,tid FROM events WHERE end IS NULL AND kind='down'")}
+        self.alerts.told.update(("down", tid) for tid in self.open_events)
 
     # --- node access
     def managed(self, t):
@@ -3637,7 +4201,7 @@ class Monitor:
         if eid:
             start = self.store.q("SELECT t FROM events WHERE id=?", eid)[0][0]
             self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), eid)
-            self.notify(f"✅ تانل «{t['name']}» دوباره وصل شد\nمدت قطعی: {fmt_dur(time.time() - start)}\nنوع تانل: {TYPE_NAMES[t['type']]}")
+            self.alerts.add("up", f"تانل «{t['name']}» دوباره وصل شد", f"مدت قطعی: {fmt_dur(time.time() - start)}\nنوع تانل: {TYPE_NAMES[t['type']]}", t)
         elif not was_known and not self.store.q("SELECT 1 FROM minute WHERE tid=? LIMIT 1", t["id"]):
             self.store.event(t, "up", "ok", "تانل برای اولین بار وصل شد", proto_label(t))
 
@@ -3717,7 +4281,7 @@ class Monitor:
             if eid:
                 self.store.run("UPDATE events SET title=?, detail=? WHERE id=?", d["title"], d["hint"], eid)
             if s.pop("announce", False):
-                self.notify(f"🔴 تانل «{t['name']}» قطع شد\n{d['title']}\n{d['hint']}")
+                self.alerts.add("down", f"تانل «{t['name']}» قطع شد", f"{d['title']}\n{d['hint']}", t)
             if d["code"] == "local_down":
                 self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
             elif d["code"] == "node_iface_down":
@@ -3808,10 +4372,8 @@ class Monitor:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
             # A recent comparison on this very path says more than the general order.
-            last = next(iter(self.store.benches(t["id"])), None)
-            if last and time.time() - last["t"] < 14 * 86400:
-                best = [r["type"] for r in rank(last["results"], cfg["policy"])]
-                order = [x for x in best if x in order] + [x for x in order if x not in best]
+            best = [r["type"] for r in rank(self.store.measured(t["id"]), cfg["policy"])]
+            order = [x for x in best if x in order] + [x for x in order if x not in best]
             if cfg["policy"] == "secure":
                 order = [x for x in order if PROTOCOLS[x]["enc"]]
         return [x for x in order if x != t["type"] and x in ready]
@@ -3827,7 +4389,7 @@ class Monitor:
         if self.apply_type(t, ttype, port):
             self.set_op(tid, kind, f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
             self.store.event(t, kind, "ok", f"نوع تانل خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد", why)
-            self.notify(f"🔁 نوع تانل «{t['name']}» خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد.\n{why}")
+            self.alerts.add(kind, f"نوع تانل «{t['name']}» خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد", why, t)
             return True
         self.apply_type(t, t["type"], t["udp_port"], wait=5)
         return False
@@ -3974,31 +4536,43 @@ class Monitor:
         tid, s = t["id"], self.st(t["id"])
         if not self.links.fresh(tid):
             raise ValueError("برای مقایسه، سرور مقابل باید به پنل وصل باشد؛ دستور اتصال را یک بار روی آن اجرا کنید")
-        if s["busy"] or (self.benches.get(tid) or {}).get("state") == "running":
-            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
-        job = self.benches[tid] = {"state": "running", "now": None, "stage": "install", "types": types, "results": [], "at": int(time.time()), "stop": False}
+        with self.bench_lock:
+            job = self.benches.get(tid)
+            if job and job["state"] == "running" and not job["stop"]:
+                # Another type was picked while one is being measured: it waits for its turn.
+                job["types"].extend(x for x in types if x not in job["types"][len(job["results"]):])
+                return job
+            if s["busy"] or (job and job["state"] == "running"):
+                raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+            job = self.benches[tid] = {"state": "running", "now": None, "stage": "install", "types": list(types), "results": [], "at": int(time.time()), "stop": False}
+
+        def following():
+            with self.bench_lock:
+                if job["stop"] or s["up"] is False:
+                    job["error"] = "متوقف شد" if job["stop"] else "تانل اصلی وسط آزمایش قطع شد"
+                elif len(job["results"]) < len(job["types"]):
+                    return job["types"][len(job["results"])]
+                job.update(state="done", now=None)
 
         def go():
             try:
-                errors = self.prepare(t, types)
-                for x in types:
-                    if job["stop"] or s["up"] is False:
-                        job["error"] = "متوقف شد" if job["stop"] else "تانل اصلی وسط آزمایش قطع شد"
-                        break
-                    job.update(now=x, stage="test")
+                while (x := following()):
+                    job.update(now=x, stage="install")
                     empty = {"type": x, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None}
-                    if x in errors:
-                        job["results"].append(dict(empty, error=errors[x]))
-                    elif not self.can_probe(t, x):
-                        job["results"].append(dict(empty, error="کنار تانل IPIP فعلی قابل آزمایش نیست"))
+                    if not self.can_probe(t, x):
+                        r = dict(empty, error="کنار تانل IPIP فعلی قابل آزمایش نیست")
                     else:
-                        job["results"].append(self.probe(t, x, secs))
-                if any(r["ok"] for r in job["results"]):
-                    self.store.add_bench(tid, job["results"])
+                        error = self.prepare(t, [x]).get(x)
+                        job["stage"] = "test"
+                        r = dict(empty, error=error) if error else self.probe(t, x, secs)
+                    job["results"].append(r)
             except Exception as e:
                 job["error"] = str(e)
             finally:
-                job.update(state="done", now=None)
+                with self.bench_lock:
+                    job.update(state="done", now=None)
+                if job["results"]:
+                    self.store.add_bench(tid, job["results"])
         self.background("bench", t, go)
         return job
 
@@ -4133,7 +4707,7 @@ class Monitor:
             self.settings.set_tunnel(t["id"], quota_told=[month, level])
             title = f"{level}٪ سقف ترافیک ماهانه مصرف شد"
             self.store.event(t, "quota", "bad" if level == 100 else "warn", title, f"سقف: {cfg['quota_gb']:g} GB")
-            self.notify(f"📊 تانل «{t['name']}»: {title} (سقف {cfg['quota_gb']:g} GB)")
+            self.alerts.add("quota", f"تانل «{t['name']}»: {title}", f"سقف: {cfg['quota_gb']:g} GB", t, key=level)
         if level == 100 and cfg["quota_action"] == "pause" and t["enabled"]:
             self.settings.set_tunnel(t["id"], quota_paused=month)
             self.panel.cli("tunnel-enable", str(t["id"]), "no")
@@ -4164,7 +4738,7 @@ class Monitor:
             if old["up"] and old["bad"] >= 4:
                 old["up"] = False
                 self.store.event(t, "service", "warn", f"سرویس پورت {x['foreign']} روی سرور خارج بالا نیست", "تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.")
-                self.notify(f"⚠️ تانل «{t['name']}»: سرویس پورت {x['foreign']} روی سرور خارج متوقف شده است.")
+                self.alerts.add("service", f"تانل «{t['name']}»: سرویس پورت {x['foreign']} روی سرور خارج متوقف شده است", "", t, key=x["foreign"])
             elif not old["up"] and x["up"]:
                 old["up"] = True
                 self.store.event(t, "service", "ok", f"سرویس پورت {x['foreign']} دوباره بالا آمد")
@@ -4204,27 +4778,9 @@ class Monitor:
                             raise ValueError(str(e)) from None
         return False
 
-    def notify(self, text):
-        self.notes.append([text, 0])
-        self.note_ev.set()
-
-    def notifier(self):
-        while True:
-            self.note_ev.wait(30)
-            self.note_ev.clear()
-            for note in list(self.notes):
-                try:
-                    done = self.telegram(note[0]) or not self.settings.get()["telegram"].get("enabled")
-                except Exception as e:
-                    print("telegram:", e, file=sys.stderr)
-                    done = True
-                note[1] += 1
-                if done or note[1] > 20:
-                    self.notes.remove(note)
-
     # --- main loops
     def run(self):
-        threading.Thread(target=self.notifier, daemon=True).start()
+        threading.Thread(target=self.alerts.loop, daemon=True).start()
         threading.Thread(target=self.slow_loop, daemon=True).start()
         while True:
             start = time.time()
@@ -4283,6 +4839,14 @@ class Monitor:
                         self.adopt(t)
                 if tick % 60 == 0:
                     self.store.prune(now)
+                self.alerts.check([t for t in load_tunnels() if t["enabled"]], self.server_info)
+                self.panel.backups.tick()
+                if tick % 240 == 1 and subprocess.run(["openssl", "x509", "-in", self.panel.cert, "-noout", "-checkend", str(21 * 86400)], capture_output=True).returncode == 1:
+                    self.alerts.add("cert", "گواهی پنل کمتر از ۲۱ روز دیگر منقضی می‌شود")
+                v = self.latest["version"]
+                if v and v != self.settings.get().get("told_version") and newer_version(v, HELPER_VERSION):
+                    self.settings.update(lambda s: s.update(told_version=v))
+                    self.alerts.add("update", f"نسخه‌ی {v} آماده است", "از تنظیمات پنل آپدیت کنید.")
                 if now - self.latest["checked"] > 6 * 3600:
                     self.pool.submit(self.check_update)  # may hang on a filtered network
             except Exception as e:
@@ -4310,6 +4874,298 @@ class Monitor:
         return info
 
 
+# ------------------------------------------------------------------ scheduled, encrypted and remote backups
+BACKUP_DIR = os.environ.get("SUTAW_BACKUPS", "/var/backups/sutaw-gre/auto")
+BACKUP_DEFAULTS = {"auto": True, "hour": 4, "keep": 14, "passphrase": "", "s3": {}}
+BACKUP_NAME = r"sutaw-\d{8}-\d{6}-(auto|manual|before-restore)(\.enc)?\.json"
+KDF_ROUNDS = 600000
+
+
+def openssl_crypt(data, passphrase, decrypt=False):
+    # The passphrase goes through the environment: command lines are visible to other users, this is not.
+    r = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", str(KDF_ROUNDS), "-pass", "env:SUTAW_PASS"] + (["-d"] if decrypt else ["-salt"]),
+                       input=data, capture_output=True, env=dict(os.environ, SUTAW_PASS=passphrase))
+    if r.returncode:
+        raise ValueError("رمز فایل پشتیبان درست نیست" if decrypt else "رمزنگاری پشتیبان انجام نشد")
+    return r.stdout
+
+
+def seal(obj, passphrase):
+    """AES-256-CBC by openssl, then HMAC-SHA256 with a separately derived key, so a changed file is refused."""
+    data, salt = openssl_crypt(json.dumps(obj, ensure_ascii=False).encode(), passphrase), os.urandom(16)
+    key = hashlib.pbkdf2_hmac("sha256", passphrase.encode(), salt, KDF_ROUNDS)
+    return {"app": "SUTAW-Gre", "encrypted": 1, "salt": salt.hex(), "mac": hmac.new(key, data, hashlib.sha256).hexdigest(), "data": base64.b64encode(data).decode()}
+
+
+def unseal(obj, passphrase):
+    if not isinstance(obj, dict) or not obj.get("encrypted"):
+        return obj
+    if not passphrase:
+        raise ValueError("این فایل رمزدار است؛ رمز آن را وارد کنید")
+    try:
+        data = base64.b64decode(obj["data"], validate=True)
+        key = hashlib.pbkdf2_hmac("sha256", passphrase.encode(), bytes.fromhex(obj["salt"]), KDF_ROUNDS)
+        good = hmac.compare_digest(hmac.new(key, data, hashlib.sha256).hexdigest(), str(obj["mac"]))
+    except (KeyError, ValueError, TypeError):
+        raise ValueError("فایل پشتیبان خراب است") from None
+    if not good:
+        raise ValueError("رمز فایل پشتیبان درست نیست یا فایل تغییر کرده است")
+    return json.loads(openssl_crypt(data, passphrase, decrypt=True))
+
+
+def s3_sign(method, url, region, key, secret, payload, now, extra=None):
+    """AWS Signature Version 4 headers for one request."""
+    u = urllib.parse.urlsplit(url)
+    stamp, day, sha = time.strftime("%Y%m%dT%H%M%SZ", now), time.strftime("%Y%m%d", now), hashlib.sha256(payload).hexdigest()
+    head = dict({"host": u.netloc, "x-amz-content-sha256": sha, "x-amz-date": stamp}, **(extra or {}))
+    names = ";".join(sorted(head))
+    canon = "\n".join([method, u.path or "/", u.query, "".join(f"{k}:{head[k]}\n" for k in sorted(head)), names, sha])
+    scope = f"{day}/{region}/s3/aws4_request"
+    k = ("AWS4" + secret).encode()
+    for part in (day, region, "s3", "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(k, "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canon.encode()).hexdigest()]).encode(), hashlib.sha256).hexdigest()
+    head["authorization"] = f"AWS4-HMAC-SHA256 Credential={key}/{scope},SignedHeaders={names},Signature={sig}"
+    head.pop("host")
+    return head
+
+
+def s3_put(c, name, payload):
+    url = f"{c['endpoint'].rstrip('/')}/{urllib.parse.quote(c['bucket'])}/{urllib.parse.quote((c.get('prefix') or '') + name)}"
+    req = urllib.request.Request(url, payload, s3_sign("PUT", url, c.get("region") or "us-east-1", c["key"], c["secret"], payload, time.gmtime()), method="PUT")
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=60) as r:
+            r.read(1000)
+    except urllib.error.HTTPError as e:
+        m = re.search(rb"<Code>([^<]+)</Code>", e.read(2000))
+        raise ValueError(f"S3: {m.group(1).decode() if m else e.code}") from None
+
+
+class Backups:
+    def __init__(self, panel):
+        self.panel, self.lock, self.last = panel, threading.Lock(), None
+
+    def config(self):
+        return dict(BACKUP_DEFAULTS, **self.panel.mon.settings.get().get("backups", {}))
+
+    def show(self):
+        c = self.config()
+        s3 = c["s3"] or {}
+        return {"auto": c["auto"], "hour": c["hour"], "keep": c["keep"], "encrypted": bool(c["passphrase"]), "last": self.last, "files": self.files(),
+                "s3": dict({k: s3.get(k, "") for k in ("endpoint", "region", "bucket", "prefix", "key")}, enabled=bool(s3.get("enabled")), has_secret=bool(s3.get("secret")))}
+
+    def save_config(self, b):
+        old, s3 = self.config(), b.get("s3") if isinstance(b.get("s3"), dict) else {}
+        hour, keep, pw = int(b.get("hour", 4)), int(b.get("keep", 14)), str(b.get("passphrase", ""))
+        if not 0 <= hour <= 23 or not 1 <= keep <= 365:
+            raise ValueError("ساعت یا تعداد نگه‌داری درست نیست")
+        if pw and len(pw) < 12:
+            raise ValueError("رمز پشتیبان حداقل ۱۲ حرف باشد")
+        new = {k: str(s3.get(k, "")).strip() for k in ("endpoint", "region", "bucket", "prefix", "key")}
+        new.update(enabled=bool(s3.get("enabled")), secret=str(s3.get("secret", "")).strip() or (old["s3"] or {}).get("secret", ""))
+        if new["enabled"]:
+            if not re.fullmatch(r"https?://[\w.-]+(:\d+)?/?", new["endpoint"]) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", new["bucket"]) \
+                    or not re.fullmatch(r"[\w./-]{0,100}", new["prefix"]) or not re.fullmatch(r"[\w-]{0,40}", new["region"]) or not new["key"] or not new["secret"]:
+                raise ValueError("تنظیمات S3 کامل یا درست نیست")
+            if not (pw or (old["passphrase"] and not b.get("clear_passphrase"))):
+                raise ValueError("برای فرستادن پشتیبان به بیرون از سرور، اول رمز پشتیبان را تعیین کنید")
+        cfg = {"auto": bool(b.get("auto")), "hour": hour, "keep": keep, "passphrase": "" if b.get("clear_passphrase") else pw or old["passphrase"], "s3": new}
+        self.panel.mon.settings.update(lambda s: s.update(backups=cfg))
+
+    def files(self):
+        try:
+            names = [n for n in os.listdir(BACKUP_DIR) if re.fullmatch(BACKUP_NAME, n)]
+        except OSError:
+            return []
+        out = []
+        for n in sorted(names, reverse=True):
+            st = os.stat(os.path.join(BACKUP_DIR, n))
+            out.append({"name": n, "time": int(st.st_mtime), "size": st.st_size, "encrypted": ".enc." in n, "kind": re.fullmatch(BACKUP_NAME, n).group(1)})
+        return out
+
+    def read(self, name):
+        if not re.fullmatch(BACKUP_NAME, name):
+            raise ValueError("این پشتیبان پیدا نشد")
+        try:
+            with open(os.path.join(BACKUP_DIR, name), "rb") as f:
+                return f.read()
+        except OSError:
+            raise ValueError("این پشتیبان پیدا نشد") from None
+
+    def delete(self, name):
+        self.read(name)
+        os.unlink(os.path.join(BACKUP_DIR, name))
+
+    def make(self, kind):
+        """Write one backup, send it to S3 when that is on, and drop the oldest automatic ones."""
+        with self.lock:
+            c = self.config()
+            obj = self.panel.backup()
+            if c["passphrase"]:
+                obj = seal(obj, c["passphrase"])
+            raw = json.dumps(obj, ensure_ascii=False).encode()
+            os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+            name = f"sutaw-{time.strftime('%Y%m%d-%H%M%S')}-{kind}{'.enc' if c['passphrase'] else ''}.json"
+            write_json(os.path.join(BACKUP_DIR, name), obj)
+            for f in [f for f in self.files() if f["kind"] == kind][c["keep"]:]:
+                os.unlink(os.path.join(BACKUP_DIR, f["name"]))
+            self.last = {"time": int(time.time()), "name": name, "ok": True, "remote": None, "error": ""}
+            if c["s3"] and c["s3"].get("enabled"):
+                try:
+                    s3_put(c["s3"], name, raw)
+                    self.last["remote"] = True
+                except (OSError, ValueError) as e:
+                    self.last.update(ok=False, remote=False, error=str(e)[:200])
+            return self.last
+
+    def tick(self):
+        """Called every 15 seconds: one automatic backup a day, after the chosen hour."""
+        c, n = self.config(), time.localtime()
+        today = time.strftime("%Y%m%d", n)
+        if not c["auto"] or n.tm_hour < c["hour"] or getattr(self, "day", "") == today or not load_tunnels():
+            return
+        self.day = today
+        if any(f["kind"] == "auto" and f["name"].startswith(f"sutaw-{today}-") for f in self.files()):
+            return
+        try:
+            r = self.make("auto")
+            err = r["error"]
+        except (OSError, ValueError) as e:
+            err = str(e)[:200]
+            self.last = {"time": int(time.time()), "name": None, "ok": False, "remote": None, "error": err}
+        if err:
+            self.panel.mon.store.event(None, "backup", "warn", "پشتیبان‌گیری خودکار کامل نشد", err)
+            self.panel.mon.alerts.add("backup", "پشتیبان‌گیری خودکار کامل نشد", err)
+
+    def preview(self, b):
+        """What a restore would change, without changing anything."""
+        check_backup(b)
+        now = self.panel.backup()
+        old, new, out = now["tunnels"], b["tunnels"], []
+        for tid in sorted(set(old) | set(new), key=int):
+            a, z = old.get(tid), new.get(tid)
+            # Keys are compared but never shown.
+            diff = [] if not a or not z else [{"key": k, "from": "" if k == "AGENT_TOKEN" else a.get(k, ""), "to": "" if k == "AGENT_TOKEN" else z.get(k, "")}
+                                              for k in sorted(set(a) | set(z)) if a.get(k, "") != z.get(k, "")]
+            src = z or a
+            out.append({"id": int(tid), "name": src.get("NAME", ""), "peer": src.get("PEER_IP", ""), "change": "add" if not a else "remove" if not z else "edit" if diff else "same", "fields": diff})
+        warn = []
+        g = load_global()
+        if b.get("public_ip") != g["public_ip"]:
+            warn.append(f"این پشتیبان از سروری با آی‌پی {b.get('public_ip')} گرفته شده است؛ سرورهای مقابل باید دوباره وصل شوند.")
+        if tuple(int(x) for x in re.findall(r"\d+", str(b.get("version", "0")))[:3]) > tuple(int(x) for x in re.findall(r"\d+", HELPER_VERSION)[:3]):
+            warn.append(f"این پشتیبان از نسخه‌ی جدیدتر {b.get('version')} است؛ اول این سرور را آپدیت کنید.")
+        keep = {g["ssh_port"], str(self.panel.port)}
+        for z in new.values():
+            for p, _ in port_targets(z.get("PORTS", "all") or "all"):
+                if str(p) in keep:
+                    warn.append(f"پورت {p} برای SSH یا پنل رزرو است و بازیابی رد می‌شود.")
+        return {"tunnels": out, "warnings": warn, "created": b.get("created"), "version": b.get("version"), "settings": isinstance(b.get("settings"), dict)}
+
+
+def check_backup(b):
+    if b.get("app") != "SUTAW-Gre" or b.get("format") != 1 or not isinstance(b.get("tunnels"), dict):
+        raise ValueError("این فایل پشتیبان SUTAW نیست")
+    if b.get("role") != load_global()["role"]:
+        raise ValueError("این پشتیبان برای سرور ایران است، نه خارج" if b.get("role") == "iran" else "این پشتیبان برای سرور خارج است، نه ایران")
+    for tid, conf in b["tunnels"].items():
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", str(tid)) or not isinstance(conf, dict):
+            raise ValueError("فایل پشتیبان خراب است")
+        for k, v in conf.items():
+            if not re.fullmatch(r"[A-Z_]{1,20}", str(k)) or re.search(r"['\x00-\x1f]", str(v)):
+                raise ValueError("فایل پشتیبان خراب است")
+
+
+# ------------------------------------------------------------------ REST API v1 (same handlers as the panel, under /api/v1/)
+TOKEN_RATE = 120    # requests per minute and token
+ERROR_CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 429: "rate_limited", 500: "internal", 504: "timeout"}
+
+
+def page(items, query, sortable):
+    """{items, total, limit, offset} with ?limit, ?offset and ?sort=field or -field."""
+    try:
+        limit, offset = int(query.get("limit", 50)), int(query.get("offset", 0))
+    except ValueError:
+        raise ValueError("limit and offset must be numbers") from None
+    if not 1 <= limit <= 200 or offset < 0:
+        raise ValueError("limit must be 1-200 and offset 0 or more")
+    key = query.get("sort")
+    if key:
+        if key.lstrip("-") not in sortable:
+            raise ValueError("sort must be one of: " + ", ".join(sortable))
+        k = key.lstrip("-")
+        some = sorted((x for x in items if x.get(k) is not None), key=lambda x: x[k], reverse=key[0] == "-")
+        items = some + [x for x in items if x.get(k) is None]
+    return {"items": items[offset:offset + limit], "total": len(items), "limit": limit, "offset": offset}
+
+
+def prometheus(tunnels, sv):
+    out = []
+
+    def metric(name, kind, text, rows):
+        rows = [(lab, v) for lab, v in rows if v is not None]
+        if rows:
+            out.extend([f"# HELP sutaw_{name} {text}", f"# TYPE sutaw_{name} {kind}"])
+            out.extend(f"sutaw_{name}{{{','.join(chr(44).join([f'{k}={json.dumps(str(x), ensure_ascii=False)}']) for k, x in lab.items())}}} {v}" if lab else f"sutaw_{name} {v}" for lab, v in rows)
+    lab = {t["id"]: {"id": t["id"], "tunnel": t["name"], "type": t["type"]} for t in tunnels}
+
+    def per(fn):
+        return [(lab[t["id"]], fn(t)) for t in tunnels]
+    metric("tunnel_up", "gauge", "1 when the tunnel answers", per(lambda t: None if t["status"] in ("disabled", "checking") else int(t["status"] == "online")))
+    metric("tunnel_health_score", "gauge", "Health score 0-100", per(lambda t: t["health"]["score"]))
+    metric("tunnel_rtt_ms", "gauge", "Last ping time through the tunnel", per(lambda t: t["rtt"]))
+    metric("tunnel_loss_percent", "gauge", "Lost pings in the last minute", per(lambda t: t["loss"]))
+    metric("tunnel_receive_bytes_total", "counter", "Bytes received on the tunnel interface", per(lambda t: t["rx"]))
+    metric("tunnel_transmit_bytes_total", "counter", "Bytes sent on the tunnel interface", per(lambda t: t["tx"]))
+    metric("tunnel_connections", "gauge", "Tracked connections through the tunnel", per(lambda t: t["conns"]))
+    metric("node_connected", "gauge", "1 when the other server reports to this panel", per(lambda t: int(t["link"]["up"])))
+    metric("server_cpu_percent", "gauge", "CPU use of the panel server", [({}, sv.get("cpu"))])
+    metric("server_memory_used_bytes", "gauge", "Memory in use", [({}, sv.get("mem_used"))])
+    metric("server_memory_total_bytes", "gauge", "Memory installed", [({}, sv.get("mem_total"))])
+    metric("server_conntrack_entries", "gauge", "Tracked connections on the server", [({}, sv.get("conntrack"))])
+    metric("info", "gauge", "Installed version", [({"version": HELPER_VERSION, "role": sv["role"]}, 1)])
+    return "\n".join(out) + "\n"
+
+
+# (method, path, summary, {body field: (type, text)})
+API_DOC = (
+    ("GET", "health", "Short status for uptime checks", None), ("GET", "server", "The panel server", None), ("GET", "nodes", "Servers on the other side", None),
+    ("GET", "protocols", "Tunnel types", None), ("GET", "metrics", "Prometheus metrics (text)", None),
+    ("GET", "tunnels", "Tunnels. Filters: status, type, q", None), ("GET", "tunnels/{id}", "One tunnel", None),
+    ("POST", "tunnels", "Add a tunnel (Iran panel). Returns the command to run on the other server", {"peer": ("string", "IPv4 of the other server"), "ports": ("string", "for example: 2050 2080:443"), "name": ("string", ""), "type": ("string", "tunnel type id")}),
+    ("POST", "invites", "One-time join command for a new server", {"ports": ("string", ""), "name": ("string", ""), "type": ("string", "")}),
+    ("DELETE", "tunnels/{id}", "Delete a tunnel on both servers", None), ("POST", "tunnels/{id}/enable", "Start or stop a tunnel", {"on": ("boolean", "")}),
+    ("POST", "tunnels/{id}/ports", "Replace the forwarded ports", {"ports": ("string", "")}),
+    ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign")}),
+    ("POST", "tunnels/{id}/test", "Start the full test; read the result with GET", None), ("GET", "tunnels/{id}/test", "State and result of the last test", None),
+    ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
+    ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),
+    ("GET", "events", "Events. Filters: kind, level, tunnel", None),
+    ("GET", "alerts", "Alert rules and channels, without secrets", None), ("GET", "backups", "Backups on this server (owner)", None), ("POST", "backups", "Make a backup now (owner)", None),
+)
+
+
+def openapi(base):
+    paths = {}
+    for method, path, text, fields in API_DOC:
+        op = {"summary": text, "description": f"Needs role: {needed_role(method, '/api/' + path.replace('{id}', '1'))}", "responses": {"200": {"description": "OK"}, "default": {
+            "description": "Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}}}
+        params = [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}] if "{id}" in path else []
+        if method == "GET" and path in ("tunnels", "nodes", "events"):
+            params += [{"name": n, "in": "query", "schema": {"type": "string" if n == "sort" else "integer"}} for n in ("limit", "offset", "sort")]
+        if method == "POST":
+            params.append({"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}})
+        if params:
+            op["parameters"] = params
+        if fields:
+            op["requestBody"] = {"content": {"application/json": {"schema": {"type": "object", "properties": {
+                k: dict({"type": v[0]}, **({"items": {"type": "string"}} if v[0] == "array" else {}), **({"description": v[1]} if v[1] else {})) for k, v in fields.items()}}}}}
+        paths.setdefault("/" + path, {})[method.lower()] = op
+    return {"openapi": "3.0.3", "info": {"title": "SUTAW Tunnel API", "version": "1"}, "servers": [{"url": base + "api/v1"}], "security": [{"token": []}], "paths": paths,
+            "components": {"securitySchemes": {"token": {"type": "http", "scheme": "bearer"}}, "schemas": {"Error": {"type": "object", "properties": {
+                "error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}
+
+
 # ------------------------------------------------------------------ web panel
 class Panel:
     def __init__(self):
@@ -4320,8 +5176,8 @@ class Panel:
         self.base = "/" + cfg.get("BASE", "") + "/"
         if not self.port or "$" not in self.hash or len(self.base) < 4:
             die("Panel config incomplete; run panel-install.")
-        self.sessions = {}
-        self.fails = {}
+        self.access = Access(self.user, self.hash)
+        self.replies, self.calls = {}, {}  # answers by Idempotency-Key, and recent calls per API token
         self.lock = threading.Lock()
         self.cli_lock = threading.Lock()
         self.invite_lock = threading.Lock()  # one code must never register two servers
@@ -4330,37 +5186,55 @@ class Panel:
         with open(self.cert) as f:
             self.fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
         self.mon = Monitor(self)
+        self.backups = Backups(self)
 
     # --- auth
-    def check_password(self, user, pw):
-        salt, h = self.hash.split("$", 1)
-        calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200000).hex()
-        return hmac.compare_digest(calc, h) and hmac.compare_digest(user, self.user)
-
     def rate_limited(self, ip):
-        now = time.time()
-        with self.lock:
-            arr = [t for t in self.fails.get(ip, []) if now - t < 300]
-            self.fails[ip] = arr
-            return len(arr) >= 5
+        return self.access.limited(ip)
 
     def note_fail(self, ip):
-        with self.lock:
-            self.fails.setdefault(ip, []).append(time.time())
+        self.access.failed(ip)
 
-    def new_session(self):
-        tok = secrets.token_urlsafe(32)
-        with self.lock:
-            self.sessions[tok] = time.time() + 12 * 3600
-        return tok
+    def login(self, ip, b):
+        """(status, answer, account name)"""
+        a, name = self.access, str(b.get("user", ""))[:64]
+        if a.limited(ip) or a.limited("user:" + name, 20):
+            return 429, {"ok": False, "error": "too many attempts, wait 5 minutes"}, None
+        acc, why = a.check(name, str(b.get("password", ""))[:256]), "wrong username or password"
+        if acc and acc.get("totp"):
+            if not b.get("code"):
+                return 403, {"ok": False, "error": "otp"}, None
+            if not a.check_code(name, b["code"]):
+                acc, why = None, "otp wrong"
+        if acc:
+            if not acc["hash"].startswith("scrypt$"):
+                self.set_password(name, str(b["password"]))  # same password, stronger hash
+            return 200, {"ok": True}, name
+        a.failed(ip, "user:" + name)
+        self.mon.store.add_audit(name, ip, "POST login", 403)
+        if a.limited(ip):
+            self.mon.alerts.add("login", "چند ورود ناموفق به پنل", f"از آی‌پی {ip} با نام کاربری «{name}»", key=ip)
+        return 403, {"ok": False, "error": why}, None
 
-    def valid_session(self, tok):
-        with self.lock:
-            exp = self.sessions.get(tok or "")
-            if exp and exp > time.time():
-                return True
-            self.sessions.pop(tok or "", None)
-        return False
+    def set_password(self, name, pw, new_name=None):
+        a, new = self.access, hash_password(pw)
+        if name != a.owner:
+            with a.lock:
+                a.data["users"][name]["hash"] = new
+                a.save()
+            return
+        cfg = parse_kv(PANEL_CONF)
+        cfg.update(USER=new_name or name, HASH=new)
+        tmp = PANEL_CONF + ".tmp"
+        with a.lock:
+            # Written first: if we stop half way, the next start only sees an unknown hash and asks for no second step.
+            a.data["owner"]["for"] = digest(new)
+            a.save()
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.writelines(f"{k}='{v}'\n" for k, v in cfg.items())
+            os.replace(tmp, PANEL_CONF)
+            self.user = a.owner = cfg["USER"]
+            self.hash = a.owner_hash = new
 
     # --- CLI
     def cli(self, *args, timeout=240):
@@ -4396,7 +5270,8 @@ class Panel:
         return "SGI-" + b64e("|".join(["i", g["public_ip"], str(self.port), token, self.fp]))
 
     # --- state for the UI
-    def state(self):
+    def state(self, role="owner"):
+        admin = allows(role, "admin")
         g, mon = load_global(), self.mon
         out = []
         for t in load_tunnels():
@@ -4423,20 +5298,21 @@ class Panel:
                 strip=s.get("strip") or [], up24=s.get("up24"), up7=s.get("up7"), month=s.get("month"), port=udp_port(t),
                 iface_mtu=read_int(f"/sys/class/net/{t['iface']}/mtu"), services=mon.services(t),
                 managed=mon.managed(t), node_of_other=bool(t["ctrl"]),
-                join=self.join_command_for(t) if g["role"] == "iran" and mon.managed(t) else None,
+                join=self.join_command_for(t) if admin and g["role"] == "iran" and mon.managed(t) else None  # holds the tunnel key
+               ,
                 link={"up": link, "hostname": rep.get("hostname") or legacy.get("hostname"), "version": rep.get("version") or legacy.get("version"),
                       "types": rep.get("types"), "installable": rep.get("installable"), "sys": rep.get("sys"), "error": rep.get("error"), "legacy": not link and bool(legacy)},
                 health=mon.health(t) if t["enabled"] else {"score": None, "parts": []}, conns=(mon.conns or {}).get(t["id"]) if mon.conns is not None else None,
-                busy=s["busy"], primary=cfg["primary"] or t["type"], backups=mon.candidates(t)[:6] if link else [],
+                test=self.test_brief(t["id"]), busy=s["busy"], primary=cfg["primary"] or t["type"], backups=mon.candidates(t)[:6] if link else [],
                 settings={k: cfg[k] for k in ("failover", "failback", "policy", "order", "degrade_loss", "quota_gb", "quota_action")}, quota_paused=bool(cfg.get("quota_paused")))
             out.append(item)
         inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"), "type": v.get("type", "gre"),
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
-               for k, v in sorted(self.load_invites().items(), key=lambda kv: kv[1].get("created", 0))]
+               for k, v in sorted(self.load_invites().items() if admin else (), key=lambda kv: kv[1].get("created", 0))]
         tg = mon.settings.get()["telegram"]
         return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
                                user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
-                "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", ""), "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
+                "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", "") if admin else "", "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
                 "tunnels": out, "invites": inv, "now": int(time.time())}
 
     @staticmethod
@@ -4536,58 +5412,45 @@ class Panel:
             job["diag"] = self.mon.diagnose(t)
         job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
 
+    def test_brief(self, tid):
+        j = self.tests.get(tid)
+        return j and {"state": j["state"], "verdict": (j["result"] or {}).get("verdict"), "at": int(j["started"])}
+
     def test_status(self, tid):
         j = self.tests.get(tid)
         if not j:
             return {"state": "none"}
         return dict(j, elapsed=int(time.time() - j["started"]))
 
-    # --- account, backup
-    def save_account(self, user, pw):
-        salt = os.urandom(16)
-        cfg = parse_kv(PANEL_CONF)
-        cfg.update(USER=user, HASH=salt.hex() + "$" + hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200000).hex())
-        tmp = PANEL_CONF + ".tmp"
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            f.writelines(f"{k}='{v}'\n" for k, v in cfg.items())
-        os.replace(tmp, PANEL_CONF)
-        try:
-            os.unlink(os.path.join(STATE, "panel-first-password"))
-        except OSError:
-            pass
-        self.user, self.hash = cfg["USER"], cfg["HASH"]
-        with self.lock:
-            self.sessions.clear()
-
+    # --- backup
     def backup(self):
         g = load_global()
         return {"app": "SUTAW-Gre", "format": 1, "version": HELPER_VERSION, "created": int(time.time()), "role": g["role"], "public_ip": g["public_ip"],
                 "tunnels": {str(t["id"]): parse_kv(os.path.join(TUN_DIR, f"{t['id']}.conf")) for t in load_tunnels()},
-                "settings": self.mon.settings.get()}
+                "settings": {k: v for k, v in self.mon.settings.get().items() if k != "backups"}}  # not its own passphrase
 
     def restore(self, b):
-        if b.get("app") != "SUTAW-Gre" or b.get("format") != 1 or not isinstance(b.get("tunnels"), dict):
-            raise ValueError("این فایل پشتیبان SUTAW-Gre نیست")
-        if b.get("role") != load_global()["role"]:
-            raise ValueError("این پشتیبان برای سرور ایران است، نه خارج" if b.get("role") == "iran" else "این پشتیبان برای سرور خارج است، نه ایران")
+        check_backup(b)
+        self.backups.make("before-restore")
         with tempfile.TemporaryDirectory() as d:
             os.mkdir(os.path.join(d, "tunnels"))
             for tid, conf in b["tunnels"].items():
-                if not re.fullmatch(r"[1-9][0-9]{0,2}", str(tid)) or not isinstance(conf, dict):
-                    raise ValueError("فایل پشتیبان خراب است")
-                lines = []
-                for k, v in conf.items():
-                    if not re.fullmatch(r"[A-Z_]{1,20}", str(k)) or re.search(r"['\x00-\x1f]", str(v)):
-                        raise ValueError("فایل پشتیبان خراب است")
-                    lines.append(f"{k}='{v}'\n")
                 with open(os.path.join(d, "tunnels", f"{tid}.conf"), "w") as f:
-                    f.writelines(lines)
+                    f.writelines(f"{k}='{v}'\n" for k, v in conf.items())
             rc, _, msg = self.cli("restore-dir", d)
         if rc != 0:
             raise ValueError(last_error(msg))
         st = b.get("settings")
         if isinstance(st, dict) and isinstance(st.get("telegram", {}), dict) and isinstance(st.get("tunnels", {}), dict):
-            self.mon.settings.update(lambda s: (s.clear(), s.update(telegram=st.get("telegram", {}), tunnels=st.get("tunnels", {}))))
+            new = {"telegram": st.get("telegram", {}), "tunnels": st.get("tunnels", {})}
+            try:
+                if isinstance(st.get("alerts"), dict):
+                    new["alerts"] = clean_rules(st["alerts"])
+                if isinstance(st.get("channels"), list):
+                    new["channels"] = [clean_channel(c) for c in st["channels"][:20]]
+            except (ValueError, TypeError, AttributeError):
+                new.pop("channels", None)
+            self.mon.settings.update(lambda s: s.update(new))
         self.mon.store.event(None, "restore", "info", "تنظیمات از فایل پشتیبان برگردانده شد", f"{len(b['tunnels'])} تانل")
 
 
@@ -4598,11 +5461,26 @@ def run_panel():
         server_version = "SUTAW"
         sys_version = ""
         timeout = 30
+        raw = None
 
         def log_message(self, fmt, *args):
             pass
 
+        who, v1, action, idem = None, False, None, None
+
         def send_json(self, code, obj, extra=None):
+            if self.raw is None and 0 < int(self.headers.get("Content-Length") or 0) <= 65536:
+                # Refused before the body was read: closing now would reset the connection and hide the answer.
+                self.rfile.read(int(self.headers["Content-Length"]))
+            if self.action and self.who:
+                panel.mon.store.add_audit(self.who["name"], self.client_address[0], self.action, code)
+                self.action = None
+            if self.v1 and code >= 400:
+                obj = {"error": {"code": ERROR_CODES.get(code, "error"), "message": str(obj.get("error") or "")}}
+            if self.idem:
+                with panel.lock:
+                    panel.replies[self.idem] = (time.time(), code, json.loads(json.dumps(obj))) if code < 500 else None
+                self.idem = None
             body = json.dumps(obj).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -4649,20 +5527,62 @@ def run_panel():
                     return v
             return None
 
-        def authed(self, mutating=False):
-            if not panel.valid_session(self.session()):
-                self.send_json(401, {"ok": False, "error": "auth"})
-                return False
-            if mutating and self.headers.get("X-SUTAW") != "1":
-                self.send_json(403, {"ok": False, "error": "csrf"})
-                return False
+        def authorize(self, method, r):
+            """Session or API token, then the role this request needs. Sends the refusal itself."""
+            ip, bearer = self.client_address[0], self.headers.get("Authorization") or ""
+            if bearer.startswith("Bearer "):
+                if panel.access.limited("token:" + ip, 30):
+                    return self.send_json(429, {"ok": False, "error": "too many attempts"})
+                who = panel.access.token(bearer[7:].strip())
+                if not who:
+                    panel.access.failed("token:" + ip)
+                    return self.send_json(401, {"ok": False, "error": "invalid or expired token"})
+                now = time.time()
+                with panel.lock:
+                    calls = panel.calls.setdefault(who["key"], deque())
+                    while calls and now - calls[0] > 60:
+                        calls.popleft()
+                    calls.append(now)
+                    if len(calls) > TOKEN_RATE:
+                        calls.pop()
+                        return self.send_json(429, {"ok": False, "error": f"more than {TOKEN_RATE} requests per minute"}, {"Retry-After": "10"})
+            else:
+                who = panel.access.session(self.session())
+                if not who:
+                    return self.send_json(401, {"ok": False, "error": "auth"})
+                if method != "GET" and self.headers.get("X-SUTAW") != "1":
+                    return self.send_json(403, {"ok": False, "error": "csrf"})
+            self.who = who
+            if method != "GET":
+                self.action = f"{method} {r[5:]}"
+            if who["via"] == "token" and re.match(r"/api/(me|account|users|tokens|logout)(/|$)", r):
+                return self.send_json(403, {"ok": False, "error": "accounts cannot be managed with a token"})
+            if not allows(who["role"], needed_role(method, r)):
+                return self.send_json(403, {"ok": False, "error": "forbidden"})
+            key = self.headers.get("Idempotency-Key", "")
+            if method == "POST" and key:
+                if not re.fullmatch(r"[\w-]{8,80}", key):
+                    return self.send_json(400, {"ok": False, "error": "Idempotency-Key must be 8-80 letters, digits, - or _"})
+                k, now = (who["name"], r, key), time.time()
+                with panel.lock:
+                    panel.replies = {a: b for a, b in panel.replies.items() if b and now - b[0] < 86400}
+                    old = panel.replies.get(k)
+                    if not old:
+                        panel.replies[k] = (now, 409, {"ok": False, "error": "the first request with this key is still running"})
+                if old:
+                    return self.send_json(old[1], old[2], {"Idempotent-Replay": "true"})
+                self.idem = k
             return True
 
         def route(self):
+            self.who, self.v1, self.action, self.idem = None, False, None, None
             path = self.path.split("?", 1)[0]
             if not path.startswith(panel.base):
                 return None
-            return "/" + path[len(panel.base):]
+            r = "/" + path[len(panel.base):]
+            if r.startswith("/api/v1/"):
+                self.v1, r = True, "/api/" + r[8:]
+            return r
 
         def do_GET(self):
             r = self.route()
@@ -4676,12 +5596,40 @@ def run_panel():
             if r == "/" or r[1:] in ASSETS:
                 return self.send_static(r[1:] or "index.html")
             if r == "/api/session":
-                return self.send_json(200, {"ok": panel.valid_session(self.session())})
-            if not self.authed():
+                return self.send_json(200, {"ok": bool(panel.access.session(self.session()))})
+            if not self.authorize("GET", r):
                 return
-            if r == "/api/state":
-                return self.send_json(200, panel.state())
             query = dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
+            try:
+                return self.get(r, query)
+            except ValueError as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+
+        def get(self, r, query):
+            role, a = self.who["role"], panel.access
+            if r == "/api/state":
+                return self.send_json(200, panel.state(role))
+            if r == "/api/me":
+                acc = a.account(self.who["name"])
+                return self.send_json(200, {"user": self.who["name"], "role": role, "totp": bool(acc.get("totp")), "codes_left": len(acc.get("codes", [])),
+                                            "sessions": a.list_sessions(self.who["name"], role == "owner", self.session())})
+            if r == "/api/users":
+                return self.send_json(200, {"users": a.users()})
+            if r == "/api/tokens":
+                return self.send_json(200, {"tokens": a.tokens()})
+            if r == "/api/audit":
+                return self.send_json(200, {"audit": panel.mon.store.audit(300)})
+            if r == "/api/alerts":
+                al = panel.mon.alerts
+                return self.send_json(200, {"rules": al.rules(), "kinds": [{"id": k, "level": v[0], "name": v[1]} for k, v in ALERTS.items()],
+                                            "channels": [dict(show_channel(c), problem=al.bad.get(c["id"])) for c in al.channels()], "telegram_problem": al.bad.get("telegram")})
+            if r == "/api/backups":
+                return self.send_json(200, panel.backups.show())
+            m = re.fullmatch(r"/api/backups/([\w.-]+)", r)
+            if m:
+                return self.send_bytes(panel.backups.read(m.group(1)), "application/json", {"Content-Disposition": f'attachment; filename="{m.group(1)}"'})
+            if r in ("/api/tunnels", "/api/nodes", "/api/server", "/api/health", "/api/metrics", "/api/openapi.json") or re.fullmatch(r"/api/tunnels/\d+", r):
+                return self.api_get(r, query)
             m = re.fullmatch(r"/api/tunnels/(\d+)/test", r)
             if m:
                 return self.send_json(200, panel.test_status(int(m.group(1))))
@@ -4694,18 +5642,59 @@ def run_panel():
             if m:
                 tid = int(m.group(1))
                 policy = query.get("policy") if query.get("policy") in POLICIES else panel.mon.settings.tunnel(tid)["policy"]
-                job, past = panel.mon.benches.get(tid), panel.mon.store.benches(tid)
-                job = dict(job, results=[dict(x) for x in job["results"]]) if job else None
-                for run in past + ([job] if job else []):
-                    rank(run["results"], policy)
-                return self.send_json(200, {"job": job, "history": past, "policy": policy})
+                job, past, latest = panel.mon.benches.get(tid), panel.mon.store.benches(tid), {r["type"]: r for r in panel.mon.store.measured(tid)}
+                job = dict(job, results=[dict(x, t=job["at"]) for x in job["results"]], types=list(job["types"])) if job else None
+                if job:
+                    latest.update({r["type"]: r for r in job["results"]} if job["state"] == "running" else {})
+                latest = [dict(r) for r in latest.values()]
+                for results in [latest] + [run["results"] for run in past]:
+                    rank(results, policy)
+                return self.send_json(200, {"job": job, "latest": latest, "history": past, "policy": policy})
             if r == "/api/protocols":
                 return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
-                return self.send_json(200, {"events": panel.mon.store.events(300)})
+                ev = panel.mon.store.events(2000 if self.v1 else 300)
+                if not self.v1:
+                    return self.send_json(200, {"events": ev})
+                ev = [e for e in ev if all(str(e[k]) == query[q] for q, k in (("kind", "kind"), ("level", "level"), ("tunnel", "tid")) if q in query)]
+                return self.send_json(200, page(ev, query, ("id", "t", "name", "kind", "level")))
             if r == "/api/backup":
                 return self.send_json(200, panel.backup(), {"Content-Disposition": f'attachment; filename="sutaw-backup-{time.strftime("%Y%m%d-%H%M")}.json"'})
-            self.send_error(404)
+            self.send_json(404, {"ok": False, "error": "not found"})
+
+        def api_get(self, r, query):
+            st = panel.state("viewer")
+            sv = st["server"]
+            slim = [{k: v for k, v in t.items() if k not in ("rtt_hist", "rx_hist", "tx_hist", "strip", "join", "op", "busy")} |
+                    {"rx_rate": (t["rx_hist"] or [None])[-1], "tx_rate": (t["tx_hist"] or [None])[-1]} for t in st["tunnels"]]
+            if r == "/api/health":
+                down = [t["id"] for t in slim if t["status"] in ("down", "no-reply")]
+                return self.send_json(200, {"status": "degraded" if down or sv.get("service") != "active" else "ok", "service": sv.get("service"), "tunnels_down": down, "version": HELPER_VERSION})
+            if r == "/api/server":
+                return self.send_json(200, sv)
+            if r == "/api/nodes":
+                nodes = [{"id": t["id"], "name": t["name"], "ip": t["peer"], "connected": t["link"]["up"], "version": t["link"]["version"], "system": t["link"]["sys"]} for t in slim]
+                return self.send_json(200, page(nodes, query, ("id", "name", "ip", "version")))
+            if r == "/api/metrics":
+                return self.send_bytes(prometheus(slim, sv).encode(), "text/plain; version=0.0.4; charset=utf-8")
+            if r == "/api/openapi.json":
+                return self.send_json(200, openapi(panel.base))
+            if r == "/api/tunnels":
+                slim = [t for t in slim if all(t[k] == query[k] for k in ("status", "type") if k in query) and query.get("q", "").lower() in f"{t['name']} {t['peer']} {t['ports']}".lower()]
+                return self.send_json(200, page(slim, query, ("id", "name", "status", "type", "rtt", "loss")))
+            t = next((t for t in slim if t["id"] == int(r.rsplit("/", 1)[1])), None)
+            return self.send_json(200, t) if t else self.send_json(404, {"ok": False, "error": "unknown tunnel"})
+
+        def send_bytes(self, data, ctype, extra=None):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.common_headers()
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self):
             ip = self.client_address[0]
@@ -4723,24 +5712,27 @@ def run_panel():
                 if r is None:
                     return self.send_error(404)
                 if r == "/api/login":
-                    if panel.rate_limited(ip):
-                        return self.send_json(429, {"ok": False, "error": "too many attempts, wait 5 minutes"})
-                    b = self.body()
-                    if panel.check_password(str(b.get("user", "")), str(b.get("password", ""))):
-                        tok = panel.new_session()
-                        return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"})
-                    panel.note_fail(ip)
-                    return self.send_json(403, {"ok": False, "error": "wrong username or password"})
-                if not self.authed(mutating=True):
+                    code, answer, name = panel.login(ip, self.body())
+                    if not name:
+                        return self.send_json(code, answer)
+                    tok = panel.access.new_session(name, ip, self.headers.get("User-Agent", ""))
+                    panel.mon.store.add_audit(name, ip, "POST login", 200)
+                    return self.send_json(200, answer, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_HOURS * 3600}"})
+                if not self.authorize("POST", r):
                     return
                 if r == "/api/logout":
-                    with panel.lock:
-                        panel.sessions.pop(self.session() or "", None)
+                    with panel.access.lock:
+                        panel.access.sessions.pop(self.session() or "", None)
                     return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s=; Path={panel.base}; Max-Age=0"})
                 if r == "/api/restore":
-                    panel.restore(self.body(1 << 20))
+                    b = self.body(2 << 20)
+                    panel.restore(self.backup_of(b))
                     return self.send_json(200, {"ok": True})
+                if r == "/api/backups/preview":
+                    return self.send_json(200, panel.backups.preview(self.backup_of(self.body(2 << 20))))
                 b = self.body()
+                if self.manage(r, b, ip):
+                    return
                 ttype = b.get("type", "gre")
                 if ttype not in TYPES:
                     raise ValueError("invalid tunnel type")
@@ -4774,15 +5766,6 @@ def run_panel():
                     if not panel.mon.telegram("✅ پیام آزمایشی پنل SUTAW-Gre", wait=True):
                         raise ValueError("پیام ارسال نشد. تلگرام از این سرور باز نیست و هیچ سرور خارجی هم به پنل وصل نیست.")
                     return self.send_json(200, {"ok": True})
-                if r == "/api/account":
-                    user, new = str(b.get("user", "")).strip(), str(b.get("new", ""))
-                    if panel.rate_limited(ip) or not panel.check_password(panel.user, str(b.get("current", ""))):
-                        panel.note_fail(ip)
-                        raise ValueError("رمز فعلی درست نیست")
-                    if not re.fullmatch(r"[A-Za-z0-9_.@-]{3,32}", user) or len(new) < 8:
-                        raise ValueError("نام کاربری ۳ تا ۳۲ حرف انگلیسی و رمز جدید حداقل ۸ حرف باشد")
-                    panel.save_account(user, new)
-                    return self.send_json(200, {"ok": True})
                 if r == "/api/update/check":
                     if not panel.mon.check_update():
                         raise ValueError("گیت‌هاب از این سرور در دسترس نیست")
@@ -4793,11 +5776,96 @@ def run_panel():
                 if r == "/api/service/restart":
                     rc, _, msg = panel.cli("restart")
                     return self.send_json(200 if rc == 0 else 500, {"ok": rc == 0, "error": last_error(msg)})
-                self.send_error(404)
+                self.send_json(404, {"ok": False, "error": "not found"})
             except (ValueError, KeyError, RuntimeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e)})
             except subprocess.TimeoutExpired:
                 self.send_json(504, {"ok": False, "error": "operation timed out"})
+
+        @staticmethod
+        def backup_of(b):
+            """A backup from an uploaded file ({file, passphrase} or the bare file) or one kept on this server ({name, passphrase})."""
+            if b.get("app"):
+                return b
+            pw = str(b.get("passphrase", ""))
+            if b.get("name"):
+                obj = json.loads(panel.backups.read(str(b["name"])))
+                return unseal(obj, pw or panel.backups.config()["passphrase"])
+            obj = unseal(b.get("file"), pw)
+            if not isinstance(obj, dict):
+                raise ValueError("فایل پشتیبان خراب است")
+            return obj
+
+        def manage(self, r, b, ip):
+            """Accounts, tokens, alerts and backups. True when the request was answered."""
+            a, mon, me = panel.access, panel.mon, self.who["name"]
+
+            def own_password():
+                if a.limited(ip) or not a.check(me, str(b.get("current", ""))[:256]):
+                    a.failed(ip)
+                    raise ValueError("رمز فعلی درست نیست")
+            out = {"ok": True}
+            if r == "/api/account":
+                own_password()
+                user, new = str(b.get("user", "")).strip() or me, str(b.get("new", ""))
+                if user != me and (me != a.owner or not re.fullmatch(r"[A-Za-z0-9_.@-]{3,32}", user) or a.account(user)):
+                    raise ValueError("نام کاربری درست یا آزاد نیست")
+                check_strength(new)
+                panel.set_password(me, new, user)
+                a.end_sessions(me)
+                if me == a.owner or user == a.owner:
+                    try:
+                        os.unlink(os.path.join(STATE, "panel-first-password"))
+                    except OSError:
+                        pass
+            elif r == "/api/me/totp/start":
+                own_password()
+                out.update(a.start_totp(me))
+            elif r == "/api/me/totp/confirm":
+                out["codes"] = a.finish_totp(me, b.get("code", ""))
+                a.end_sessions(me, keep=self.session())
+            elif r == "/api/me/totp/stop":
+                own_password()
+                a.stop_totp(me)
+            elif r == "/api/users":
+                a.add_user(str(b.get("name", "")).strip(), b.get("role"), str(b.get("password", "")))
+            elif re.fullmatch(r"/api/users/[\w.@-]{3,32}", r):
+                a.change_user(r.rsplit("/", 1)[1], b.get("role"), str(b.get("password") or "") or None, bool(b.get("reset_totp")))
+            elif r == "/api/tokens":
+                out["token"] = a.add_token(me, b.get("name", ""), b.get("role"), int(b.get("days") or 0))
+            elif r == "/api/alerts":
+                rules = clean_rules(b)
+                mon.settings.update(lambda s: s.update(alerts=rules))
+            elif r == "/api/alerts/channels" or re.fullmatch(r"/api/alerts/channels/[0-9a-f]{8}", r):
+                cid = r.rsplit("/", 1)[1]
+                old = next((c for c in mon.alerts.channels() if c["id"] == cid), None)
+                if cid != "channels" and not old:
+                    raise ValueError("این کانال پیدا نشد")
+                ch = clean_channel(b, old)
+                if not old and len(mon.alerts.channels()) >= 20:
+                    raise ValueError("حداکثر ۲۰ کانال")
+                mon.settings.update(lambda s: s.update(channels=[ch if c["id"] == ch["id"] else c for c in s.get("channels", [])] + ([] if old else [ch])))
+                mon.alerts.bad.pop(ch["id"], None)
+                out["id"] = ch["id"]
+            elif re.fullmatch(r"/api/alerts/channels/[0-9a-f]{8}/test", r):
+                ch = next((c for c in mon.alerts.channels() if c["id"] == r.split("/")[4]), None)
+                if not ch:
+                    raise ValueError("این کانال پیدا نشد")
+                try:
+                    deliver(ch, {"kind": "test", "level": "info", "title": "پیام آزمایشی SUTAW Tunnel", "text": "اگر این را می‌بینید، این کانال کار می‌کند.", "tunnel": None,
+                                 "time": int(time.time()), "server": mon.settings.get()["telegram"].get("label") or socket.gethostname()})
+                except OSError as e:
+                    raise ValueError(f"ارسال نشد: {e}") from None
+                mon.alerts.bad.pop(ch["id"], None)
+            elif r == "/api/backups":
+                out.update(panel.backups.make("manual"))
+                out["ok"] = True
+            elif r == "/api/backups/config":
+                panel.backups.save_config(b)
+            else:
+                return False
+            self.send_json(200, out)
+            return True
 
         def node_poll(self):
             b = self.body()
@@ -4866,7 +5934,7 @@ def run_panel():
                 mon.node_call(t, "update")
                 rc, msg = 0, ""
             else:
-                return self.send_error(404)
+                return self.send_json(404, {"ok": False, "error": "not found"})
             self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
 
         def save_telegram(self, b):
@@ -4888,8 +5956,34 @@ def run_panel():
             r = self.route()
             if r is None:
                 return self.send_error(404)
-            if not self.authed(mutating=True):
+            if not self.authorize("DELETE", r):
                 return
+            try:
+                self.delete(r)
+            except (ValueError, RuntimeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except subprocess.TimeoutExpired:
+                self.send_json(504, {"ok": False, "error": "operation timed out"})
+
+        def delete(self, r):
+            a, me, last = panel.access, self.who["name"], r.rsplit("/", 1)[1]
+            if re.fullmatch(r"/api/me/sessions/[0-9a-f]{12}", r):
+                a.end_sessions(me, sid=last, everyone=self.who["role"] == "owner")
+                return self.send_json(200, {"ok": True})
+            if r == "/api/me/sessions":
+                a.end_sessions(me, keep=self.session())
+                return self.send_json(200, {"ok": True})
+            if re.fullmatch(r"/api/users/[\w.@-]{3,32}", r):
+                a.delete_user(last)
+                return self.send_json(200, {"ok": True})
+            if re.fullmatch(r"/api/tokens/[0-9a-f]{12}", r):
+                return self.send_json(200, {"ok": True}) if a.delete_token(last) else self.send_json(404, {"ok": False, "error": "unknown token"})
+            if re.fullmatch(r"/api/backups/[\w.-]+", r):
+                panel.backups.delete(last)
+                return self.send_json(200, {"ok": True})
+            if re.fullmatch(r"/api/alerts/channels/[0-9a-f]{8}", r):
+                panel.mon.settings.update(lambda s: s.update(channels=[c for c in s.get("channels", []) if c["id"] != last]))
+                return self.send_json(200, {"ok": True})
             m = re.fullmatch(r"/api/tunnels/(\d+)", r)
             if m:
                 t = get_tunnel(int(m.group(1)))
@@ -4912,7 +6006,7 @@ def run_panel():
                 inv = {k: v for k, v in inv.items() if not k.startswith(m.group(1))}
                 panel.save_invites(inv)
                 return self.send_json(200, {"ok": True})
-            self.send_error(404)
+            self.send_json(404, {"ok": False, "error": "not found"})
 
         def redeem(self, ip):
             if panel.rate_limited(ip):
@@ -5098,6 +6192,7 @@ ASSETS = {
     <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
     <label class="field"><span>نام کاربری</span><input id="lu" name="username" autocomplete="username" dir="ltr" required value="admin"></label>
     <label class="field"><span>رمز عبور</span><input id="lp" name="password" type="password" autocomplete="current-password" dir="ltr" required></label>
+    <label class="field hidden" id="lc-box"><span>کد برنامه‌ی گوشی یا کد بازیابی</span><input id="lc" name="code" autocomplete="one-time-code" dir="ltr" maxlength="16"></label>
     <div id="login-err" class="form-err" role="alert"></div>
     <button class="btn primary block" type="submit" id="login-btn">ورود</button>
     <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
@@ -5417,6 +6512,20 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 .events time{color:var(--muted);font-size:12.5px;white-space:nowrap}.events p{color:var(--muted)}
 .events.small li{padding:7px 0}.events.small h3{font-weight:550;font-size:13.5px}
 
+.form-row{align-items:start}
+.form-row.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pgroup{padding:14px 18px 4px;border-bottom:1px solid var(--line)}.pgroup:last-child{border:0}
+.prow{display:grid;grid-template-columns:38px minmax(150px,210px) minmax(0,1fr) 112px;align-items:center;gap:16px;min-height:62px;padding:8px 0;border-top:1px solid var(--line)}.pgroup .pick-title{padding-bottom:8px}
+.prow.off{opacity:.55}.prow .btn{width:100%}
+.pname small{display:flex;flex-wrap:wrap;gap:0 10px;color:var(--muted);font-size:12px}
+.pres{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.pres small{color:var(--muted);font-size:12px}
+.pres.full{display:grid;grid-template-columns:repeat(2,minmax(110px,1.3fr)) repeat(4,minmax(62px,.6fr)) auto;gap:12px}
+.sbar small{direction:rtl;text-align:left}
+.btn.small{min-height:30px;padding:1px 13px;font-size:13px}.testline{display:inline-flex;align-items:center;gap:10px;white-space:nowrap}.testline a{font-weight:600;text-decoration:none}
+.chan{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:10px 0;border-top:1px solid var(--line)}
+.checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px 14px}
+.tall{max-height:420px;overflow:auto}.qr-row{display:flex;flex-wrap:wrap;gap:18px;align-items:center}.qr{width:190px;height:190px;border-radius:8px;flex:none}.qr-row .stack{flex:1 1 200px}
+.cmd code{white-space:pre-wrap}.tag-none{color:var(--muted)}
 @media (max-width:1240px){.figures{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:1060px){.cols,.cols.wide-left{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:860px){.chip{min-height:42px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{flex:1;min-width:0}.seg button{min-height:40px}}
@@ -5427,6 +6536,12 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
   .wizard span{display:none}.wizard .now span{display:inline}
   .tun-head .state{order:3}.strip{gap:1px}
   .events li{grid-template-columns:10px minmax(0,1fr)}.events time{grid-column:2}
+  .form-row.three{grid-template-columns:minmax(0,1fr)}
+  .testline .btn.small{min-height:40px}
+}
+@media (max-width:1060px){
+  .prow{grid-template-columns:38px minmax(0,1fr) 108px;gap:8px 12px;padding:12px 0}.prow .pres{grid-column:1/-1;grid-row:2}.prow .pres:empty{display:none}
+  .pres.full{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.pres.full .sbar{grid-column:span 2}.pres.full>small{grid-column:1/-1}
 }
 """.encode()),
     "app.js": ("application/javascript; charset=utf-8", r"""(function () {
@@ -5471,6 +6586,7 @@ function slot(node, data, build) {
 }
 
 const errors = [
+  [/^forbidden$/, () => "سطح دسترسی شما برای این کار کافی نیست"],
   [/overlaps between tunnel/, (m) => "پورت با تانل دیگری تداخل دارد: " + m],
   [/is reserved \(SSH/, (m) => "این پورت برای SSH، پنل یا استثناها رزرو است: " + m],
   [/already exists/, () => "برای این آی‌پی از قبل تانل وجود دارد"],
@@ -5729,6 +6845,9 @@ const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", lat
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
 const otherSide = () => isIran() ? "خارج" : "ایران";
+// What the signed-in person may do; the server checks it again.
+const ROLE = { viewer: "بیننده", operator: "اپراتور", admin: "مدیر", owner: "مالک" };
+const can = (role) => Object.keys(ROLE).indexOf(S.me ? S.me.role : "viewer") >= Object.keys(ROLE).indexOf(role);
 const tname = (t) => t.name || "تانل " + fa.format(t.id);
 const isDown = (t) => t.status === "no-reply" || t.status === "down";
 // What the measurements say, on top of the plain up/down state.
@@ -5754,6 +6873,13 @@ const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("di
 function route(t) {
   const iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
   return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
+}
+// Start the full test of one tunnel and show how it ended, without leaving the list.
+function testButton(t) {
+  const x = t.test, run = x && x.state === "running";
+  const b = button(run ? "در حال تست..." : "تست", "small", (e) => act(e, () => api("POST", "tunnels/" + t.id + "/test", {}))); b.disabled = run || !t.enabled || !can("operator"); b.setAttribute("aria-label", "تست " + tname(t));
+  const v = !x || run ? null : x.state === "error" ? ["bad", "تست کامل نشد"] : { ok: ["ok", "تست سالم"], warn: ["warn", "تست با هشدار"], fail: ["bad", "تست ناموفق"] }[x.verdict];
+  return h("span.testline", null, b, run ? h("span.mark.run.spin") : v ? h("a.tag-" + v[0], { href: "#/t/" + t.id + "/diag", title: when(x.at) }, v[1]) : null);
 }
 function spark(a, cls) {
   const v = a.slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);
@@ -5886,13 +7012,56 @@ function joinModal(t) {
     h("p.hint", null, "اجرای دوباره‌اش امن است: سرور را آپدیت و به پنل وصل می‌کند. پورت‌ها و نام تانل عوض نمی‌شوند.")));
 }
 
+// ---------------- QR code (ISO 18004, byte mode, level L, versions 1-10) for the two-step login secret, drawn locally
+function qrMatrix(text) {
+  const data = [...new TextEncoder().encode(text)], EC = [7, 10, 15, 20, 26, 18, 20, 24, 30, 18], BL = [1, 1, 1, 1, 1, 2, 2, 2, 2, 4], ALL = [26, 44, 70, 100, 134, 172, 196, 242, 292, 346];
+  const v = ALL.findIndex((n, i) => n - EC[i] * BL[i] >= data.length + (i > 8 ? 3 : 2)) + 1;
+  if (!v) throw new Error("too long");
+  const ec = EC[v - 1], nb = BL[v - 1], room = ALL[v - 1] - ec * nb, size = 17 + 4 * v;
+  let bits = "0100" + data.length.toString(2).padStart(v > 9 ? 16 : 8, "0") + data.map((b) => b.toString(2).padStart(8, "0")).join("");
+  bits += "0".repeat(Math.min(4, room * 8 - bits.length)); bits += "0".repeat((8 - bits.length % 8) % 8);
+  const words = bits.match(/.{8}/g).map((b) => parseInt(b, 2)); for (let i = 0; words.length < room; i++) words.push(i % 2 ? 17 : 236);
+  // Reed-Solomon over GF(256)
+  const exp = [], log = []; for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x = x << 1 ^ (x > 127 ? 0x11d : 0); }
+  const mul = (a, b) => a && b ? exp[(log[a] + log[b]) % 255] : 0;
+  let gen = [1]; for (let i = 0; i < ec; i++) { const g = [...gen, 0]; gen.forEach((c, j) => { g[j + 1] ^= mul(c, exp[i]); }); gen = g; }
+  const blocks = [], short = Math.floor(room / nb), long = room % nb;
+  for (let i = 0, at = 0; i < nb; i++) {
+    const d = words.slice(at, at += short + (i >= nb - long ? 1 : 0)), rem = [...d, ...Array(ec).fill(0)];
+    for (let j = 0; j < d.length; j++) { const f = rem[j]; if (f) gen.forEach((c, k) => { rem[j + k] ^= mul(c, f); }); }
+    blocks.push([d, rem.slice(d.length)]);
+  }
+  const out = []; for (let i = 0; i <= short; i++) for (const b of blocks) if (i < b[0].length) out.push(b[0][i]);
+  for (let i = 0; i < ec; i++) for (const b of blocks) out.push(b[1][i]);
+  const m = Array.from({ length: size }, () => Array(size).fill(null)), put = (y, x, on) => { if (y >= 0 && x >= 0 && y < size && x < size) m[y][x] = on ? 1 : 0; };
+  for (const [cy, cx] of [[3, 3], [3, size - 4], [size - 4, 3]]) for (let y = -4; y < 5; y++) for (let x = -4; x < 5; x++) { const r = Math.max(Math.abs(y), Math.abs(x)); put(cy + y, cx + x, r !== 2 && r !== 4); }
+  const al = v < 2 ? [] : v < 7 ? [6, 10 + 4 * v] : [6, 8 + 2 * v, 10 + 4 * v];
+  for (const cy of al) for (const cx of al) if (m[cy][cx] === null) for (let y = -2; y < 3; y++) for (let x = -2; x < 3; x++) put(cy + y, cx + x, Math.max(Math.abs(y), Math.abs(x)) !== 1);
+  for (let i = 8; i < size - 8; i++) { m[6][i] = m[i][6] = (i + 1) % 2; }
+  const bch = (d, poly, n) => { let r = d << n; const top = poly.toString(2).length; while (r.toString(2).length >= top) r ^= poly << r.toString(2).length - top; return d << n | r; };
+  const fmt = bch(8, 0x537, 10) ^ 0x5412;  // level L, mask 0
+  for (let i = 0; i < 15; i++) {
+    const b = fmt >> i & 1;
+    put(i < 6 ? i : i < 8 ? i + 1 : size - 15 + i, 8, b); put(8, i < 8 ? size - 1 - i : i < 9 ? 7 : 14 - i, b);
+  }
+  m[size - 8][8] = 1;
+  if (v > 6) { const ver = bch(v, 0x1f25, 12); for (let i = 0; i < 18; i++) { const a = Math.floor(i / 3), b = size - 11 + i % 3; m[a][b] = m[b][a] = ver >> i & 1; } }
+  const stream = out.map((b) => b.toString(2).padStart(8, "0")).join(""); let at = 0;
+  for (let x = size - 1, up = true; x > 0; x -= 2, up = !up) { if (x === 6) x--; for (let i = 0; i < size; i++) { const y = up ? size - 1 - i : i; for (const c of [x, x - 1]) if (m[y][c] === null) m[y][c] = +(stream[at++] || 0) ^ ((y + c) % 2 ? 0 : 1); } }
+  return m;
+}
+function qrSvg(text) {
+  const m = qrMatrix(text), n = m.length + 8;
+  return svg("svg", { class: "qr", viewBox: `0 0 ${n} ${n}`, role: "img", "aria-label": "کد QR" }, svg("rect", { width: n, height: n, fill: "#fff" }), svg("path", { fill: "#000", d: m.flatMap((r, y) => r.map((on, x) => on ? `M${x + 4} ${y + 4}h1v1h-1z` : "")).join("") }));
+}
+
 // ---------------- dashboard
 const Home = {
   title: "داشبورد",
   build(root) {
     for (const k of ["figs", "inv", "warn"]) this[k] = h("div." + (k === "figs" ? "figures" : "stack"));
     this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card"); this.topo = h("div.mini-topo");
-    add(root, [pageHead("داشبورد", h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
+    add(root, [pageHead("داشبورد", can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
       h("div.cols.wide-left", null, h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart), h("section.card", null, h("div.card-head", null, h("h2", null, "توپولوژی"), h("a.link", { href: "#/topology" }, "نمای کامل")), this.topo)),
       h("div.cols.wide-left", null, this.top, this.ev)]);
     this.next = 0;
@@ -5918,7 +7087,7 @@ const Home = {
     const order = ts.slice().sort((a, b) => (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 6);
     slot(this.top, order.map((t) => [t.id, t.name, look(t), t.type, t.rtt, last(t.rx_hist), last(t.tx_hist), t.health.score]), () => [h("div.card-head", null, h("h2", null, "تانل‌ها"), h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها")),
       order.length ? h("div.rows", null, order.map((t) => h("a.row", { href: "#/t/" + t.id }, ring(t.health.score), h("div.row-main", null, h("b", null, tname(t)), h("span", null, stateTag(t), protoTag(t.type))),
-        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), button("افزودن سرور " + otherSide(), "primary", addModal))]);
+        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), can("admin") && button("افزودن سرور " + otherSide(), "primary", addModal))]);
     slot(this.ev, (S.events || []).slice(0, 6).map((e) => [e.id, e.end, e.title]), () => [h("div.card-head", null, h("h2", null, "آخرین رویدادها"), h("a.link", { href: "#/events" }, "همه")), (S.events || []).length ? eventList(S.events.slice(0, 6), true) : h("div.empty", null, "هنوز رویدادی ثبت نشده است.")]);
   }
 };
@@ -5939,8 +7108,8 @@ const Tunnels = {
     const mode = h("div.seg.wide-only", { role: "group", "aria-label": "نوع نمایش" }, [["cards", "cards", "کارت"], ["table", "rows", "جدول"]].map(([v, i, l]) => h("button", { type: "button", "aria-label": l, "aria-pressed": String(this.f.view === v), onclick: (e) => {
       this.f.view = v; pref("tview", v); mode.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); redraw(); } }, icon(i))));
     this.bulk = h("div.bulk.hidden"); this.list = h("div.stack"); this.inv = h("div.stack");
-    add(root, [pageHead("تانل‌ها", button("خروجی CSV", "", () => this.export()), h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), h("div.filters", null, q, st, so, mode), this.bulk, this.inv, this.list,
-      h("button.fab.narrow-only", { type: "button", "aria-label": "افزودن سرور", onclick: addModal }, icon("plus"))]);
+    add(root, [pageHead("تانل‌ها", button("خروجی CSV", "", () => this.export()), can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), h("div.filters", null, q, st, so, mode), this.bulk, this.inv, this.list,
+      can("admin") && h("button.fab.narrow-only", { type: "button", "aria-label": "افزودن سرور", onclick: addModal }, icon("plus"))]);
   },
   rows(s) {
     const f = this.f, load = (t) => (last(t.rx_hist) || 0) + (last(t.tx_hist) || 0);
@@ -5953,16 +7122,16 @@ const Tunnels = {
     const ts = this.rows(s), table = this.f.view === "table" && innerWidth > 860;
     this.drawBulk();
     if (this.list.contains(document.activeElement) && this.list._sig && document.activeElement.type !== "checkbox") return;
-    slot(this.list, [table, [...this.sel], ts.map((t) => [t.id, t.name, look(t), t.type, t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.health.score, t.conns, t.up24, t.op, t.diag, t.month, t.ports, t.backups])], () => {
-      if (!s.tunnels.length) return s.invites.length ? [] : h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"), h("p", null, "دستور اتصال را بسازید و روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود."), button("افزودن سرور", "primary", addModal));
+    slot(this.list, [table, [...this.sel], ts.map((t) => [t.id, t.name, look(t), t.type, t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.health.score, t.conns, t.up24, t.op, t.diag, t.month, t.ports, t.backups, t.test])], () => {
+      if (!s.tunnels.length) return s.invites.length ? [] : h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"), h("p", null, "دستور اتصال را بسازید و روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود."), can("admin") && button("افزودن سرور", "primary", addModal));
       if (!ts.length) return h("div.card.empty", null, "تانلی با این فیلتر پیدا نشد.");
-      const pick = (t) => h("input", { type: "checkbox", checked: this.sel.has(t.id), "aria-label": "انتخاب " + tname(t), onchange: (e) => { if (e.target.checked) this.sel.add(t.id); else this.sel.delete(t.id); this.drawBulk(); } });
-      if (table) return h("div.card.flush", null, h("div.scroll", null, h("table.grid", null, h("thead", null, h("tr", null, ["", "تانل", "وضعیت", "سلامت", "پروتکل", "تاخیر", "گم شدن", "دریافت", "ارسال", "اتصال", "۲۴ ساعت"].map((x) => h("th", null, x)))),
+      const pick = (t) => can("operator") && h("input", { type: "checkbox", checked: this.sel.has(t.id), "aria-label": "انتخاب " + tname(t), onchange: (e) => { if (e.target.checked) this.sel.add(t.id); else this.sel.delete(t.id); this.drawBulk(); } });
+      if (table) return h("div.card.flush", null, h("div.scroll", null, h("table.grid", null, h("thead", null, h("tr", null, ["", "تانل", "وضعیت", "سلامت", "پروتکل", "تاخیر", "گم شدن", "دریافت", "ارسال", "اتصال", "۲۴ ساعت", "تست"].map((x) => h("th", null, x)))),
         h("tbody", null, ts.map((t) => h("tr", null, h("td", null, pick(t)), h("td", null, h("a", { href: "#/t/" + t.id }, h("b", null, tname(t))), h("div.hint", null, mono(t.peer))), h("td", null, stateTag(t)), h("td", null, ring(t.health.score)), h("td", null, protoTag(t.type)),
-          [ms(t.rtt), t.loss == null ? "—" : t.loss.toFixed(0) + "%", rate(last(t.rx_hist)), rate(last(t.tx_hist)), t.conns == null ? "—" : t.conns, pct(t.up24)].map((v) => h("td.n", null, ltr(v)))))))));
+          [ms(t.rtt), t.loss == null ? "—" : t.loss.toFixed(0) + "%", rate(last(t.rx_hist)), rate(last(t.tx_hist)), t.conns == null ? "—" : t.conns, pct(t.up24)].map((v) => h("td.n", null, ltr(v))), h("td", null, testButton(t))))))));
       return h("div.tgrid", null, ts.map((t) => h("article.card.tun." + look(t), null, h("div.tun-head", null, pick(t), h("a.tun-name", { href: "#/t/" + t.id }, tname(t)), stateTag(t), ring(t.health.score)), route(t),
         h("div.nums", null, metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist))), metric("اتصال‌ها", t.conns == null ? "—" : t.conns), metric("این ماه", t.month ? bytes(t.month.rx + t.month.tx) : "—"), metric("آپتایم ۲۴ ساعت", pct(t.up24))),
-        strip(t.strip), h("div.tun-foot", null, h("span", null, "پورت‌ها: ", t.ports === "all" ? "همه" : mono(t.ports.length > 34 ? t.ports.slice(0, 34) + "…" : t.ports)), h("span", null, t.node_of_other ? "مدیریت از پنل مستر" : t.link.up ? (t.backups.length ? "پشتیبان آماده: " + fa.format(t.backups.length) : "بدون پشتیبان") : "نود به پنل وصل نیست")), problem(t))));
+        strip(t.strip), h("div.tun-foot", null, h("span", null, "پورت‌ها: ", t.ports === "all" ? "همه" : mono(t.ports.length > 34 ? t.ports.slice(0, 34) + "…" : t.ports)), h("span", null, t.node_of_other ? "مدیریت از پنل مستر" : t.link.up ? (t.backups.length ? "پشتیبان آماده: " + fa.format(t.backups.length) : "بدون پشتیبان") : "نود به پنل وصل نیست"), testButton(t)), problem(t))));
     });
   },
   drawBulk() {
@@ -6010,10 +7179,10 @@ const Tunnel = {
     crumb([["تانل‌ها", "#/tunnels"], [tname(t)]]);
     slot(this.head, [t.name, look(t), t.peer, t.link.hostname, t.enabled, t.managed, t.health.score, t.type], () => h("div.page-head", null,
       h("div.tun-title", null, ring(t.health.score, "big"), h("div", null, h("h1", null, tname(t)), h("div.tun-sub", null, stateTag(t), protoTag(t.type), mono(t.peer), t.link.hostname ? mono(t.link.hostname) : null))),
-      h("div.actions", null, h("a.btn.primary", { href: "#/t/" + t.id + "/diag", onclick: () => { Tunnel.autotest = true; if (this.tab === "diag") this.startTest(); } }, "تست کامل"), t.node_of_other ? null : [
+      h("div.actions", null, can("operator") && h("a.btn.primary", { href: "#/t/" + t.id + "/diag", onclick: () => { Tunnel.autotest = true; if (this.tab === "diag") this.startTest(); } }, "تست کامل"), t.node_of_other || !can("operator") ? null : [
         button(t.enabled ? "توقف" : "فعال کردن", "", (b) => t.enabled ? confirmBox("توقف تانل", "ترافیک پورت‌های این تانل تا فعال کردن دوباره قطع می‌شود.", "توقف تانل", () => api("POST", "tunnels/" + t.id + "/enable", { on: false }))
           : act(b, () => api("POST", "tunnels/" + t.id + "/enable", { on: true }), "تانل فعال شد")),
-        button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/tunnels"; }))])));
+        can("admin") && button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/tunnels"; }))])));
     const p = problem(t);
     slot(this.alert, [t.op, t.status, t.diag, t.link.up], () => p);
     this.alert.classList.toggle("hidden", !p);
@@ -6054,12 +7223,12 @@ const Tunnel = {
       const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); extra.classList.toggle("hidden", portF.classList.contains("hidden"));
         port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
       sync();
-      if (t.busy) ok.disabled = true;
-      return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "مقایسه‌ی واقعی پروتکل‌ها"))];
+      if (t.busy || !can("operator")) ok.disabled = true;
+      return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
     });
-    if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : this.settings(t));
+    if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : can("admin") ? this.settings(t) : [h("h2", null, "نام و سقف ترافیک"), h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.")]);
     slot(b.mtu, [t.mtu, t.iface_mtu, t.node_of_other, t.status, t.link.version, sv.version], () => [h("h2", null, "اندازه‌ی بسته و نسخه"), h("dl.facts", null, [["MTU فعلی", ltr(t.iface_mtu || "—")], ["تنظیم", t.mtu === "auto" ? "خودکار" : "اندازه‌گیری‌شده"], ["رابط شبکه", mono(t.iface)], ["نسخه‌ی سرور مقابل", ltr(t.link.version || "—")]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
-      t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online", onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
+      t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online" || !can("operator"), onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
         t.link.up && newer(sv.version, t.link.version) ? button("آپدیت سرور مقابل", "", (x) => act(x, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null)]);
   },
   saveSettings(t, change) {
@@ -6083,7 +7252,7 @@ const Tunnel = {
     slot(this.boxes.ports, [t.ports, t.services, t.node_of_other, t.link.up], () => {
       const map = Object.fromEntries((t.services || []).map((x) => [x.iran, x]));
       const rows = t.ports === "all" ? [["همه‌ی پورت‌ها", "همان پورت", null]] : t.ports.split(" ").map((p) => [p.split(":")[0], p.split(":")[1] || p, map[parseInt(p, 10)]]);
-      return [h("div.card-head", null, h("h2", null, "پورت‌های فوروارد شده"), t.node_of_other ? null : button("ویرایش پورت‌ها", "", () => this.editPorts(t))), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["پورت روی ایران", "پورت روی خارج", "پروتکل", "سرویس مقصد"].map((x) => h("th", null, x)))),
+      return [h("div.card-head", null, h("h2", null, "پورت‌های فوروارد شده"), t.node_of_other || !can("admin") ? null : button("ویرایش پورت‌ها", "", () => this.editPorts(t))), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["پورت روی ایران", "پورت روی خارج", "پروتکل", "سرویس مقصد"].map((x) => h("th", null, x)))),
         h("tbody", null, rows.map(([a, b, x]) => h("tr", null, h("td", null, t.ports === "all" ? a : mono(a)), h("td", null, t.ports === "all" ? b : mono(b)), h("td", null, ltr("TCP + UDP")), h("td", null, x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "گوش می‌دهد" : "برنامه‌ای گوش نمی‌دهد") : h("span.hint", null, "نامشخص"))))))),
         h("p.hint", null, "پورت SSH، پورت پنل و پورت‌های استثنا هیچ‌وقت فوروارد نمی‌شوند.")];
     });
@@ -6108,6 +7277,7 @@ const Tunnel = {
   update_failover(t) {
     const b = this.boxes, ready = Object.keys(S.proto).filter((k) => k !== t.type && support(k, t.link)[0] !== "no");
     if (!b.fo.contains(document.activeElement)) slot(b.fo, [t.settings, t.type, t.node_of_other, ready], () => {
+      if (!can("admin")) return h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.");
       if (t.node_of_other) return h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.");
       const c = t.settings, order = c.order.slice(), list = h("ol.order"), fo = h("input", { type: "checkbox", checked: c.failover }), fb = h("input", { type: "checkbox", checked: c.failback });
       const policy = h("select", null, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))), loss = h("input", { type: "number", min: "5", max: "90", dir: "ltr", value: String(c.degrade_loss) }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره");
@@ -6130,7 +7300,7 @@ const Tunnel = {
     slot(b.plan, [t.type, t.primary, t.backups, t.settings.failover, t.settings.failback, t.link.up], () => [h("h2", null, "وضعیت"), h("dl.facts", null, [["پروتکل فعلی", protoTag(t.type)], ["پروتکل اصلی", protoTag(t.primary)]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
       t.primary !== t.type ? h("p.tag-warn", null, t.settings.failback ? "روی پشتیبان کار می‌کند؛ پروتکل اصلی مرتب آزمایش می‌شود." : "روی پشتیبان کار می‌کند و بازگشت خودکار خاموش است.") : null, h("h3", null, "ترتیب آزمایش در قطعی"),
       !t.link.up ? h("p.tag-warn", null, "سرور مقابل به پنل وصل نیست، پس تغییر خودکار ممکن نیست.") : t.backups.length ? h("ol.order", null, t.backups.map((k, i) => h("li", null, h("i", null, fa.format(i + 1)), protoTag(k)))) : h("p.tag-warn", null, "هیچ پشتیبانی روی هر دو سرور آماده نیست."),
-      h("p.hint", null, "پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با اجرای مقایسه، نیازهایشان نصب می‌شود."), h("a.btn", { href: "#/bench/" + t.id }, "مقایسه و آماده‌سازی")]);
+      h("p.hint", null, "پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با تست هرکدام، نیازهایشان نصب می‌شود."), h("a.btn", { href: "#/bench/" + t.id }, "تست و آماده‌سازی")]);
   },
 
   // --- diagnostics
@@ -6284,75 +7454,78 @@ function nodeCard(n) {
 }
 const Nodes = {
   title: "نودها",
-  build(root) { this.grid = h("div.tgrid"); add(root, [pageHead("نودها", h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.grid]); },
+  build(root) { this.grid = h("div.tgrid"); add(root, [pageHead("نودها", can("admin") && h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.grid]); },
   update(s) {
     const sv = s.server, old = s.tunnels.filter((t) => t.link.up && newer(sv.version, t.link.version));
     slot(this.grid, [Math.round(sv.cpu), Math.round(sv.load * 10), s.tunnels.map((t) => [t.id, t.name, t.link.up, t.link.version, Math.round((t.link.sys || {}).cpu), (t.link.sys || {}).conntrack])], () => [
       nodeCard({ name: "این سرور", ip: sv.public_ip, up: true, sys: sv, role: isIran() ? "مستر · ایران" : "مستر · خارج" }),
       s.tunnels.map((t) => nodeCard({ name: tname(t), ip: t.peer, up: t.link.up, silent: !t.link.up && !isDown(t), sys: t.link.sys && t.link.sys.hostname ? t.link.sys : null, role: "نود · " + otherSide(), acts: [h("a.btn", { href: "#/t/" + t.id }, "تانل"),
-        old.includes(t) && !t.node_of_other ? button("آپدیت به " + sv.version, "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null, !t.link.up && t.join ? button("دستور اتصال", "", () => joinModal(t)) : null] }))]);
+        old.includes(t) && !t.node_of_other && can("admin") ? button("آپدیت به " + sv.version, "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null, !t.link.up && t.join ? button("دستور اتصال", "", () => joinModal(t)) : null] }))]);
   }
 };
 
-// ---------------- comparing protocols on the real path
+// ---------------- every protocol in one list, tested one by one or all together
 const Bench = {
-  title: "مقایسه‌ی پروتکل‌ها",
+  title: "تست پروتکل‌ها",
   build(root, id) {
-    this.id = id || null; this.root = root; this.policy = null; this.data = null; this.picked = null; this.shown = null;
-    this.form = h("section.card"); this.out = h("section.card");
-    add(root, [pageHead("مقایسه‌ی پروتکل‌ها"), this.form, this.out]);
+    this.id = id || null; this.root = root; this.policy = null; this.data = null; this.shown = null; this.secs = pref("secs") || "3";
+    this.form = h("section.card"); this.out = h("section.card.flush"); this.note = h("p.hint");
+    add(root, [pageHead("تست پروتکل‌ها", button("CSV", "", () => this.export("csv")), button("JSON", "", () => this.export("json"))), this.form, this.out, this.note]);
   },
   destroy() { clearTimeout(this.timer); this.root = null; },
+  async start(types) { await api("POST", "tunnels/" + this.id + "/benchmark", { types, secs: +this.secs }); await this.poll(); },
   update(s) {
     const ts = s.tunnels.filter((t) => !t.node_of_other);
     if (!this.id || !ts.some((t) => t.id === this.id)) this.id = ts.length ? ts[0].id : null;
     const t = this.t = ts.find((x) => x.id === this.id);
     if (!t) { slot(this.form, 0, () => h("div.empty", null, "اول یک سرور اضافه کنید.")); this.out.classList.add("hidden"); return; }
-    if (this.shown !== t.id) { this.shown = t.id; this.picked = null; this.poll(); }
-    const running = this.data && this.data.job && this.data.job.state === "running";
-    slot(this.form, [ts.map((x) => [x.id, x.name]), t.id, t.link.up, t.link.types, s.server.types, running], () => {
-      const sel = h("select", { "aria-label": "تانل", onchange: () => { location.hash = "#/bench/" + sel.value; } }, ts.map((x) => h("option", { value: String(x.id) }, tname(x)))); sel.value = String(t.id);
-      const can = Object.keys(S.proto).filter((k) => support(k, t.link)[0] !== "no");
-      this.picked = this.picked || new Set(can.filter((k) => support(k, t.link)[0] === "ok"));
-      const secs = h("select", null, [[2, "۲ ثانیه"], [3, "۳ ثانیه"], [6, "۶ ثانیه"], [10, "۱۰ ثانیه"]].map(([v, l]) => h("option", { value: String(v) }, l))); secs.value = "3";
-      const go = button(running ? "در حال آزمایش..." : "شروع مقایسه", "primary", (b) => act(b, async () => { await api("POST", "tunnels/" + t.id + "/benchmark", { types: [...this.picked], secs: +secs.value }); await this.poll(); }));
-      go.disabled = running || !t.link.up || !this.picked.size;
-      return [h("p", null, "هر پروتکل چند ثانیه به صورت یک تانل موقت جدا بین همین دو سرور بالا می‌آید و اندازه‌گیری می‌شود. تانل اصلی قطع نمی‌شود، ولی تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود ", ltr("64 MB"), " در هر جهت برای هر پروتکل."),
-        t.link.up ? null : h("div.notice.warn", null, h("div", null, h("h3", null, "سرور مقابل به پنل وصل نیست"), h("p", null, "دستور اتصال را یک بار روی آن اجرا کنید."))),
-        h("div.form-row", null, h("label.field", null, h("span", null, "تانل"), sel), h("label.field", null, h("span", null, "مدت تست سرعت در هر جهت"), secs)),
-        GROUPS.filter(([g]) => can.some((k) => P(k).group === g)).map(([g, title]) => h("div.pick-group", null, h("div.pick-title", null, h("b", null, title)), h("div.chips", null, can.filter((k) => P(k).group === g).map((k) => h("button.chip", { type: "button", disabled: running, title: support(k, t.link)[1], "aria-pressed": String(this.picked.has(k)), onclick: (e) => {
-          if (this.picked.has(k)) this.picked.delete(k); else this.picked.add(k); e.currentTarget.setAttribute("aria-pressed", String(this.picked.has(k))); go.disabled = !this.picked.size || !t.link.up; } }, ltr(P(k).name), support(k, t.link)[0] === "install" ? h("small", null, "نصب می‌شود") : null))))),
-        h("div.actions", null, go, running ? button("توقف", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/benchmark_stop", {}))) : null)];
+    if (this.shown !== t.id) { this.shown = t.id; this.data = null; this.poll(); }
+    const job = this.data && this.data.job, running = !!job && job.state === "running", best = this.best();
+    slot(this.form, [ts.map((x) => [x.id, x.name]), t.id, t.type, t.link.up, t.link.types, s.server.types, running, this.policy, best && best.type, job && job.error], () => {
+      const sel = h("select", { onchange: () => { location.hash = "#/bench/" + sel.value; } }, ts.map((x) => h("option", { value: String(x.id) }, tname(x)))); sel.value = String(t.id);
+      const secs = h("select", { onchange: () => { this.secs = secs.value; pref("secs", secs.value); } }, [[1, "۱ ثانیه"], [3, "۳ ثانیه"], [6, "۶ ثانیه"], [10, "۱۰ ثانیه"]].map(([v, l]) => h("option", { value: String(v) }, l))); secs.value = this.secs;
+      const pol = h("select", { onchange: () => { this.policy = pol.value; this.poll(); } }, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))); pol.value = this.policy || "balanced";
+      const list = Object.keys(S.proto).filter((k) => support(k, t.link)[0] !== "no"), all = button("تست همه (" + fa.format(list.length) + ")", "primary", (b) => act(b, () => this.start(list)));
+      all.disabled = running || !t.link.up || !can("operator");
+      return [h("p", null, "هر پروتکل جدا و به صورت یک تانل موقت بین همین دو سرور تست می‌شود و تانل اصلی قطع نمی‌شود. تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود ", ltr("64 MB"), " در هر جهت."),
+        t.link.up ? null : h("div.notice.warn", null, h("div", null, h("h3", null, "سرور مقابل به پنل وصل نیست"), h("p", null, "برای تست، دستور اتصال را یک بار روی آن اجرا کنید.")), t.join ? h("div.actions", null, button("دستور اتصال", "", () => joinModal(t))) : null),
+        job && job.error ? h("div.notice.warn", null, h("div", null, h("h3", null, trErr(job.error)))) : null,
+        h("div.form-row.three", null, h("label.field", null, h("span", null, "تانل"), sel), h("label.field", null, h("span", null, "مدت تست سرعت در هر جهت"), secs), h("label.field", null, h("span", null, "رتبه‌بندی بر اساس"), pol)),
+        best && !running ? h("div.notice.ok", null, h("div", null, h("h3", null, "پیشنهاد: ", ltr(P(best.type).name)), h("p", null, P(best.type).fit)), best.type !== t.type ? h("div.actions", null, h("a.btn", { href: "#/t/" + this.id + "/config" }, "رفتن به تغییر پروتکل")) : h("span", null, "همین حالا فعال است")) : null,
+        h("div.actions", null, all, running ? button("توقف", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/benchmark_stop", {}))) : null)];
     });
+    this.draw();
   },
+  best() { return this.data ? this.data.latest.reduce((a, r) => r.score != null && (!a || r.score > a.score) ? r : a, null) : null; },
   async poll() {
     clearTimeout(this.timer);
     const id = this.id;
-    try { const d = await api("GET", "tunnels/" + id + "/benchmark" + (this.policy ? "?policy=" + this.policy : "")); if (!this.root || this.id !== id) return; this.data = d; this.policy = d.policy; this.draw(); } catch (e) { if (e.auth) return; }
-    if (this.root && this.data && this.data.job && this.data.job.state === "running") this.timer = setTimeout(() => this.poll(), 1500);
-    if (S.state) this.update(S.state);
+    try { const d = await api("GET", "tunnels/" + id + "/benchmark" + (this.policy ? "?policy=" + this.policy : "")); if (!this.root || this.id !== id) return; this.data = d; this.policy = d.policy; } catch (e) { if (e.auth) return; }
+    if (this.root && this.data && this.data.job && this.data.job.state === "running") this.timer = setTimeout(() => this.poll(), 1200);
+    if (this.root && S.state) this.update(S.state);
   },
   draw() {
-    const d = this.data, job = d.job, run = job && (job.state === "running" || job.error) ? job : d.history[0];
-    this.out.classList.toggle("hidden", !run && !job);
-    if (!run) return;
-    slot(this.out, [d.policy, run, job && job.now], () => {
-      const rows = run.results.slice().sort((a, b) => (b.score ?? -1) - (a.score ?? -1)), best = rows[0] && rows[0].score != null ? rows[0] : null, top = Math.max(1, ...rows.map((r) => Math.max(r.down || 0, r.up || 0)));
-      const pol = h("select", { "aria-label": "معیار رتبه‌بندی", onchange: () => { this.policy = pol.value; this.poll(); } }, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))); pol.value = d.policy;
-      const bar = (v, c) => { const i = h("i." + c); i.style.width = (v ? Math.max(1.5, 100 * v / top) : 0) + "%"; return h("div.sbar", null, i, ltr(v ? rate(v) : "—")); };
-      return [h("div.card-head", null, h("h2", null, job && job.state === "running" ? "نتیجه‌ی زنده" : "آخرین نتیجه"), h("div.actions", null, pol, button("CSV", "", () => this.export("csv", run)), button("JSON", "", () => this.export("json", run)))),
-        job && job.state === "running" ? h("div.notice.info", null, h("div", null, h("h3", null, job.stage === "install" ? "در حال آماده کردن دو سرور و نصب نیازها..." : "در حال آزمایش " + (job.now ? P(job.now).name : "") + " (" + fa.format(job.results.length + 1) + " از " + fa.format(job.types.length) + ")")))
-          : job && job.error && run === job ? h("div.notice.warn", null, h("div", null, h("h3", null, trErr(job.error)))) : best ? h("div.notice.ok", null, h("div", null, h("h3", null, "پیشنهاد برای «" + POLICY[d.policy] + "»: ", ltr(P(best.type).name)), h("p", null, P(best.type).fit)),
-            best.type !== this.t.type ? h("div.actions", null, h("a.btn", { href: "#/t/" + this.id + "/config" }, "رفتن به تغییر پروتکل")) : h("span", null, "همین حالا فعال است")) : null,
-        rows.length ? h("div.scroll", null, h("table.grid.bench", null, h("thead", null, h("tr", null, ["امتیاز", "پروتکل", "خارج به ایران", "ایران به خارج", "تاخیر", "نوسان", "گم شدن", "زمان اتصال", "پردازنده"].map((x) => h("th", null, x)))), h("tbody", null, rows.map((r) => r.ok ? h("tr", null, h("td", null, ring(r.score)), h("td", null, protoTag(r.type)), h("td", null, bar(r.down, "a")), h("td", null, bar(r.up, "b")),
-          [ms(r.rtt), ms(r.jitter), Math.round(r.loss) + "%", r.setup + " s", r.cpu == null ? "—" : Math.round(r.cpu) + "%"].map((v) => h("td.n", null, ltr(v)))) : h("tr.off", null, h("td", null, "—"), h("td", null, protoTag(r.type)), h("td", { colSpan: 7 }, h("span.tag-bad", null, trErr(r.error)))))))) : null,
-        run.t ? h("p.hint", null, "اندازه‌گیری در ", when(run.t), ". امتیاز فقط برای مقایسه‌ی همین اجرا است؛ پردازنده، مصرف کل همین سرور هنگام تست سرعت است.") : null];
+    const d = this.data, t = this.t, job = d && d.job && d.job.state === "running" ? d.job : null, res = Object.fromEntries((d ? d.latest : []).map((r) => [r.type, r]));
+    const waiting = job ? job.types.slice(job.results.length).filter((k) => k !== job.now) : [], top = Math.max(1, ...Object.values(res).map((r) => Math.max(r.down || 0, r.up || 0)));
+    slot(this.out, [t.id, t.type, t.link.up, t.link.types, t.link.installable, S.state.server.types, res, job && [job.now, job.stage], waiting], () => {
+      const bar = (label, v, c) => { const i = h("i." + c); i.style.width = (v ? Math.max(1.5, 100 * v / top) : 0) + "%"; return h("div.sbar", null, h("small", null, label), i, ltr(v ? rate(v) : "—")); };
+      const row = (k) => {
+        const r = res[k], sup = support(k, t.link), now = job && job.now === k, wait = waiting.includes(k);
+        const b = button(wait ? "در صف" : r ? "تست دوباره" : "تست", "", (x) => act(x, () => this.start([k]))); b.disabled = sup[0] === "no" || !t.link.up || wait || !can("operator"); b.setAttribute("aria-label", "تست " + P(k).name);
+        return h("div.prow" + (sup[0] === "no" ? ".off" : ""), { "data-id": k }, r && r.ok ? ring(r.score) : ring(null), h("div.pname", null, protoTag(k), h("small", null, ltr(netLabel(P(k))), k === t.type ? h("span.tag-ok", null, "فعال") : null, P(k).level === "beta" ? h("span", null, "آزمایشی") : null, sup[0] !== "ok" ? h("span", null, sup[1]) : null)),
+          now ? h("div.pres", null, h("span.mark.run.spin"), h("span", null, job.stage === "install" ? "در حال آماده کردن دو سرور..." : "در حال تست...")) : !r || sup[0] === "no" ? h("div.pres.hint", null, sup[0] === "no" ? "" : "هنوز تست نشده") : !r.ok ? h("div.pres", null, h("span.tag-bad", null, trErr(r.error)), h("small", null, when(r.t)))
+            : h("div.pres.full", null, bar("به ایران", r.down, "a"), bar("به خارج", r.up, "b"), metric("تاخیر", ms(r.rtt)), metric("نوسان", ms(r.jitter)), metric("گم شدن", Math.round(r.loss) + "%"), metric("زمان اتصال", r.setup + " s"), h("small", null, when(r.t))),
+          now ? h("span") : b);
+      };
+      return GROUPS.map(([g, title, text]) => h("section.pgroup", null, h("div.pick-title", null, h("b", null, title), h("span", null, text)), Object.keys(S.proto).filter((k) => P(k).group === g).map(row)));
     });
+    this.note.textContent = "نتیجه‌ی هر پروتکل تا ۱۴ روز نگه داشته می‌شود و ترتیب پشتیبان‌های خودکار از همین نتیجه‌ها ساخته می‌شود.";
   },
-  export(kind, run) {
+  export(kind) {
+    const rows = this.data ? this.data.latest : []; if (!rows.length) return toast("هنوز نتیجه‌ای نیست", "err");
     const name = "sutaw-benchmark-" + this.id + "." + kind;
-    if (kind === "json") return save(name, "application/json", JSON.stringify({ tunnel: this.t.name, policy: this.data.policy, time: run.t || run.at, results: run.results }, null, 2));
-    save(name, "text/csv", csv([["protocol", "ok", "score", "foreign_to_iran_bps", "iran_to_foreign_bps", "rtt_ms", "jitter_ms", "loss_percent", "setup_s", "cpu_percent", "error"]].concat(run.results.map((r) => [r.type, r.ok, r.score, r.down, r.up, r.rtt, r.jitter, r.loss, r.setup, r.cpu, r.error]))));
+    if (kind === "json") return save(name, "application/json", JSON.stringify({ tunnel: this.t.name, policy: this.data.policy, results: rows }, null, 2));
+    save(name, "text/csv", csv([["protocol", "time", "ok", "score", "foreign_to_iran_bps", "iran_to_foreign_bps", "rtt_ms", "jitter_ms", "loss_percent", "setup_s", "cpu_percent", "error"]].concat(rows.map((r) => [r.type, new Date(r.t * 1000).toISOString(), r.ok, r.score, r.down, r.up, r.rtt, r.jitter, r.loss, r.setup, r.cpu, r.error]))));
   }
 };
 
@@ -6396,24 +7569,136 @@ const Usage = {
 };
 
 // ---------------- settings
+// ---------------- settings, in tabs
+const SET_TABS = [["", "عمومی"], ["security", "امنیت"], ["users", "کاربران"], ["alerts", "هشدارها"], ["backups", "پشتیبان"], ["api", "API"]];
+const SET_ROLE = { users: "owner", backups: "owner", api: "owner", alerts: "admin" };
+const field = (label, el, hint) => h("label.field", null, h("span", null, label), el, hint ? h("small.hint", null, hint) : null);
+const pick = (options, value, attrs) => { const e = h("select", attrs || null, options.map(([v, l]) => h("option", { value: String(v) }, l))); e.value = String(value); return e; };
+// A form whose button shows progress and whose error stays next to it.
+function saveForm(label, fn, ...kids) {
+  const err = h("div.form-err", { role: "alert" }), ok = h("button.btn.primary", { type: "submit" }, label);
+  return h("form.form", { onsubmit: async (e) => { e.preventDefault(); err.textContent = ""; ok.disabled = true; try { await fn(); } catch (x) { if (!x.auth) err.textContent = x.message; } finally { ok.disabled = false; } } }, kids, err, h("div.actions", null, ok));
+}
+const roleSelect = (v) => pick(Object.entries(ROLE).slice(0, 3).map(([k, l]) => [k, l]), v);
+const ROLE_HINT = "بیننده فقط می‌بیند. اپراتور تست و توقف و تغییر پروتکل هم دارد. مدیر تانل و پورت و هشدار را هم مدیریت می‌کند. کاربران، توکن‌ها و پشتیبان فقط با مالک است.";
 const Settings = {
   title: "تنظیمات",
-  build(root) {
-    this.tg = h("section.card"); this.up = h("section.card"); this.acc = h("section.card"); this.bak = h("section.card"); this.srv = h("section.card");
-    add(root, [pageHead("تنظیمات"), h("div.cols", null, h("div.stack", null, this.tg, this.acc), h("div.stack", null, this.up, this.srv, this.bak))]);
+  build(root, id, tab) {
+    const tabs = SET_TABS.filter(([k]) => !SET_ROLE[k] || can(SET_ROLE[k]));
+    this.tab = tabs.some((x) => x[0] === tab) ? tab : ""; this.root = root; this.body = h("div.stack");
+    add(root, [pageHead("تنظیمات"), h("nav.subtabs", { "aria-label": "بخش‌های تنظیمات" }, tabs.map(([k, l]) => h("a", { href: "#/settings" + (k ? "/" + k : ""), "aria-current": k === this.tab ? "page" : null }, l))), this.body]);
+    this.loaded = false; if (!this.tab) { this.up = h("section.card"); this.srv = h("section.card"); add(this.body, [h("div.cols", null, this.up, this.srv)]); }
   },
-  update(s) {
-    if (!this.tg.contains(document.activeElement)) slot(this.tg, s.telegram, () => this.telegram(s.telegram));
-    if (!this.acc.contains(document.activeElement)) slot(this.acc, s.server.user, () => this.account(s.server.user));
+  destroy() { this.root = null; },
+  update(s) { if (!this.tab) this.general(s); else if (!this.loaded) { this.loaded = true; this.load(); } },
+  async load() {
+    const tab = this.tab, body = this.body;
+    try { const parts = await this[tab](); if (this.body === body && this.root) { body.replaceChildren(); add(body, [parts]); } }
+    catch (e) { if (!e.auth && this.body === body) { body.replaceChildren(h("div.notice", null, h("div", null, h("h3", null, e.message)), h("div.actions", null, button("دوباره", "", () => this.load())))); } }
+  },
+  general(s) {
     const v = s.server.version, l = s.server.latest;
     slot(this.up, [v, l], () => [h("h2", null, "نسخه"), h("p", null, "نسخه‌ی نصب‌شده: ", ltr(v || "—"), l ? [newer(l, v) ? "، نسخه‌ی جدید: " : "، آخرین نسخه: ", ltr(l)] : ""),
-      h("div.actions", null, l && newer(l, v) ? button("آپدیت این سرور", "primary", (b) => act(b, () => api("POST", "update", {}), "آپدیت شروع شد؛ پنل حدود یک دقیقه‌ی دیگر دوباره باز می‌شود")) : null,
-        button("بررسی نسخه‌ی جدید", "", (b) => act(b, () => api("POST", "update/check", {}), "بررسی شد"))), h("p.hint", null, "سرورهای مقابل را از صفحه‌ی هر تانل آپدیت کنید.")]);
+      !can("operator") ? null : h("div.actions", null, l && newer(l, v) && can("admin") ? button("آپدیت این سرور", "primary", (b) => act(b, () => api("POST", "update", {}), "آپدیت شروع شد؛ پنل حدود یک دقیقه‌ی دیگر دوباره باز می‌شود")) : null,
+        button("بررسی نسخه‌ی جدید", "", (b) => act(b, () => api("POST", "update/check", {}), "بررسی شد"))), h("p.hint", null, "سرورهای مقابل را از صفحه‌ی «نودها» آپدیت کنید.")]);
     const sv = s.server;
     slot(this.srv, [sv.service, sv.hostname, sv.ssh_port, sv.panel_port, Math.round(sv.load * 10), Math.round(sv.disk), Math.round(sv.mem_used / sv.mem_total * 50)], () => [h("h2", null, "این سرور"),
       h("div.nums", null, metric("سرویس تانل", sv.service === "active" ? "فعال" : "متوقف"), metric("بار پردازنده", (sv.load || 0).toFixed(1)), metric("حافظه", sv.mem_total ? Math.round(100 * sv.mem_used / sv.mem_total) + "%" : "—"), metric("دیسک", sv.disk ? Math.round(sv.disk) + "%" : "—"), metric("پورت SSH", sv.ssh_port), metric("پورت پنل", sv.panel_port)),
-      h("div.actions", null, button("ری‌استارت همه‌ی تانل‌ها", "", () => confirmBox("ری‌استارت تانل‌ها", "اتصال همه‌ی تانل‌ها چند ثانیه قطع می‌شود.", "ری‌استارت", () => api("POST", "service/restart", {}))))]);
-    slot(this.bak, 1, () => this.backup());
+      !can("operator") ? null : h("div.actions", null, button("ری‌استارت همه‌ی تانل‌ها", "", () => confirmBox("ری‌استارت تانل‌ها", "اتصال همه‌ی تانل‌ها چند ثانیه قطع می‌شود.", "ری‌استارت", () => api("POST", "service/restart", {}))))]);
+  },
+
+  // --- security of the signed-in account
+  async security() {
+    const me = S.me = await api("GET", "me"), list = can("owner") ? (await api("GET", "audit")).audit : null;
+    const u = h("input", { dir: "ltr", value: me.user, autocomplete: "username", disabled: me.role !== "owner" }), cur = h("input", { type: "password", dir: "ltr", autocomplete: "current-password", required: true }), nw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", minlength: "10", required: true });
+    return [h("div.cols", null, h("section.card", null, h("h2", null, "رمز ورود"), saveForm("تغییر رمز", async () => { await api("POST", "account", { user: u.value.trim(), current: cur.value, new: nw.value }); toast("رمز عوض شد؛ دوباره وارد شوید"); showLogin(); },
+        field("نام کاربری", u), h("div.form-row", null, field("رمز فعلی", cur), field("رمز جدید (حداقل ۱۰ حرف)", nw)))), this.twoStep(me)),
+      h("section.card", null, h("div.card-head", null, h("h2", null, me.role === "owner" ? "ورودهای فعال همه‌ی کاربران" : "ورودهای فعال"), me.sessions.length > 1 ? button("خروج از بقیه‌ی دستگاه‌های من", "", (b) => act(b, async () => { await api("DELETE", "me/sessions"); await this.load(); })) : null),
+        h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["کاربر", "آی‌پی", "مرورگر", "آخرین فعالیت", ""].map((x) => h("th", null, x)))), h("tbody", null, me.sessions.map((x) => h("tr", null, h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, ltr(browser(x.agent))), h("td", null, when(x.seen)),
+          h("td", null, x.current ? h("span.tag-ok", null, "همین دستگاه") : button("خروج", "small", (b) => act(b, async () => { await api("DELETE", "me/sessions/" + x.id); await this.load(); }))))))))),
+      list ? h("section.card", null, h("h2", null, "گزارش کارها"), h("p.hint", null, "هر ورود و هر تغییری که از پنل یا API انجام شده است."), h("div.scroll.tall", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "کاربر", "آی‌پی", "کار", "نتیجه"].map((x) => h("th", null, x)))),
+        h("tbody", null, list.map((x) => h("tr", null, h("td", null, when(x.t)), h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, mono(x.action)), h("td", null, x.status < 400 ? h("span.tag-ok", null, "انجام شد") : h("span.tag-bad", null, x.status === 403 ? "رد شد" : "خطا ", x.status === 403 ? null : ltr(x.status))))))))) : null];
+  },
+  twoStep(me) {
+    const card = h("section.card"), pw = h("input", { type: "password", dir: "ltr", autocomplete: "current-password", required: true });
+    const first = () => { card.replaceChildren(); add(card, [h("div.card-head", null, h("h2", null, "ورود دومرحله‌ای"), h("span.tag-" + (me.totp ? "ok" : "warn"), null, me.totp ? "روشن" : "خاموش")),
+      h("p", null, me.totp ? ["بعد از رمز، کد برنامه‌ی گوشی هم پرسیده می‌شود. کد بازیابی باقی‌مانده: ", fa.format(me.codes_left)] : "حتی اگر رمز لو برود، بدون گوشی شما نمی‌شود وارد شد. با Google Authenticator، Aegis و برنامه‌های مشابه کار می‌کند."),
+      me.totp ? saveForm("خاموش کردن", async () => { await api("POST", "me/totp/stop", { current: pw.value }); toast("ورود دومرحله‌ای خاموش شد"); await this.load(); }, field("رمز فعلی", pw))
+        : saveForm("روشن کردن", async () => second(await api("POST", "me/totp/start", { current: pw.value })), field("رمز فعلی", pw))]); };
+    const second = (r) => {
+      const code = h("input", { dir: "ltr", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", required: true });
+      card.replaceChildren(); add(card, [h("h2", null, "کد را با برنامه‌ی گوشی اسکن کنید"), h("div.qr-row", null, qrSvg(r.uri), h("div.stack", null, h("p", null, "اگر اسکن نشد، این کلید را دستی وارد کنید:"), cmdBox(r.secret))),
+        saveForm("تأیید", async () => third((await api("POST", "me/totp/confirm", { code: code.value.trim() })).codes), field("کد ۶ رقمی برنامه", code))]); code.focus();
+    };
+    const third = (codes) => { card.replaceChildren(); add(card, [h("h2", null, "ورود دومرحله‌ای روشن شد"), h("p", null, "این کدهای بازیابی را همین حالا جای امن نگه دارید؛ دیگر نشان داده نمی‌شوند. اگر گوشی گم شد، هر کد یک بار به جای کد برنامه کار می‌کند."), cmdBox(codes.join("  ")), h("div.actions", null, button("نگه داشتم", "primary", () => this.load()))]); };
+    first(); return card;
+  },
+
+  // --- people
+  async users() {
+    const list = (await api("GET", "users")).users, n = h("input", { dir: "ltr", required: true, autocomplete: "off" }), p = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", required: true, minlength: "10" }), r = roleSelect("viewer");
+    const edit = (x) => { const role = roleSelect(x.role), pw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", placeholder: "بدون تغییر" }), t = h("input", { type: "checkbox" });
+      openModal("ویرایش " + x.name, saveForm("ذخیره", async () => { await api("POST", "users/" + x.name, { role: role.value, password: pw.value, reset_totp: t.checked }); closeModal(); toast("ذخیره شد"); await this.load(); }, field("سطح دسترسی", role), field("رمز جدید", pw), x.totp ? h("label.check", null, t, h("span", null, "خاموش کردن ورود دومرحله‌ای (گوشی گم شده)")) : null, h("p.hint", null, "بعد از ذخیره، این کاربر باید دوباره وارد شود."))); };
+    return [h("section.card", null, h("h2", null, "کاربران"), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["نام", "سطح دسترسی", "دومرحله‌ای", "آخرین ورود", ""].map((x) => h("th", null, x)))), h("tbody", null, list.map((x) => h("tr", null, h("td", null, ltr(x.name)), h("td", null, ROLE[x.role]), h("td", null, x.totp ? h("span.tag-ok", null, "روشن") : "خاموش"), h("td", null, x.last ? when(x.last) : "—"),
+        h("td", null, x.role === "owner" ? null : h("div.actions", null, button("ویرایش", "small", () => edit(x)), button("حذف", "small.danger", () => confirmBox("حذف کاربر", "کاربر «" + x.name + "» و توکن‌هایی که ساخته حذف می‌شوند.", "حذف کاربر", async () => { await api("DELETE", "users/" + x.name); await this.load(); })))))))))),
+      h("section.card", null, h("h2", null, "کاربر تازه"), h("p.hint", null, ROLE_HINT), saveForm("افزودن کاربر", async () => { await api("POST", "users", { name: n.value.trim(), password: p.value, role: r.value }); toast("کاربر ساخته شد"); await this.load(); }, h("div.form-row.three", null, field("نام کاربری", n), field("رمز (حداقل ۱۰ حرف)", p), field("سطح دسترسی", r))))];
+  },
+
+  // --- API tokens
+  async api() {
+    const list = (await api("GET", "tokens")).tokens, n = h("input", { required: true, maxlength: "40", placeholder: "مثلاً Grafana" }), r = roleSelect("viewer"), d = pick([[30, "۳۰ روز"], [90, "۹۰ روز"], [365, "یک سال"]], 90), base = location.origin + location.pathname + "api/v1/";
+    return [h("section.card", null, h("h2", null, "توکن‌ها"), list.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["نام", "دسترسی", "اعتبار تا", "آخرین استفاده", ""].map((x) => h("th", null, x)))), h("tbody", null, list.map((x) => h("tr", null, h("td", null, x.name), h("td", null, ROLE[x.role]), h("td", null, x.expires < Date.now() / 1000 ? h("span.tag-bad", null, "تمام شده") : when(x.expires)), h("td", null, x.used ? when(x.used) : "—"),
+        h("td", null, button("باطل کردن", "small", () => confirmBox("باطل کردن توکن", "برنامه‌ای که از «" + x.name + "» استفاده می‌کند دیگر به پنل دسترسی ندارد.", "باطل کردن", async () => { await api("DELETE", "tokens/" + x.id); await this.load(); })))))))) : h("p.hint", null, "هنوز توکنی ساخته نشده است."),
+        saveForm("ساخت توکن", async () => { const x = await api("POST", "tokens", { name: n.value, role: r.value, days: +d.value }); await this.load(); openModal("توکن تازه", h("p", null, "همین حالا کپی کنید؛ دیگر نشان داده نمی‌شود."), cmdBox(x.token)); }, h("div.form-row.three", null, field("نام", n), field("دسترسی", r), field("اعتبار", d)))),
+      h("section.card", null, h("h2", null, "استفاده"), h("p", null, "آدرس پایه:"), cmdBox(base), h("p", null, "نمونه، فهرست تانل‌های قطع:"), cmdBox(`curl -k -H "Authorization: Bearer TOKEN" "${base}tunnels?status=no-reply"`),
+        h("p", null, "تنظیم Prometheus:"), cmdBox(["- job_name: sutaw", "  scheme: https", "  metrics_path: " + location.pathname + "api/v1/metrics", "  tls_config: {insecure_skip_verify: true}", "  authorization: {credentials: TOKEN}", '  static_configs: [{targets: ["' + location.host + '"]}]'].join("\n")), h("div.actions", null, h("a.btn", { href: "api/v1/openapi.json", target: "_blank" }, "مستندات OpenAPI")), h("p.hint", null, "گواهی پنل خودامضا است؛ گزینه‌ی -k بررسی آن را کنار می‌گذارد. هر توکن تا ۱۲۰ درخواست در دقیقه مجاز است."))];
+  },
+
+  // --- alerts
+  async alerts() {
+    const d = await api("GET", "alerts"), c = d.rules, n = (k, min, max) => h("input", { type: "number", dir: "ltr", min: String(min), max: String(max), value: String(c[k]) });
+    const f = { cooldown: n("cooldown", 0, 1440), remind: n("remind", 0, 1440), cpu: n("cpu", 0, 100), memory: n("memory", 0, 100), loss: n("loss", 0, 100), latency: n("latency", 0, 10000) }, hours = Array.from({ length: 24 }, (x, i) => [i, fa.format(i) + ":۰۰"]);
+    const quiet = h("input", { type: "checkbox", checked: c.quiet }), from = pick(hours, c.quiet_from), to = pick(hours, c.quiet_to), kinds = d.kinds.map((k) => [k, h("input", { type: "checkbox", checked: !c.muted.includes(k.id) })]);
+    const tg = h("section.card"); add(tg, [this.telegram(S.state.telegram)]); if (d.telegram_problem) tg.append(h("p.tag-bad", null, "آخرین ارسال ناموفق بود: " + d.telegram_problem.error)); this.tg = tg;
+    return [h("section.card", null, h("div.card-head", null, h("h2", null, "کانال‌ها"), h("div.actions", null, Object.entries(CHANNEL).map(([k, x]) => button("+ " + x.name, "small", () => this.channel(k, null))))),
+        d.channels.length ? h("div.rows", null, d.channels.map((x) => h("div.chan", null, h("div.grow", null, h("b", null, x.name), h("div.hint", null, CHANNEL[x.type].name, "، ", LEVEL[x.level], x.enabled ? "" : "، خاموش"), x.problem ? h("div.tag-bad", null, "آخرین ارسال ناموفق بود: " + x.problem.error) : null),
+          h("div.actions", null, button("پیام آزمایشی", "small", (b) => act(b, () => api("POST", "alerts/channels/" + x.id + "/test", {}), "فرستاده شد")), button("ویرایش", "small", () => this.channel(x.type, x)), button("حذف", "small.danger", () => confirmBox("حذف کانال", "دیگر به «" + x.name + "» هشداری فرستاده نمی‌شود.", "حذف کانال", async () => { await api("DELETE", "alerts/channels/" + x.id); await this.load(); })))))) : h("p.hint", null, "به جز تلگرام، کانالی ساخته نشده است.")),
+      h("div.cols", null, h("section.card", null, h("h2", null, "قواعد"), saveForm("ذخیره", async () => { await api("POST", "alerts", Object.assign({ quiet: quiet.checked, quiet_from: +from.value, quiet_to: +to.value, muted: kinds.filter((x) => !x[1].checked).map((x) => x[0].id) }, Object.fromEntries(Object.entries(f).map(([k, e]) => [k, +e.value])))); toast("ذخیره شد"); },
+          h("div.form-row", null, field("فاصله‌ی هشدار تکراری (دقیقه)", f.cooldown), field("یادآوری قطعی هر چند دقیقه", f.remind, "صفر یعنی بدون یادآوری")), h("div.form-row", null, field("پردازنده بیشتر از (٪)", f.cpu), field("حافظه بیشتر از (٪)", f.memory)), h("div.form-row", null, field("گم شدن بسته بیشتر از (٪)", f.loss), field("تاخیر بیشتر از (ms)", f.latency, "صفر یعنی خاموش")),
+          h("label.check", null, quiet, h("span", null, h("b", null, "ساعت سکوت"), h("div.hint", null, "فقط قطعی‌ها فرستاده می‌شوند؛ بقیه بعد از پایان سکوت می‌رسند. به ساعت سرور."))), h("div.form-row", null, field("از", from), field("تا", to)),
+          h("div.field", null, h("span", null, "کدام خبرها فرستاده شود"), h("div.checks", null, kinds.map(([k, e]) => h("label.check", null, e, h("span", null, k.name))))))), tg)];
+  },
+  channel(type, old) {
+    const spec = CHANNEL[type], cfg = old ? old.config : {}, name = h("input", { maxlength: "40", value: old ? old.name : spec.name }), level = pick(Object.entries(LEVEL), old ? old.level : "info"), on = h("input", { type: "checkbox", checked: old ? old.enabled : true });
+    const inputs = spec.fields.map(([k, label, hint, opts]) => { const saved = old && old.saved.includes(k); return [k, label, opts ? pick(opts, cfg[k] || opts[0][0]) : h("input", { dir: "ltr", type: k === "password" ? "password" : "text", autocomplete: "off", value: cfg[k] || "", placeholder: saved ? "ذخیره شده؛ برای تغییر وارد کنید" : hint || "" })]; });
+    openModal((old ? "ویرایش " : "افزودن ") + spec.name, saveForm("ذخیره", async () => { await api("POST", "alerts/channels" + (old ? "/" + old.id : ""), { type, name: name.value, level: level.value, enabled: on.checked, config: Object.fromEntries(inputs.map(([k, , e]) => [k, e.value])) }); closeModal(); toast("ذخیره شد"); await this.load(); },
+      field("نام", name), inputs.map(([, label, e]) => field(label, e)), field("کدام هشدارها", level), h("label.check", null, on, h("span", null, "روشن"))));
+  },
+
+  // --- backups
+  async backups() {
+    const d = await api("GET", "backups"), auto = h("input", { type: "checkbox", checked: d.auto }), hour = pick(Array.from({ length: 24 }, (x, i) => [i, fa.format(i) + ":۰۰"]), d.hour), keep = h("input", { type: "number", dir: "ltr", min: "1", max: "365", value: String(d.keep) }), pw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", placeholder: d.encrypted ? "ذخیره شده؛ برای تغییر وارد کنید" : "بدون رمز" }), clear = h("input", { type: "checkbox" });
+    const s3on = h("input", { type: "checkbox", checked: d.s3.enabled }), s3 = [["endpoint", "آدرس سرویس", "https://s3.example.com"], ["bucket", "باکت", ""], ["region", "منطقه", "us-east-1"], ["prefix", "پوشه", "sutaw/"], ["key", "Access key", ""], ["secret", "Secret key", d.s3.has_secret ? "ذخیره شده" : ""]].map(([k, l, p]) => [k, l, h("input", { dir: "ltr", autocomplete: "off", type: k === "secret" ? "password" : "text", value: d.s3[k] || "", placeholder: p })]);
+    const file = h("input", { type: "file", accept: ".json,application/json", class: "hidden", onchange: async () => { const f = file.files[0]; file.value = ""; if (!f) return; let x; try { x = JSON.parse(await f.text()); } catch (e) { return toast("این فایل پشتیبان نیست", "err"); } this.restore({ file: x }, x.encrypted); } });
+    const KIND = { auto: "خودکار", manual: "دستی", "before-restore": "قبل از بازیابی" };
+    return [h("section.card", null, h("div.card-head", null, h("h2", null, "پشتیبان‌های این سرور"), h("div.actions", null, button("پشتیبان‌گیری", "primary", (b) => act(b, async () => { const r = await api("POST", "backups", {}); await this.load(); if (r.error) throw new Error("فایل روی سرور ذخیره شد، ولی ارسال به بیرون نشد: " + r.error); }, "پشتیبان ساخته شد")), button("بازیابی از فایل", "", () => file.click()), file)),
+        d.last && d.last.error ? h("div.notice.warn", null, h("div", null, h("h3", null, "آخرین پشتیبان کامل نشد"), h("p", null, d.last.error))) : null,
+        d.files.length ? h("div.scroll.tall", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "نوع", "اندازه", "رمزدار", ""].map((x) => h("th", null, x)))), h("tbody", null, d.files.map((x) => h("tr", null, h("td", null, when(x.time)), h("td", null, KIND[x.kind]), h("td.n", null, ltr(bytes(x.size))), h("td", null, x.encrypted ? "بله" : "خیر"), h("td", null, h("div.actions", null, button("بازیابی", "small", () => this.restore({ name: x.name }, false)), h("a.btn.small", { href: "api/backups/" + x.name, download: x.name }, "دانلود"),
+          button("حذف", "small.danger", () => confirmBox("حذف پشتیبان", "این فایل از روی سرور پاک می‌شود.", "حذف فایل", async () => { await api("DELETE", "backups/" + x.name); await this.load(); }))))))))) : h("p.hint", null, "هنوز پشتیبانی نیست."),
+        h("p.hint", null, "تانل‌ها، پورت‌ها، کلیدهای تانل و تنظیمات هشدار داخل فایل است. کاربران، رمزها و توکن‌های پنل داخلش نیست.")),
+      h("section.card", null, h("h2", null, "برنامه و رمز"), saveForm("ذخیره", async () => { await api("POST", "backups/config", { auto: auto.checked, hour: +hour.value, keep: +keep.value, passphrase: pw.value, clear_passphrase: clear.checked, s3: Object.assign({ enabled: s3on.checked }, Object.fromEntries(s3.map(([k, , e]) => [k, e.value]))) }); toast("ذخیره شد"); await this.load(); },
+        h("label.check", null, auto, h("span", null, h("b", null, "هر روز خودکار پشتیبان بگیر"))), h("div.form-row.three", null, field("ساعت (به وقت سرور)", hour), field("تعداد نگه‌داری", keep), field("رمز فایل‌ها (حداقل ۱۲ حرف)", pw)), d.encrypted ? h("label.check", null, clear, h("span", null, "رمز را بردار و فایل‌های بعدی را بدون رمز ذخیره کن")) : null, h("p.hint", null, "رمز را جای دیگری هم نگه دارید. اگر این سرور از دست برود، فایل رمزدار بدون آن باز نمی‌شود."),
+        h("label.check", null, s3on, h("span", null, h("b", null, "یک نسخه به فضای S3 هم بفرست"), h("div.hint", null, "با هر سرویس سازگار با S3 کار می‌کند. رمز فایل‌ها باید روشن باشد."))), h("div.form-row.three", null, s3.map(([, l, e]) => field(l, e)))))];
+  },
+  restore(src, locked) {
+    const show = async (pass) => {
+      const body = Object.assign({ passphrase: pass }, src), d = await api("POST", "backups/preview", body), N = { add: ["اضافه می‌شود", "ok"], remove: ["حذف می‌شود", "bad"], edit: ["تغییر می‌کند", "warn"], same: ["بدون تغییر", "none"] };
+      openModal("پیش‌نمایش بازیابی", h("p", null, "پشتیبان ", when(d.created), "، نسخه‌ی ", ltr(d.version)), d.warnings.map((w) => h("div.notice.warn", null, h("div", null, h("p", null, w)))), h("div.scroll.tall", null, h("table", null, h("tbody", null, d.tunnels.map((t) => h("tr", null, h("td", null, h("b", null, t.name || "#" + t.id), h("div.hint", null, mono(t.peer))), h("td", null, h("span.tag-" + N[t.change][1], null, N[t.change][0]),
+        t.fields.map((f) => h("div.hint", null, ltr(f.key + (f.from || f.to ? ": " + (f.from || "∅") + " → " + (f.to || "∅") : "")))))))))), h("p.hint", null, "قبل از بازیابی، از وضعیت فعلی یک پشتیبان گرفته می‌شود. تانل‌ها چند ثانیه قطع می‌شوند."),
+        h("div.actions", null, button("بازیابی", "primary", async (b) => { if (await act(b, async () => { await api("POST", "restore", body); return true; }, "بازیابی شد")) { closeModal(); this.load(); } }), button("انصراف", "", closeModal)));
+    };
+    if (!locked) return show("").catch((e) => { if (/رمز/.test(e.message)) this.restore(src, true); else toast(e.message, "err"); });
+    const pw = h("input", { type: "password", dir: "ltr", autocomplete: "off", required: true }); openModal("رمز فایل پشتیبان", saveForm("ادامه", () => show(pw.value), field("رمز", pw)));
   },
   telegram(c) {
     const on = h("input", { type: "checkbox", checked: c.enabled }), token = h("input", { dir: "ltr", autocomplete: "off", placeholder: c.has_token ? "ذخیره شده؛ برای تغییر وارد کنید" : "123456:ABC..." });
@@ -6425,25 +7710,15 @@ const Settings = {
       h("p.hint", null, "ربات را از ", ltr("@BotFather"), " بسازید، یک پیام به آن بدهید و شناسه‌ی خودتان را از ", ltr("@userinfobot"), " بگیرید.", isIran() ? " اگر تلگرام از ایران بسته باشد، پیام از سرور خارجِ وصل به پنل فرستاده می‌شود." : ""),
       h("div.actions", null, save, c.has_token && c.chat ? button("ارسال پیام آزمایشی", "", (b) => act(b, () => api("POST", "telegram/test", {}), "پیام ارسال شد")) : null))];
   },
-  account(user) {
-    const u = h("input", { dir: "ltr", value: user, autocomplete: "username" }), cur = h("input", { type: "password", dir: "ltr", autocomplete: "current-password" }), nw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", minlength: "8" });
-    const err = h("div.form-err", { role: "alert" }), save = h("button.btn", { type: "submit" }, "تغییر رمز");
-    return [h("h2", null, "حساب ورود"), h("form.form", { onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = ""; save.disabled = true;
-      try { await api("POST", "account", { user: u.value.trim(), current: cur.value, new: nw.value }); toast("رمز عوض شد؛ دوباره وارد شوید"); this.acc._sig = null; showLogin(); } catch (x) { err.textContent = x.message; } finally { save.disabled = false; }
-    } }, h("label.field", null, h("span", null, "نام کاربری"), u), h("div.form-row", null, h("label.field", null, h("span", null, "رمز فعلی"), cur), h("label.field", null, h("span", null, "رمز جدید"), nw)), err, h("div.actions", null, save))];
-  },
-  backup() {
-    const file = h("input", { type: "file", accept: ".json,application/json", class: "hidden", onchange: async () => {
-      const f = file.files[0]; if (!f) return;
-      let d; try { d = JSON.parse(await f.text()); } catch (e) { file.value = ""; return toast("این فایل پشتیبان نیست", "err"); }
-      file.value = "";
-      confirmBox("برگرداندن پشتیبان", "همه‌ی تانل‌های فعلی با " + fa.format(Object.keys(d.tunnels || {}).length) + " تانل این فایل جایگزین می‌شوند.", "برگرداندن", () => api("POST", "restore", d));
-    } });
-    return [h("h2", null, "پشتیبان"), h("p", null, "تانل‌ها، پورت‌ها و تنظیمات در یک فایل. کلیدهای تانل هم داخلش است؛ جای امن نگهش دارید."),
-      h("div.actions", null, h("a.btn", { href: "api/backup", download: true }, "دانلود پشتیبان"), button("برگرداندن از فایل", "", () => file.click())), file];
-  }
 };
+const LEVEL = { info: "همه‌ی خبرها", warning: "هشدارها و قطعی‌ها", critical: "فقط قطعی‌ها" };
+const CHANNEL = {
+  email: { name: "ایمیل", fields: [["host", "سرور SMTP", "smtp.example.com"], ["port", "پورت", "465"], ["security", "امنیت اتصال", "", [["ssl", "SSL/TLS"], ["starttls", "STARTTLS"], ["none", "بدون رمزنگاری"]]], ["user", "نام کاربری", ""], ["password", "رمز", ""], ["from", "فرستنده", "panel@example.com"], ["to", "گیرنده‌ها، با کاما", "me@example.com"]] },
+  discord: { name: "دیسکورد", fields: [["url", "آدرس وب‌هوک", "https://discord.com/api/webhooks/..."]] },
+  ntfy: { name: "ntfy", fields: [["url", "آدرس موضوع", "https://ntfy.sh/my-topic"], ["token", "توکن (اختیاری)", ""]] },
+  webhook: { name: "وب‌هوک", fields: [["url", "آدرس", "https://example.com/hook"], ["secret", "کلید امضا (اختیاری)", ""]] }
+};
+const browser = (a) => { const b = /Edg\//.test(a) ? "Edge" : /Firefox\//.test(a) ? "Firefox" : /Chrome\//.test(a) ? "Chrome" : /Safari\//.test(a) ? "Safari" : a.slice(0, 24) || "?", o = /Android/.test(a) ? "Android" : /iPhone|iPad/.test(a) ? "iOS" : /Windows/.test(a) ? "Windows" : /Mac OS/.test(a) ? "macOS" : /Linux/.test(a) ? "Linux" : ""; return b + (o ? " · " + o : ""); };
 
 // ---------------- shell, routing, polling
 const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, settings: Settings };
@@ -6456,14 +7731,14 @@ function crumb(parts) {
   slot($("crumbs"), parts, () => parts.map(([t, href], i) => [i ? h("i", { "aria-hidden": "true" }, "/") : null, href ? h("a", { href }, t) : h("b", null, t)]));
 }
 function navigate() {
-  const m = /^#\/(?:t\/(\d+)(?:\/(\w+))?|(\w+)(?:\/(\d+))?)?/.exec(location.hash) || [];
+  const m = /^#\/(?:t\/(\d+)(?:\/(\w+))?|(\w+)(?:\/(\w+))?)?/.exec(location.hash) || [];
   const name = m[1] ? "tunnel" : m[3] !== "tunnel" && VIEWS[m[3]] ? m[3] : "home", keep = S.view === "tunnel" && name === "tunnel";
   if (S.view && VIEWS[S.view].destroy) VIEWS[S.view].destroy();
   $("tip").classList.add("hidden");
   S.view = name;
   const root = $("view");
   root.replaceChildren(); root.className = "v-" + name;
-  VIEWS[name].build(root, m[1] ? +m[1] : m[4] ? +m[4] : undefined, m[2] || "");
+  VIEWS[name].build(root, m[1] ? +m[1] : +m[4] || undefined, m[2] || m[4] || "");
   crumb([[VIEWS[name].title]]);
   const cur = name === "tunnel" ? "tunnels" : name;
   document.querySelectorAll("#nav a,#tabs a").forEach((a) => { if (a.dataset.v === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
@@ -6491,8 +7766,8 @@ $("bell-btn").addEventListener("click", () => {
 function palette() {
   if (!S.state) return;
   const ts = S.state.tunnels, go = (x) => () => { location.hash = x; };
-  const items = [...Object.keys(VIEWS).filter((v) => v !== "tunnel").map((v) => [VIEWS[v].title, "صفحه", go("#/" + (v === "home" ? "" : v))]), ...ts.flatMap((t) => [[tname(t), P(t.type).name + " · " + t.peer, go("#/t/" + t.id)], ["تست کامل " + tname(t), "فرمان", () => { Tunnel.autotest = true; location.hash = "#/t/" + t.id + "/diag"; }], ["مقایسه‌ی پروتکل‌ها روی " + tname(t), "فرمان", go("#/bench/" + t.id)]]),
-    ["افزودن سرور", "فرمان", addModal], ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], ["خروج", "فرمان", logout]];
+  const items = [...Object.keys(VIEWS).filter((v) => v !== "tunnel").map((v) => [VIEWS[v].title, "صفحه", go("#/" + (v === "home" ? "" : v))]), ...ts.flatMap((t) => [[tname(t), P(t.type).name + " · " + t.peer, go("#/t/" + t.id)], ["تست کامل " + tname(t), "فرمان", () => { Tunnel.autotest = true; location.hash = "#/t/" + t.id + "/diag"; }], ["تست پروتکل‌ها روی " + tname(t), "فرمان", go("#/bench/" + t.id)]]),
+    ...(can("admin") ? [["افزودن سرور", "فرمان", addModal]] : []), ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], ["خروج", "فرمان", logout]];
   let at = 0, shown = [];
   const list = h("div.pal", { role: "listbox" }), q = h("input", { type: "search", placeholder: "نام تانل، آی‌پی، صفحه یا فرمان", "aria-label": "جستجو", oninput: () => { at = 0; draw(); }, onkeydown: (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % (shown.length || 1); draw(); }
@@ -6531,6 +7806,7 @@ function showLogin() {
 }
 async function showApp() {
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  try { S.me = await api("GET", "me"); } catch (e) { if (e.auth) return; }
   try { S.proto = Object.fromEntries((await api("GET", "protocols")).protocols.map((p) => [p.id, p])); } catch (e) { if (e.auth) return; }
   navigate(); await refresh(); loop();
 }
@@ -6541,11 +7817,15 @@ function toggleTheme() {
 }
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const ask = (on) => { $("lc-box").classList.toggle("hidden", !on); $("lc").required = on; if (!on) $("lc").value = ""; };
   $("login-err").textContent = ""; $("login-btn").disabled = true;
   try {
-    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value }) });
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value, code: $("lc").value.trim() }) });
+    const why = r.ok ? "" : (await r.json().catch(() => ({}))).error;
+    if (why === "otp") { ask(true); $("lc").focus(); $("login-btn").disabled = false; return; }
+    if (why === "otp wrong") { $("lc").value = ""; $("lc").focus(); throw new Error("کد دومرحله‌ای درست نیست یا قبلاً استفاده شده است."); }
     if (!r.ok) throw new Error(r.status === 429 ? "تلاش زیاد بود؛ ۵ دقیقه صبر کنید." : "نام کاربری یا رمز عبور درست نیست.");
-    $("lp").value = ""; await showApp();
+    $("lp").value = ""; ask(false); await showApp();
   } catch (x) { $("login-err").textContent = x instanceof TypeError ? "ارتباط با پنل برقرار نشد." : x.message; }
   $("login-btn").disabled = false;
 });

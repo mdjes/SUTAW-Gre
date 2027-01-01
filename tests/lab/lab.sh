@@ -15,12 +15,12 @@ up)
         ip -n "lab-$h" link set lo up; ip -n "lab-$h" addr add "45.0.$n.2/24" dev eth0; ip -n "lab-$h" link set eth0 up
         ip -n lab-router addr add "45.0.$n.1/24" dev "r-$h"; ip -n lab-router link set "r-$h" up
         ip -n "lab-$h" route add default via "45.0.$n.1"
-        r=$ROOT/$h; mkdir -p "$r"/{lib,sbin,libexec,run/lock,tmp}; cp -a /etc "$r/etc"
+        r=$ROOT/$h; mkdir -p "$r"/{lib,sbin,libexec,backups,run/lock,tmp}; cp -a /etc "$r/etc"
         mkdir -p /var/lib/sutaw-gre /usr/local/lib/sutaw-gre
         # A long-lived process keeps each host's network and file view.
         setsid ip netns exec "lab-$h" unshare -m bash -c 'mount --make-rprivate /; mount --bind $0/etc /etc
             mount --bind $0/lib /var/lib/sutaw-gre; mount --bind $0/sbin /usr/local/sbin; mount --bind $0/libexec /usr/local/lib/sutaw-gre
-            mount --bind $0/run /run; echo $$ > /run/holder; exec sleep infinity' "$r" > /dev/null 2>&1 < /dev/null &
+            mount --bind $0/backups /var/backups; mount --bind $0/run /run; echo $$ > /run/holder; exec sleep infinity' "$r" > /dev/null 2>&1 < /dev/null &
         for _ in {1..50}; do [[ -s $r/run/holder ]] && break; sleep 0.1; done
     done;;
 down)

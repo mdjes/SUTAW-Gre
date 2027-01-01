@@ -6,6 +6,9 @@ const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", lat
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
 const otherSide = () => isIran() ? "خارج" : "ایران";
+// What the signed-in person may do; the server checks it again.
+const ROLE = { viewer: "بیننده", operator: "اپراتور", admin: "مدیر", owner: "مالک" };
+const can = (role) => Object.keys(ROLE).indexOf(S.me ? S.me.role : "viewer") >= Object.keys(ROLE).indexOf(role);
 const tname = (t) => t.name || "تانل " + fa.format(t.id);
 const isDown = (t) => t.status === "no-reply" || t.status === "down";
 // What the measurements say, on top of the plain up/down state.
@@ -31,6 +34,13 @@ const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("di
 function route(t) {
   const iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
   return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
+}
+// Start the full test of one tunnel and show how it ended, without leaving the list.
+function testButton(t) {
+  const x = t.test, run = x && x.state === "running";
+  const b = button(run ? "در حال تست..." : "تست", "small", (e) => act(e, () => api("POST", "tunnels/" + t.id + "/test", {}))); b.disabled = run || !t.enabled || !can("operator"); b.setAttribute("aria-label", "تست " + tname(t));
+  const v = !x || run ? null : x.state === "error" ? ["bad", "تست کامل نشد"] : { ok: ["ok", "تست سالم"], warn: ["warn", "تست با هشدار"], fail: ["bad", "تست ناموفق"] }[x.verdict];
+  return h("span.testline", null, b, run ? h("span.mark.run.spin") : v ? h("a.tag-" + v[0], { href: "#/t/" + t.id + "/diag", title: when(x.at) }, v[1]) : null);
 }
 function spark(a, cls) {
   const v = a.slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);

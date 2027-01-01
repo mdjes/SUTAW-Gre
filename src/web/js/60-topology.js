@@ -88,74 +88,77 @@ function nodeCard(n) {
 }
 const Nodes = {
   title: "نودها",
-  build(root) { this.grid = h("div.tgrid"); add(root, [pageHead("نودها", h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.grid]); },
+  build(root) { this.grid = h("div.tgrid"); add(root, [pageHead("نودها", can("admin") && h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.grid]); },
   update(s) {
     const sv = s.server, old = s.tunnels.filter((t) => t.link.up && newer(sv.version, t.link.version));
     slot(this.grid, [Math.round(sv.cpu), Math.round(sv.load * 10), s.tunnels.map((t) => [t.id, t.name, t.link.up, t.link.version, Math.round((t.link.sys || {}).cpu), (t.link.sys || {}).conntrack])], () => [
       nodeCard({ name: "این سرور", ip: sv.public_ip, up: true, sys: sv, role: isIran() ? "مستر · ایران" : "مستر · خارج" }),
       s.tunnels.map((t) => nodeCard({ name: tname(t), ip: t.peer, up: t.link.up, silent: !t.link.up && !isDown(t), sys: t.link.sys && t.link.sys.hostname ? t.link.sys : null, role: "نود · " + otherSide(), acts: [h("a.btn", { href: "#/t/" + t.id }, "تانل"),
-        old.includes(t) && !t.node_of_other ? button("آپدیت به " + sv.version, "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null, !t.link.up && t.join ? button("دستور اتصال", "", () => joinModal(t)) : null] }))]);
+        old.includes(t) && !t.node_of_other && can("admin") ? button("آپدیت به " + sv.version, "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null, !t.link.up && t.join ? button("دستور اتصال", "", () => joinModal(t)) : null] }))]);
   }
 };
 
-// ---------------- comparing protocols on the real path
+// ---------------- every protocol in one list, tested one by one or all together
 const Bench = {
-  title: "مقایسه‌ی پروتکل‌ها",
+  title: "تست پروتکل‌ها",
   build(root, id) {
-    this.id = id || null; this.root = root; this.policy = null; this.data = null; this.picked = null; this.shown = null;
-    this.form = h("section.card"); this.out = h("section.card");
-    add(root, [pageHead("مقایسه‌ی پروتکل‌ها"), this.form, this.out]);
+    this.id = id || null; this.root = root; this.policy = null; this.data = null; this.shown = null; this.secs = pref("secs") || "3";
+    this.form = h("section.card"); this.out = h("section.card.flush"); this.note = h("p.hint");
+    add(root, [pageHead("تست پروتکل‌ها", button("CSV", "", () => this.export("csv")), button("JSON", "", () => this.export("json"))), this.form, this.out, this.note]);
   },
   destroy() { clearTimeout(this.timer); this.root = null; },
+  async start(types) { await api("POST", "tunnels/" + this.id + "/benchmark", { types, secs: +this.secs }); await this.poll(); },
   update(s) {
     const ts = s.tunnels.filter((t) => !t.node_of_other);
     if (!this.id || !ts.some((t) => t.id === this.id)) this.id = ts.length ? ts[0].id : null;
     const t = this.t = ts.find((x) => x.id === this.id);
     if (!t) { slot(this.form, 0, () => h("div.empty", null, "اول یک سرور اضافه کنید.")); this.out.classList.add("hidden"); return; }
-    if (this.shown !== t.id) { this.shown = t.id; this.picked = null; this.poll(); }
-    const running = this.data && this.data.job && this.data.job.state === "running";
-    slot(this.form, [ts.map((x) => [x.id, x.name]), t.id, t.link.up, t.link.types, s.server.types, running], () => {
-      const sel = h("select", { "aria-label": "تانل", onchange: () => { location.hash = "#/bench/" + sel.value; } }, ts.map((x) => h("option", { value: String(x.id) }, tname(x)))); sel.value = String(t.id);
-      const can = Object.keys(S.proto).filter((k) => support(k, t.link)[0] !== "no");
-      this.picked = this.picked || new Set(can.filter((k) => support(k, t.link)[0] === "ok"));
-      const secs = h("select", null, [[2, "۲ ثانیه"], [3, "۳ ثانیه"], [6, "۶ ثانیه"], [10, "۱۰ ثانیه"]].map(([v, l]) => h("option", { value: String(v) }, l))); secs.value = "3";
-      const go = button(running ? "در حال آزمایش..." : "شروع مقایسه", "primary", (b) => act(b, async () => { await api("POST", "tunnels/" + t.id + "/benchmark", { types: [...this.picked], secs: +secs.value }); await this.poll(); }));
-      go.disabled = running || !t.link.up || !this.picked.size;
-      return [h("p", null, "هر پروتکل چند ثانیه به صورت یک تانل موقت جدا بین همین دو سرور بالا می‌آید و اندازه‌گیری می‌شود. تانل اصلی قطع نمی‌شود، ولی تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود ", ltr("64 MB"), " در هر جهت برای هر پروتکل."),
-        t.link.up ? null : h("div.notice.warn", null, h("div", null, h("h3", null, "سرور مقابل به پنل وصل نیست"), h("p", null, "دستور اتصال را یک بار روی آن اجرا کنید."))),
-        h("div.form-row", null, h("label.field", null, h("span", null, "تانل"), sel), h("label.field", null, h("span", null, "مدت تست سرعت در هر جهت"), secs)),
-        GROUPS.filter(([g]) => can.some((k) => P(k).group === g)).map(([g, title]) => h("div.pick-group", null, h("div.pick-title", null, h("b", null, title)), h("div.chips", null, can.filter((k) => P(k).group === g).map((k) => h("button.chip", { type: "button", disabled: running, title: support(k, t.link)[1], "aria-pressed": String(this.picked.has(k)), onclick: (e) => {
-          if (this.picked.has(k)) this.picked.delete(k); else this.picked.add(k); e.currentTarget.setAttribute("aria-pressed", String(this.picked.has(k))); go.disabled = !this.picked.size || !t.link.up; } }, ltr(P(k).name), support(k, t.link)[0] === "install" ? h("small", null, "نصب می‌شود") : null))))),
-        h("div.actions", null, go, running ? button("توقف", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/benchmark_stop", {}))) : null)];
+    if (this.shown !== t.id) { this.shown = t.id; this.data = null; this.poll(); }
+    const job = this.data && this.data.job, running = !!job && job.state === "running", best = this.best();
+    slot(this.form, [ts.map((x) => [x.id, x.name]), t.id, t.type, t.link.up, t.link.types, s.server.types, running, this.policy, best && best.type, job && job.error], () => {
+      const sel = h("select", { onchange: () => { location.hash = "#/bench/" + sel.value; } }, ts.map((x) => h("option", { value: String(x.id) }, tname(x)))); sel.value = String(t.id);
+      const secs = h("select", { onchange: () => { this.secs = secs.value; pref("secs", secs.value); } }, [[1, "۱ ثانیه"], [3, "۳ ثانیه"], [6, "۶ ثانیه"], [10, "۱۰ ثانیه"]].map(([v, l]) => h("option", { value: String(v) }, l))); secs.value = this.secs;
+      const pol = h("select", { onchange: () => { this.policy = pol.value; this.poll(); } }, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))); pol.value = this.policy || "balanced";
+      const list = Object.keys(S.proto).filter((k) => support(k, t.link)[0] !== "no"), all = button("تست همه (" + fa.format(list.length) + ")", "primary", (b) => act(b, () => this.start(list)));
+      all.disabled = running || !t.link.up || !can("operator");
+      return [h("p", null, "هر پروتکل جدا و به صورت یک تانل موقت بین همین دو سرور تست می‌شود و تانل اصلی قطع نمی‌شود. تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود ", ltr("64 MB"), " در هر جهت."),
+        t.link.up ? null : h("div.notice.warn", null, h("div", null, h("h3", null, "سرور مقابل به پنل وصل نیست"), h("p", null, "برای تست، دستور اتصال را یک بار روی آن اجرا کنید.")), t.join ? h("div.actions", null, button("دستور اتصال", "", () => joinModal(t))) : null),
+        job && job.error ? h("div.notice.warn", null, h("div", null, h("h3", null, trErr(job.error)))) : null,
+        h("div.form-row.three", null, h("label.field", null, h("span", null, "تانل"), sel), h("label.field", null, h("span", null, "مدت تست سرعت در هر جهت"), secs), h("label.field", null, h("span", null, "رتبه‌بندی بر اساس"), pol)),
+        best && !running ? h("div.notice.ok", null, h("div", null, h("h3", null, "پیشنهاد: ", ltr(P(best.type).name)), h("p", null, P(best.type).fit)), best.type !== t.type ? h("div.actions", null, h("a.btn", { href: "#/t/" + this.id + "/config" }, "رفتن به تغییر پروتکل")) : h("span", null, "همین حالا فعال است")) : null,
+        h("div.actions", null, all, running ? button("توقف", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/benchmark_stop", {}))) : null)];
     });
+    this.draw();
   },
+  best() { return this.data ? this.data.latest.reduce((a, r) => r.score != null && (!a || r.score > a.score) ? r : a, null) : null; },
   async poll() {
     clearTimeout(this.timer);
     const id = this.id;
-    try { const d = await api("GET", "tunnels/" + id + "/benchmark" + (this.policy ? "?policy=" + this.policy : "")); if (!this.root || this.id !== id) return; this.data = d; this.policy = d.policy; this.draw(); } catch (e) { if (e.auth) return; }
-    if (this.root && this.data && this.data.job && this.data.job.state === "running") this.timer = setTimeout(() => this.poll(), 1500);
-    if (S.state) this.update(S.state);
+    try { const d = await api("GET", "tunnels/" + id + "/benchmark" + (this.policy ? "?policy=" + this.policy : "")); if (!this.root || this.id !== id) return; this.data = d; this.policy = d.policy; } catch (e) { if (e.auth) return; }
+    if (this.root && this.data && this.data.job && this.data.job.state === "running") this.timer = setTimeout(() => this.poll(), 1200);
+    if (this.root && S.state) this.update(S.state);
   },
   draw() {
-    const d = this.data, job = d.job, run = job && (job.state === "running" || job.error) ? job : d.history[0];
-    this.out.classList.toggle("hidden", !run && !job);
-    if (!run) return;
-    slot(this.out, [d.policy, run, job && job.now], () => {
-      const rows = run.results.slice().sort((a, b) => (b.score ?? -1) - (a.score ?? -1)), best = rows[0] && rows[0].score != null ? rows[0] : null, top = Math.max(1, ...rows.map((r) => Math.max(r.down || 0, r.up || 0)));
-      const pol = h("select", { "aria-label": "معیار رتبه‌بندی", onchange: () => { this.policy = pol.value; this.poll(); } }, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))); pol.value = d.policy;
-      const bar = (v, c) => { const i = h("i." + c); i.style.width = (v ? Math.max(1.5, 100 * v / top) : 0) + "%"; return h("div.sbar", null, i, ltr(v ? rate(v) : "—")); };
-      return [h("div.card-head", null, h("h2", null, job && job.state === "running" ? "نتیجه‌ی زنده" : "آخرین نتیجه"), h("div.actions", null, pol, button("CSV", "", () => this.export("csv", run)), button("JSON", "", () => this.export("json", run)))),
-        job && job.state === "running" ? h("div.notice.info", null, h("div", null, h("h3", null, job.stage === "install" ? "در حال آماده کردن دو سرور و نصب نیازها..." : "در حال آزمایش " + (job.now ? P(job.now).name : "") + " (" + fa.format(job.results.length + 1) + " از " + fa.format(job.types.length) + ")")))
-          : job && job.error && run === job ? h("div.notice.warn", null, h("div", null, h("h3", null, trErr(job.error)))) : best ? h("div.notice.ok", null, h("div", null, h("h3", null, "پیشنهاد برای «" + POLICY[d.policy] + "»: ", ltr(P(best.type).name)), h("p", null, P(best.type).fit)),
-            best.type !== this.t.type ? h("div.actions", null, h("a.btn", { href: "#/t/" + this.id + "/config" }, "رفتن به تغییر پروتکل")) : h("span", null, "همین حالا فعال است")) : null,
-        rows.length ? h("div.scroll", null, h("table.grid.bench", null, h("thead", null, h("tr", null, ["امتیاز", "پروتکل", "خارج به ایران", "ایران به خارج", "تاخیر", "نوسان", "گم شدن", "زمان اتصال", "پردازنده"].map((x) => h("th", null, x)))), h("tbody", null, rows.map((r) => r.ok ? h("tr", null, h("td", null, ring(r.score)), h("td", null, protoTag(r.type)), h("td", null, bar(r.down, "a")), h("td", null, bar(r.up, "b")),
-          [ms(r.rtt), ms(r.jitter), Math.round(r.loss) + "%", r.setup + " s", r.cpu == null ? "—" : Math.round(r.cpu) + "%"].map((v) => h("td.n", null, ltr(v)))) : h("tr.off", null, h("td", null, "—"), h("td", null, protoTag(r.type)), h("td", { colSpan: 7 }, h("span.tag-bad", null, trErr(r.error)))))))) : null,
-        run.t ? h("p.hint", null, "اندازه‌گیری در ", when(run.t), ". امتیاز فقط برای مقایسه‌ی همین اجرا است؛ پردازنده، مصرف کل همین سرور هنگام تست سرعت است.") : null];
+    const d = this.data, t = this.t, job = d && d.job && d.job.state === "running" ? d.job : null, res = Object.fromEntries((d ? d.latest : []).map((r) => [r.type, r]));
+    const waiting = job ? job.types.slice(job.results.length).filter((k) => k !== job.now) : [], top = Math.max(1, ...Object.values(res).map((r) => Math.max(r.down || 0, r.up || 0)));
+    slot(this.out, [t.id, t.type, t.link.up, t.link.types, t.link.installable, S.state.server.types, res, job && [job.now, job.stage], waiting], () => {
+      const bar = (label, v, c) => { const i = h("i." + c); i.style.width = (v ? Math.max(1.5, 100 * v / top) : 0) + "%"; return h("div.sbar", null, h("small", null, label), i, ltr(v ? rate(v) : "—")); };
+      const row = (k) => {
+        const r = res[k], sup = support(k, t.link), now = job && job.now === k, wait = waiting.includes(k);
+        const b = button(wait ? "در صف" : r ? "تست دوباره" : "تست", "", (x) => act(x, () => this.start([k]))); b.disabled = sup[0] === "no" || !t.link.up || wait || !can("operator"); b.setAttribute("aria-label", "تست " + P(k).name);
+        return h("div.prow" + (sup[0] === "no" ? ".off" : ""), { "data-id": k }, r && r.ok ? ring(r.score) : ring(null), h("div.pname", null, protoTag(k), h("small", null, ltr(netLabel(P(k))), k === t.type ? h("span.tag-ok", null, "فعال") : null, P(k).level === "beta" ? h("span", null, "آزمایشی") : null, sup[0] !== "ok" ? h("span", null, sup[1]) : null)),
+          now ? h("div.pres", null, h("span.mark.run.spin"), h("span", null, job.stage === "install" ? "در حال آماده کردن دو سرور..." : "در حال تست...")) : !r || sup[0] === "no" ? h("div.pres.hint", null, sup[0] === "no" ? "" : "هنوز تست نشده") : !r.ok ? h("div.pres", null, h("span.tag-bad", null, trErr(r.error)), h("small", null, when(r.t)))
+            : h("div.pres.full", null, bar("به ایران", r.down, "a"), bar("به خارج", r.up, "b"), metric("تاخیر", ms(r.rtt)), metric("نوسان", ms(r.jitter)), metric("گم شدن", Math.round(r.loss) + "%"), metric("زمان اتصال", r.setup + " s"), h("small", null, when(r.t))),
+          now ? h("span") : b);
+      };
+      return GROUPS.map(([g, title, text]) => h("section.pgroup", null, h("div.pick-title", null, h("b", null, title), h("span", null, text)), Object.keys(S.proto).filter((k) => P(k).group === g).map(row)));
     });
+    this.note.textContent = "نتیجه‌ی هر پروتکل تا ۱۴ روز نگه داشته می‌شود و ترتیب پشتیبان‌های خودکار از همین نتیجه‌ها ساخته می‌شود.";
   },
-  export(kind, run) {
+  export(kind) {
+    const rows = this.data ? this.data.latest : []; if (!rows.length) return toast("هنوز نتیجه‌ای نیست", "err");
     const name = "sutaw-benchmark-" + this.id + "." + kind;
-    if (kind === "json") return save(name, "application/json", JSON.stringify({ tunnel: this.t.name, policy: this.data.policy, time: run.t || run.at, results: run.results }, null, 2));
-    save(name, "text/csv", csv([["protocol", "ok", "score", "foreign_to_iran_bps", "iran_to_foreign_bps", "rtt_ms", "jitter_ms", "loss_percent", "setup_s", "cpu_percent", "error"]].concat(run.results.map((r) => [r.type, r.ok, r.score, r.down, r.up, r.rtt, r.jitter, r.loss, r.setup, r.cpu, r.error]))));
+    if (kind === "json") return save(name, "application/json", JSON.stringify({ tunnel: this.t.name, policy: this.data.policy, results: rows }, null, 2));
+    save(name, "text/csv", csv([["protocol", "time", "ok", "score", "foreign_to_iran_bps", "iran_to_foreign_bps", "rtt_ms", "jitter_ms", "loss_percent", "setup_s", "cpu_percent", "error"]].concat(rows.map((r) => [r.type, new Date(r.t * 1000).toISOString(), r.ok, r.score, r.down, r.up, r.rtt, r.jitter, r.loss, r.setup, r.cpu, r.error]))));
   }
 };

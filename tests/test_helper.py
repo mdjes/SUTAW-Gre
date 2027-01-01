@@ -12,6 +12,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TMP = tempfile.mkdtemp()
 os.environ.update(SUTAW_STATE=TMP + "/state", SUTAW_CONF_DIR=TMP + "/conf", SUTAW_CONFIG=TMP + "/main.conf")
+os.environ.pop("SUTAW_LAB", None)    # it lets alerts reach 127.0.0.1
 sys.path.insert(0, str(ROOT / "tools"))
 import build  # noqa: E402
 
