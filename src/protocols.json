@@ -64,9 +64,9 @@
  {"id":"bh-wsmux","name":"Backhaul WebSocket Mux","kind":"backhaul","via":"wsmux","net":"tcp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
   "fit":"WebSocket برای اتصال‌های زیاد.","limit":"فقط TCP. رمزنگاری ندارد."},
  {"id":"bh-wss","name":"Backhaul WebSocket TLS","kind":"backhaul","via":"wss","net":"tcp","overhead":0,"enc":true,"group":"backhaul","level":"beta","deps":"",
-  "fit":"WebSocket داخل TLS.","limit":"فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."},
+  "fit":"WebSocket داخل TLS.","limit":"فقط TCP. کلید سرور ایران بررسی می‌شود؛ هر دو سرور را آپدیت کنید (اول ایران)."},
  {"id":"bh-wssmux","name":"Backhaul WebSocket TLS Mux","kind":"backhaul","via":"wssmux","net":"tcp","overhead":0,"enc":true,"group":"backhaul","level":"beta","deps":"",
-  "fit":"WebSocket داخل TLS برای اتصال‌های زیاد.","limit":"فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."},
+  "fit":"WebSocket داخل TLS برای اتصال‌های زیاد.","limit":"فقط TCP. کلید سرور ایران بررسی می‌شود؛ هر دو سرور را آپدیت کنید (اول ایران)."},
  {"id":"bh-udp","name":"Backhaul UDP","kind":"backhaul","via":"udp","net":"udp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
   "fit":"فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.","limit":"فقط UDP. رمزنگاری ندارد."}
 ]

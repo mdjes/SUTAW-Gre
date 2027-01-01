@@ -254,8 +254,8 @@ tunnel_set() (
     fi
     rm -f "$old"
     exec 9>&-   # a swap above still holds the runtime lock, which the steps below take themselves
-    # The rules of shared ports span several tunnels, so all of them are rebuilt.
-    if (( share )) && systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
+    # The rules of shared ports span several tunnels, so all rules are written again; no tunnel reconnects.
+    if (( share )); then ( lock_runtime; preflight_global; [[ ! -f $STATE/active ]] || rules_write ) || warn 'The shared ports could not be applied; restart the service.'; fi
     # Address lists apply at once, without restarting any tunnel.
     if [[ $ROLE == iran ]]; then ( lock_runtime; preflight_global; [[ ! -f $STATE/active ]] || acl_apply ) || warn 'The address lists could not be applied; restart the service.'; fi
     ok "Tunnel $id updated."

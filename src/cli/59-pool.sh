@@ -73,7 +73,7 @@ pool_alive() {
 }
 # Writes the chains of the loaded tunnel in one step (iptables-restore), so no packet meets a half-written set.
 pool_fill() {
-    local members id w dest proto dport suffix i=0 k n bucket
+    local members id w dest proto dport suffix i=0 k n bucket chain own='' rc=0
     local -a seq=() ids=()
     members=$(pool_alive)
     while read -r id w dest; do
@@ -82,29 +82,30 @@ pool_fill() {
         for (( k=0; k<w; k++ )); do seq+=("$dest"); done
     done <<< "$members"
     n=${#seq[@]}
-    {
-        printf '*nat\n'
-        while read -r dport suffix; do
-            i=$((i+1))
-            [[ $suffix != - ]] || suffix=''
-            for proto in tcp udp; do
-                printf ':%s - [0:0]\n' "$C_LB${T_ID}_$i$proto"
-                (( n )) || continue
-                if [[ ${T_LB:-rr} == source ]]; then
-                    # 16 slices of the user's address: the same user reaches the same server.
-                    for (( bucket=0; bucket<16; bucket++ )); do
-                        printf -- '-A %s -s 0.0.0.%d/0.0.0.15 -p %s -j DNAT --to-destination %s\n' "$C_LB${T_ID}_$i$proto" "$bucket" "$proto" "${seq[$((bucket % n))]}$suffix"
-                    done
-                else
-                    for (( k=0; k<n-1; k++ )); do
-                        printf -- '-A %s -p %s -m statistic --mode nth --every %d --packet 0 -j DNAT --to-destination %s\n' "$C_LB${T_ID}_$i$proto" "$proto" "$((n-k))" "${seq[$k]}$suffix"
-                    done
-                    printf -- '-A %s -p %s -j DNAT --to-destination %s\n' "$C_LB${T_ID}_$i$proto" "$proto" "${seq[$((n-1))]}$suffix"
-                fi
-            done
-        done < <(pool_specs)
-        printf 'COMMIT\n'
-    } | iptables-restore -w 10 --noflush || return 1
+    # Inside rules_write the lines join its batch; on its own (pool_refresh) this is a batch of its own.
+    [[ -n $RULE_BATCH ]] || { own=1; batch_start; }
+    while read -r dport suffix; do
+        i=$((i+1))
+        [[ $suffix != - ]] || suffix=''
+        for proto in tcp udp; do
+            chain=$C_LB${T_ID}_$i$proto
+            ipt -t nat -N "$chain"
+            (( n )) || continue
+            if [[ ${T_LB:-rr} == source ]]; then
+                # 16 slices of the user's address: the same user reaches the same server.
+                for (( bucket=0; bucket<16; bucket++ )); do
+                    ipt -t nat -A "$chain" -s "0.0.0.$bucket/0.0.0.15" -p "$proto" -j DNAT --to-destination "${seq[$((bucket % n))]}$suffix"
+                done
+            else
+                for (( k=0; k<n-1; k++ )); do
+                    ipt -t nat -A "$chain" -p "$proto" -m statistic --mode nth --every "$((n-k))" --packet 0 -j DNAT --to-destination "${seq[$k]}$suffix"
+                done
+                ipt -t nat -A "$chain" -p "$proto" -j DNAT --to-destination "${seq[$((n-1))]}$suffix"
+            fi
+        done
+    done < <(pool_specs)
+    if [[ -n $own ]]; then batch_load nat || rc=1; batch_end; fi
+    (( rc == 0 )) || return 1
     printf '%s\n' "${ids[*]-}" > "$STATE/pool-$T_ID"
 }
 # Every group, after a server stopped or started answering.

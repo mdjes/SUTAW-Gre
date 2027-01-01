@@ -76,6 +76,22 @@ class Basics(unittest.TestCase):
         self.assertEqual((len(a), len(b)), (44, 44))
         self.assertNotEqual(a, b)
 
+    def test_rules_are_collected_into_one_restore_file(self):
+        script = (f"source {ROOT}/sutaw-gre.sh; iptables() {{ return 1; }}; iptables-restore() {{ cat; }}; batch_start;"
+                  " ipt -N SUTAWG_IN; ipt -N SUTAWG_IN; ipt -A SUTAWG_IN -j DROP; ipt -t nat -A SUTAWG_NPR -j RETURN;"
+                  " batch_load filter $'-I INPUT 1 -j SUTAWG_IN\\n'; batch_end")
+        out = subprocess.run(["bash", "-c", script], env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.splitlines(), ["*filter", ":SUTAWG_IN - [0:0]", "-A SUTAWG_IN -j DROP", "-I INPUT 1 -j SUTAWG_IN", "COMMIT"])
+
+    def test_only_link_settings_rebuild_a_tunnel(self):
+        script = (f"source {ROOT}/sutaw-gre.sh; T_TYPE=gre T_PEER_IP=45.0.2.2 T_REMOTE=45.0.2.2 T_LOCAL_TUN=10.200.1.1 T_PEER_TUN=10.200.1.2"
+                  " T_PORT= T_MTU=auto T_DIAL= T_DOMAIN= T_TUNE= T_AGENT_TOKEN=x T_TARGET=tun; sig() { T_PORTS=$1; link_signature; };"
+                  " sig 80; sig 81; T_MTU=1300; sig 80; T_TYPE=bh-tcp T_MTU=auto; sig 80; sig 81")
+        a, b, mtu, c, d = subprocess.run(["bash", "-c", script], env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(a, b)       # a port change is a firewall change only
+        self.assertNotEqual(a, mtu)
+        self.assertNotEqual(c, d)    # a forwarding type listens on the ports itself
+
     def test_port_targets(self):
         self.assertEqual(h.port_targets("3090 2080:443 5000-5010"), [(3090, 3090), (2080, 443), (5000, 5000)])
         self.assertEqual(h.port_targets("all"), [])
@@ -89,6 +105,18 @@ class Basics(unittest.TestCase):
         self.assertEqual(r["listen"]["tcp"], [1])
         self.assertEqual(r["test"]["result"]["metrics"], {"c": 2})
         self.assertNotIn("extra", r)
+
+
+class CliLines(unittest.TestCase):
+    def test_installs_never_hold_up_a_tunnel_change(self):
+        p = h.Panel.__new__(h.Panel)
+        p.cli_lock, p.install_lock = threading.Lock(), threading.Lock()
+        with p.install_lock:
+            self.assertFalse(p.cli_line("tunnel-set").locked())
+            self.assertIs(p.cli_line("type-install"), p.install_lock)
+        with p.cli_lock:
+            self.assertFalse(p.cli_line("cores-json").locked())
+            self.assertFalse(p.cli_line("core-install").locked())
 
 
 class StoreTests(unittest.TestCase):

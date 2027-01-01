@@ -10,7 +10,7 @@ for h in iran foreign; do
     if [[ $h == iran ]]; then ip=45.0.1.2 peer=45.0.2.2 a=1 b=2; else ip=45.0.2.2 peer=45.0.1.2 a=2 b=1; fi
     "$L" on $h bash -c "mkdir -p /etc/sutaw-gre/tunnels; printf \"ROLE='$h'\nPUBLIC_IP='$ip'\nSSH_PORT='22'\nEXCLUDE_TCP=''\nEXCLUDE_UDP=''\nMTU='auto'\n\" > /etc/sutaw-gre.conf
         printf \"ID='1'\nNAME='lab'\nPEER_IP='$peer'\nLOCAL_TUN='10.200.1.$a'\nPEER_TUN='10.200.1.$b'\nPORTS='3090 3100-3102 2080:443'\nENABLED='yes'\nAGENT_TOKEN='$TOKEN'\nTYPE='vxlan'\n\" > /etc/sutaw-gre/tunnels/1.conf
-        install -m 755 '${BACKHAUL:?a built backhaul binary}' /usr/local/lib/sutaw-gre/backhaul
+        install -m 755 '${BACKHAUL:?a built backhaul binary}' /usr/local/lib/sutaw-gre/backhaul-pin
         bash $SRC upgrade-local" > /tmp/lab-deploy-$h.log 2>&1 || { cat /tmp/lab-deploy-$h.log; exit 1; }
 done
 # Services on foreign, bound to loopback only: what a forwarding tunnel dials.
@@ -85,8 +85,17 @@ for pair in "bh-tcpmux bh-wsmux" "vxlan bh-tcp" "bh-tcp vxlan"; do
     echo "PROBE $second next to $main: ${r:-FAILED}"
     for h in foreign iran; do "$L" on $h $CLI probe-down 1; done
 done
+echo "== a server holding another key is refused (WSS)"
+switch bh-wss
+for _ in {1..15}; do r=$(probe tcp); [[ $r != -* ]] && break; sleep 1; done
+c=/run/sutaw-gre/carriers/sgre1
+"$L" on iran bash -c "openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=node -keyout $c/leaf.key -out $c/leaf.crt 2>/dev/null; systemctl restart sutaw-tunnel@sgre1"
+"$L" on foreign systemctl restart sutaw-tunnel@sgre1
+sleep 6; r2=$(probe tcp); refused=$("$L" on foreign grep -c 'tls_pin' '/run/lab-units/sutaw-tunnel@sgre1.service.log')
+echo "own key: probe $r | another key: probe $r2, refusals in the log $refused"
+[[ $r != -* && $r2 == -* && $refused -gt 0 ]] || bad=1
 switch vxlan || bad=1
 sleep 2
 echo "== back on vxlan: $("$L" on iran ping -n -q -c 3 -i 0.2 -W 2 10.200.1.2 | grep -o '[0-9]*% packet loss')"
-echo "left over: $("$L" on iran bash -c 'ls /run/sutaw-gre/carriers 2>/dev/null | wc -l; iptables -S SUTAWG_IN | grep -c acct-; iptables -S SUTAWG_IN | grep -c sgpr; ls /var/lib/sutaw-gre/forward-* 2>/dev/null | wc -l; pgrep -x backhaul | wc -l' | tr '\n' ' ')"
+echo "left over: $("$L" on iran bash -c 'ls /run/sutaw-gre/carriers 2>/dev/null | wc -l; iptables -S SUTAWG_IN | grep -c acct-; iptables -S SUTAWG_IN | grep -c sgpr; ls /var/lib/sutaw-gre/forward-* 2>/dev/null | wc -l; pgrep -x backhaul-pin | wc -l' | tr '\n' ' ')"
 exit $bad

@@ -4,7 +4,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="6.2.0"
+VERSION="6.3.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -82,4 +82,8 @@ self_install() {
     fi
     return 0
 }
-ipt() { iptables -w 10 "$@"; }
+# While RULE_BATCH names a directory, rules are only recorded there and then written in one step.
+RULE_BATCH=''
+ipt() {
+    if [[ -n $RULE_BATCH ]]; then rule_record "$@"; else iptables -w 10 "$@"; fi
+}

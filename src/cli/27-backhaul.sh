@@ -4,16 +4,31 @@
 # tunnel addresses; health and speed are measured through one extra forwarded port that only this server can reach.
 BACKHAUL_VERSION=0.7.2
 BACKHAUL_COMMIT=df7966f8f725837a680ea7b90bd37ea52666c277
-BACKHAUL_BIN=$LIB_DIR/backhaul
-BACKHAUL_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/backhaul-$BACKHAUL_VERSION/backhaul-linux
+# Upstream plus tools/patches/backhaul-tls-pin.patch: the dialing end accepts only the expected server key
+# (WSS, WSSMUX). Upstream checks no certificate at all, so anyone on the path could have read the token.
+BACKHAUL_RELEASE=backhaul-$BACKHAUL_VERSION-pin1
+BACKHAUL_BIN=$LIB_DIR/backhaul-pin
+BACKHAUL_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/$BACKHAUL_RELEASE/backhaul-linux
 BACKHAUL_MAX_PORTS=256
-declare -A BACKHAUL_SHA=([amd64]='00f95b6b64294cf5dfaa00ead0b755dc541aa13bf79fddcacdad6ba831a43078' [arm64]='d8fd9700614e393900d83b5398208eaafd30ee97c4552d49d9e5ba5155b0c92e')
+declare -A BACKHAUL_SHA=([amd64]='ba722cd9524cf8702bc73d36e32996b6ee2bb9c2fa093964b3ec5cd57c98f81f' [arm64]='ed0308cc608ce4caf21c7b9d1ccce2399328822161f3ee6180fc74d95d3f38a3')
+# The unpatched 0.7.2 that 6.2 and older installed. It still serves where nothing has to be checked.
+BACKHAUL_OLD_BIN=$LIB_DIR/backhaul
+declare -A BACKHAUL_OLD_SHA=([amd64]='00f95b6b64294cf5dfaa00ead0b755dc541aa13bf79fddcacdad6ba831a43078' [arm64]='d8fd9700614e393900d83b5398208eaafd30ee97c4552d49d9e5ba5155b0c92e')
 
 # The kinds that forward ports themselves, with no network interface.
 is_forward() { [[ ${P_KIND[$1]:-} == @(backhaul|reality) ]]; }
 backhaul_ok() {
     local want=${BACKHAUL_SHA[$(machine_arch)]:-none}
     [[ -x $BACKHAUL_BIN && $(sha256sum "$BACKHAUL_BIN" | cut -d' ' -f1) == "$want" ]]
+}
+# The program this end runs for a transport. Only the dialing end of WSS/WSSMUX has to check a certificate, so
+# everywhere else the old program still does while the new one cannot be downloaded.
+backhaul_program() { # TYPE
+    local want=${BACKHAUL_OLD_SHA[$(machine_arch)]:-none}
+    if backhaul_ok; then printf '%s\n' "$BACKHAUL_BIN"
+    elif [[ ${ROLE:-} == iran || ${P_VIA[$1]} != wss* ]] && [[ -x $BACKHAUL_OLD_BIN && $(sha256sum "$BACKHAUL_OLD_BIN" | cut -d' ' -f1) == "$want" ]]; then
+        printf '%s\n' "$BACKHAUL_OLD_BIN"
+    else return 1; fi
 }
 install_backhaul() { install_pinned Backhaul "$BACKHAUL_BIN" "$BACKHAUL_URL" "${BACKHAUL_SHA[$(machine_arch)]:-}" "${1:-}"; }
 
@@ -70,7 +85,7 @@ bh_busy_port() {
     while read -r lp tp; do
         for proto in $(bh_protos "$T_TYPE"); do
             flag=t; [[ $proto == tcp ]] || flag=u
-            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qvE '"(backhaul|xray)"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
+            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qvE '"(backhaul|backhaul-pin|xray)"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
         done
     done < <(bh_ports)
     return 1
@@ -82,6 +97,17 @@ bh_check_ports() {
 }
 bh_protos() { case ${P_VIA[$1]} in tcp) echo tcp udp;; udp) echo udp;; *) echo tcp;; esac; }
 bh_token() { derive sutaw-backhaul token | od -An -v -tx1 | tr -d ' \n'; }
+# The listening end's TLS key (EC P-256) comes from the tunnel token, so the dialing end knows which key to
+# expect without any exchange. The bytes around it are the DER form of such a key.
+bh_tls_key() {
+    { printf '\x30\x31\x02\x01\x01\x04\x20'; derive sutaw-backhaul tls; printf '\xa0\x0a\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07'; } |
+        openssl ec -inform DER 2>/dev/null
+}
+bh_tls_pin() { bh_tls_key | openssl pkey -pubout -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+bh_cert() { # DIR
+    bh_tls_key > "$1/leaf.key" && openssl req -new -x509 -key "$1/leaf.key" -sha256 -days 3650 -subj /CN=node \
+        -addext "subjectAltName=IP:$PUBLIC_IP" -out "$1/leaf.crt"
+}
 
 # The config file of this end. The Iran end is Backhaul's "server" (it listens), the Foreign end its "client".
 bh_config() { # TOKEN CERT_DIR
@@ -94,6 +120,7 @@ bh_config() { # TOKEN CERT_DIR
     bh_settings "$side" "$via"
     # Backhaul would otherwise raise kernel buffers by itself, open a web page on every address and count traffic.
     printf '%s\n' 'log_level = "info"' 'skip_optz = true' 'sniffer = false' 'web_port = 0'
+    if [[ $side == client && $via == wss* ]]; then printf 'tls_pin = "%s"\n' "$(bh_tls_pin)"; fi
     [[ $side == server ]] || return 0
     [[ $via != tcp ]] || echo 'accept_udp = true'
     [[ $via != wss* ]] || printf 'tls_cert = "%s"\ntls_key = "%s"\n' "$2/leaf.crt" "$2/leaf.key"
@@ -103,8 +130,8 @@ bh_config() { # TOKEN CERT_DIR
     printf 'ports = [%s"127.0.0.1:%s=127.0.0.1:%s"]\n' "$list" "$T_BHP" "$T_BHE"
 }
 up_backhaul() {
-    local via=${P_VIA[$T_TYPE]} token lp tp proto
-    backhaul_ok || { warn 'The Backhaul core is not installed.'; return 1; }
+    local via=${P_VIA[$T_TYPE]} token lp tp proto bin
+    bin=$(backhaul_program "$T_TYPE") || { warn 'The Backhaul core is not installed (mdtun core-install backhaul).'; return 1; }
     [[ -n $T_PROBE ]] || bh_ports >/dev/null || { warn "Backhaul needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\"."; return 1; }
     new_carrier_dir
     token=$(bh_token)
@@ -121,7 +148,7 @@ up_backhaul() {
                 done
             done < <(bh_ports)
         fi
-        [[ $via != wss* ]] || make_certs "$CDIR" server 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
+        [[ $via != wss* ]] || bh_cert "$CDIR" 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
     fi
     bh_config "$token" "$CDIR" > "$CDIR/backhaul.toml"
     {
@@ -129,7 +156,7 @@ up_backhaul() {
         [[ $ROLE == iran ]] || printf 'python3 -I %q bhecho %s &\n' "$HELPER" "$T_BHE"
         # Backhaul can log the token it expected; it must not reach the journal.
         printf 'exec > >(exec sed -u "s/%s/[token]/g") 2>&1\n' "$token"
-        printf 'exec %q -c %q\n' "$BACKHAUL_BIN" "$CDIR/backhaul.toml"
+        printf 'exec %q -c %q\n' "$bin" "$CDIR/backhaul.toml"
     } > "$CDIR/run"
     chmod 600 "$CDIR/run" "$CDIR/backhaul.toml"
     # How the panel measures this tunnel: the probe port on Iran, and which socket type it speaks.
@@ -229,9 +256,11 @@ cores_json() {
     read -r ok v integ < <(pinned_state "$GOST_BIN" "${GOST_SHA[$(machine_arch)]:-}")
     [[ $v != pinned ]] || v='3 (648a12e)'
     printf ,; core_row gost "$ok" "$v" "$integ" "$GOST_BIN"
-    read -r ok v integ < <(pinned_state "$BACKHAUL_BIN" "${BACKHAUL_SHA[$(machine_arch)]:-}")
-    [[ $v != pinned ]] || v=$BACKHAUL_VERSION+${BACKHAUL_COMMIT:0:7}
-    printf ,; core_row backhaul "$ok" "$v" "$integ" "$BACKHAUL_BIN"
+    local bh=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$(machine_arch)]:-} label=+tls-pin
+    if [[ ! -x $bh && -x $BACKHAUL_OLD_BIN ]]; then bh=$BACKHAUL_OLD_BIN sha=${BACKHAUL_OLD_SHA[$(machine_arch)]:-} label=' previous build'; fi
+    read -r ok v integ < <(pinned_state "$bh" "$sha")
+    [[ $v != pinned ]] || v=$BACKHAUL_VERSION+${BACKHAUL_COMMIT:0:7}$label
+    printf ,; core_row backhaul "$ok" "$v" "$integ" "$bh"
     read -r ok v integ < <(pinned_state "$XRAY_BIN" "${XRAY_SHA[$(machine_arch)]:-}")
     [[ $v != pinned ]] || v=$XRAY_VERSION
     printf ,; core_row xray "$ok" "$v" "$integ" "$XRAY_BIN"
@@ -255,6 +284,25 @@ core_install() { # CORE [FILE]
     esac
     ok "$1 is ready."
 }
+# After an update a tunnel may need a newer program than the installed one. It is fetched while the old one
+# keeps running, so a failed download never takes a tunnel down.
+cores_refresh() {
+    local id
+    SUTAW_QUIET=1 load_config
+    for id in $(tunnel_ids); do
+        (
+            SUTAW_QUIET=1 load_tunnel "$id"
+            [[ $T_ENABLED == yes ]] || exit 0
+            case ${P_KIND[$T_TYPE]} in
+                # Only when the installed one cannot serve: this must not stall an update on a server without GitHub.
+                backhaul) backhaul_program "$T_TYPE" >/dev/null || install_backhaul;;
+                reality) install_xray;;
+                faketcp) install_udp2raw;;
+                *) ! uses_gost "$T_TYPE" || install_gost;;
+            esac
+        ) || warn "Tunnel $id: its program could not be updated now; try: mdtun core-install"
+    done
+}
 core_remove() {
     local bin users
     SUTAW_QUIET=1 load_config
@@ -265,5 +313,6 @@ core_remove() {
     users=$(core_users "$1")
     [[ -z $users ]] || die "Tunnel ${users% } still uses $1; change its type first."
     rm -f "$bin"
+    [[ $1 != backhaul ]] || rm -f "$BACKHAUL_OLD_BIN"
     ok "$1 removed."
 }

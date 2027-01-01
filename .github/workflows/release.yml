@@ -50,9 +50,9 @@ jobs:
       - uses: actions/checkout@v4
       - id: have
         run: |
-          v=$(grep -oP '^BACKHAUL_VERSION=\K[0-9.]+' src/cli/27-backhaul.sh)
-          echo "tag=backhaul-$v" >> "$GITHUB_OUTPUT"
-          if gh release view "backhaul-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+          tag=$(bash -c 'eval "$(grep -E "^BACKHAUL_(VERSION|RELEASE)=" src/cli/27-backhaul.sh)"; echo "$BACKHAUL_RELEASE"')
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
       - if: ${{ !steps.have.outputs.yes }}
         uses: actions/setup-go@v5
         with:
@@ -65,7 +65,7 @@ jobs:
         env:
           TAG: ${{ steps.have.outputs.tag }}
         run: |
-          printf '%s\n' 'Backhaul (https://github.com/Musixal/Backhaul, AGPL-3.0), built unchanged from upstream source by tools/build-backhaul.sh; that source is attached. SUTAW Tunnel downloads these files for the Backhaul tunnel types and checks their SHA-256.' > notes.md
+          printf '%s\n' 'Backhaul (https://github.com/Musixal/Backhaul, AGPL-3.0), built by tools/build-backhaul.sh from upstream source plus tools/patches/backhaul-tls-pin.patch (the dialing end verifies the server key); the patched source is attached. SUTAW Tunnel downloads these files for the Backhaul tunnel types and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Backhaul builds" --notes-file notes.md out/*
   xray:
     runs-on: ubuntu-latest
@@ -117,9 +117,9 @@ jobs:
         run: |
           v=$(bash sutaw-gre.sh version)
           if gh release view "v$v" --json assets --jq '.assets[].name' | grep -q offline; then echo "already attached"; exit 0; fi
-          backhaul=$(grep -oP '^BACKHAUL_VERSION=\K[0-9.]+' src/cli/27-backhaul.sh)
+          backhaul=$(bash -c 'eval "$(grep -E "^BACKHAUL_(VERSION|RELEASE)=" src/cli/27-backhaul.sh)"; echo "$BACKHAUL_RELEASE"')
           gh release download carriers-1 --pattern 'gost-linux-*.xz' --dir cores
-          gh release download "backhaul-$backhaul" --pattern 'backhaul-linux-*.xz' --dir cores
+          gh release download "$backhaul" --pattern 'backhaul-linux-*.xz' --dir cores
           gh release download "xray-$(grep -oP '^XRAY_VERSION=\K[0-9.]+' src/cli/28-reality.sh)" --pattern 'xray-linux-*.xz' --dir cores
           gh release download "udp2raw-$(grep -oP '^UDP2RAW_COMMIT=\K[0-9a-f]{7}' src/cli/26-faketcp.sh)" --pattern 'udp2raw-linux-*.xz' --dir cores
           tools/build-offline.sh cores bundle
