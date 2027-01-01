@@ -158,8 +158,17 @@ details summary{cursor:pointer;color:var(--muted)}details[open] summary{margin-b
   .events li{grid-template-columns:10px minmax(0,1fr)}.events time{grid-column:2}
   .form-row.three{grid-template-columns:minmax(0,1fr)}
   .testline .btn.small{min-height:40px}
+  table.cards,table.cards tbody,table.cards tr,table.cards td{display:block}
+  table.cards thead{display:none}
+  table.cards tr{padding:12px 0;border-bottom:1px solid var(--line)}table.cards tr:last-child{border:0}
+  table.cards td{border:0;padding:3px 0;white-space:normal}
+  table.cards td[data-label]{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+  table.cards td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12.5px}
+  table.cards td.act:empty{display:none}table.cards td .btn{width:100%;min-height:40px;margin-top:6px}
 }
 @media (max-width:1060px){
   .prow{grid-template-columns:38px minmax(0,1fr) 108px;gap:8px 12px;padding:12px 0}.prow .pres{grid-column:1/-1;grid-row:2}.prow .pres:empty{display:none}
   .pres.full{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.pres.full .sbar{grid-column:span 2}.pres.full>small{grid-column:1/-1}
 }
+.field.off{opacity:.55}.grid-fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
+pre.code{direction:ltr;text-align:left;margin:0;padding:12px;border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:55vh;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}

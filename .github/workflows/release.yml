@@ -1,5 +1,5 @@
-# Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once the GOST
-# builds that the wg-tls / wg-wss / wg-quic / wg-kcp tunnel types download.
+# Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once each: the GOST builds
+# that the wg-* carried types download, and the Backhaul builds that the bh-* types download.
 name: Release
 on:
   push:
@@ -43,3 +43,26 @@ jobs:
         run: |
           printf '%s\n' 'GOST (https://github.com/go-gost/gost, MIT license), built from source by tools/build-gost.sh. SUTAW Tunnel downloads these files for the WireGuard + TLS / WSS / QUIC / KCP types and checks their SHA-256.' > notes.md
           gh release create carriers-1 --target "$GITHUB_SHA" --latest=false --title "GOST builds for carrier tunnels" --notes-file notes.md out/*
+  backhaul:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^BACKHAUL_VERSION=\K[0-9.]+' src/cli/27-backhaul.sh)
+          echo "tag=backhaul-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "backhaul-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build Backhaul from the pinned source and compare with the checksums in src/cli/27-backhaul.sh
+        run: tools/build-backhaul.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'Backhaul (https://github.com/Musixal/Backhaul, AGPL-3.0), built unchanged from upstream source by tools/build-backhaul.sh; that source is attached. SUTAW Tunnel downloads these files for the Backhaul tunnel types and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Backhaul builds" --notes-file notes.md out/*

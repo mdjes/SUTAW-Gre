@@ -1,9 +1,9 @@
 // ---------------- shell, routing, polling
-const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, settings: Settings };
-const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "usage", "events"]], ["سیستم", ["settings"]]];
+const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, cores: Cores, settings: Settings };
+const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "usage", "events"]], ["سیستم", ["cores", "settings"]]];
 const link = (v) => h("a", { href: "#/" + (v === "home" ? "" : v), "data-v": v, title: VIEWS[v].title }, icon(v), h("span", null, VIEWS[v].title));
 add($("nav"), MENU.map(([g, vs]) => [h("h4", null, g), vs.map(link)]));
-add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "usage", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
+add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "usage", "cores", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
 
 function crumb(parts) {
   slot($("crumbs"), parts, () => parts.map(([t, href], i) => [i ? h("i", { "aria-hidden": "true" }, "/") : null, href ? h("a", { href }, t) : h("b", null, t)]));
@@ -20,7 +20,7 @@ function navigate() {
   crumb([[VIEWS[name].title]]);
   const cur = name === "tunnel" ? "tunnels" : name;
   document.querySelectorAll("#nav a,#tabs a").forEach((a) => { if (a.dataset.v === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-  $("more-btn").classList.toggle("on", ["nodes", "bench", "usage", "settings"].includes(cur));
+  $("more-btn").classList.toggle("on", ["nodes", "bench", "usage", "cores", "settings"].includes(cur));
   if (!keep) scrollTo(0, 0);
   if (S.state) VIEWS[name].update(S.state);
 }

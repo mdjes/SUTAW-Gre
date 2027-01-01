@@ -11,7 +11,7 @@ declare -A GOST_SHA=(
 )
 machine_arch() { case $(uname -m) in x86_64) echo amd64;; aarch64) echo arm64;; *) uname -m;; esac; }
 uses_gost() { [[ ${P_KIND[$1]} == carrier ]]; }
-needs_token() { [[ ${P_KIND[$1]} != kernel ]]; }
+needs_token() { [[ ${P_KIND[$1]} != kernel ]]; }   # every other kind derives its keys from the token
 # The side that opens the connection (only for types with a client and a server).
 is_dialer() { [[ $ROLE == "${T_DIAL:-iran}" ]]; }
 
@@ -230,6 +230,11 @@ up_dns() {
 
 # --- lifecycle
 make_tunnel() {
+    if is_forward "$T_TYPE"; then
+        ! up_backhaul || return 0
+        drop_tunnel "$T_IF" || :
+        return 1
+    fi
     if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr replace "$T_LOCAL_TUN/30" dev "$T_IF" &&
         ip link set dev "$T_IF" up; then
         printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
@@ -251,6 +256,7 @@ drop_tunnel() { # IFACE
 tunnel_outer_rules() {
     local net=${P_NET[$T_TYPE]} dir=--dport
     local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP") match
+    if is_forward "$T_TYPE"; then bh_firewall; return; fi
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
         icmp) ipt -I "$C_INPUT" 1 "${ends[@]}" -p icmp "${tag[@]}" -j ACCEPT; return;;
@@ -277,7 +283,8 @@ accept_outer() { # MATCH...
     fi
 }
 drop_outer_rules() { # IFACE
-    del_rules_matching filter "$C_INPUT" "--comment \"?outer-$1\"? "
+    del_rules_matching filter "$C_INPUT" "--comment \"?(outer|acct)-$1\"? "
+    del_rules_matching mangle "$C_MSS_OUT" "--comment \"?acct-$1\"? "
     if [[ $ROLE == iran ]]; then
         del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1\"? "
         del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1\"? "
@@ -285,6 +292,10 @@ drop_outer_rules() { # IFACE
 }
 tunnel_ok() {
     local link
+    if is_forward "$T_TYPE"; then
+        [[ -f $RUN_DIR/carriers/$T_IF/forward && $(systemctl is-active "$(carrier_unit)" 2>/dev/null) == @(active|activating|reloading) ]]
+        return
+    fi
     link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
     case ${P_KIND[$T_TYPE]} in
         kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_PEER_IP "* ]] || return 1
@@ -310,6 +321,7 @@ type_supported() {
     case ${P_KIND[$1]} in
         openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
         wireguard|carrier) need=wireguard;;
+        backhaul) need='';;
     esac
     case $need in
         gre|gretap|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
@@ -325,6 +337,7 @@ type_supported() {
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
+    ! is_forward "$1" || backhaul_ok || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -344,29 +357,31 @@ gost_ok() {
     local want=${GOST_SHA[$(machine_arch)]:-none}
     [[ -x $GOST_BIN && $(sha256sum "$GOST_BIN" | cut -d' ' -f1) == "$want" ]]
 }
-# install_gost [FILE]: from our release page or a local .xz / plain file; only the exact pinned build is accepted.
-install_gost() (
-    arch=$(machine_arch) src=${1:-}
-    [[ -n ${GOST_SHA[$arch]:-} ]] || die "GOST is not available for $arch."
-    gost_ok && exit 0
+# install_pinned NAME BIN URL SHA [FILE]: from our release page or a local .xz / plain file; only the exact pinned build.
+install_pinned() (
+    name=$1 bin=$2 url=$3 sha=$4 src=${5:-} arch=$(machine_arch)
+    [[ -n $sha ]] || die "$name is not available for $arch."
+    [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || exit 0
     command -v xz >/dev/null || apt_install xz-utils || die 'xz-utils could not be installed.'
-    mkdir -p "$LIB_DIR"; tmp=$(mktemp -d "$LIB_DIR/gost.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$LIB_DIR"; tmp=$(mktemp -d "$LIB_DIR/core.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
     if [[ -z $src ]]; then
-        log 'Downloading GOST...'
-        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 240 "$GOST_URL-$arch.xz" -o "$tmp/gost.xz" ||
-            die 'GOST could not be downloaded. Copy its file to this server and run: mdtun carrier-install FILE'
-        src=$tmp/gost.xz
+        log "Downloading $name..."
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 240 "$url-$arch.xz" -o "$tmp/core.xz" ||
+            die "$name could not be downloaded. Copy its file to this server and run: mdtun core-install ${name,,} FILE"
+        src=$tmp/core.xz
     fi
     [[ -f $src ]] || die "No such file: $src"
-    xz -dc "$src" > "$tmp/gost" 2>/dev/null || cp "$src" "$tmp/gost"
-    [[ $(sha256sum "$tmp/gost" | cut -d' ' -f1) == "${GOST_SHA[$arch]}" ]] || die 'GOST checksum does not match; nothing was installed.'
-    chmod 755 "$tmp/gost"; mv -f "$tmp/gost" "$GOST_BIN"
+    xz -dc "$src" > "$tmp/core" 2>/dev/null || cp "$src" "$tmp/core"
+    [[ $(sha256sum "$tmp/core" | cut -d' ' -f1) == "$sha" ]] || die "$name checksum does not match; nothing was installed."
+    chmod 755 "$tmp/core"; mv -f "$tmp/core" "$bin"
 )
+install_gost() { install_pinned GOST "$GOST_BIN" "$GOST_URL" "${GOST_SHA[$(machine_arch)]:-}" "${1:-}"; }
 # Installs what a tunnel type needs and checks that this kernel supports it.
 ensure_type() {
     local t=$1
     valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
     type_supported "$t" && return 0
+    if is_forward "$t" && [[ -z ${BACKHAUL_SHA[$(machine_arch)]:-} ]]; then die "Backhaul is not available for $(machine_arch)."; fi
     type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
     if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
         apt_install wireguard-tools && command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
@@ -380,6 +395,7 @@ ensure_type() {
         systemctl disable --now iodined.service >/dev/null 2>&1 || :
     fi
     if uses_gost "$t"; then install_gost || exit 1; fi
+    if is_forward "$t"; then install_backhaul || exit 1; fi
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }
 
@@ -419,7 +435,7 @@ probe_up() {
     fi
     cat "$log" >&2; rm -f "$log"
     tunnel_outer_rules
-    ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
+    is_forward "$T_TYPE" || ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
     printf '%s %s %s\n' "$T_IF" "$T_LOCAL_TUN" "$T_PEER_TUN"
 }
 probe_clean() { # ID

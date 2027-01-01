@@ -35,7 +35,7 @@ cleanup_runtime() {
     done
     for i in "$RUN_DIR"/carriers/*/; do [[ ! -d $i ]] || stop_carrier "$(basename "$i")"; done
     if (( rc == 0 )); then
-        rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu"
+        rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu" "$STATE"/forward-*
         rm -rf "$STATE/tunnels"
     fi
     return "$rc"
@@ -80,6 +80,13 @@ tunnel_swap() {
     lock_runtime
     load_tunnel "$id"
     [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
+    # Port forwarding and interface tunnels use different rules, and only a full start rebuilds all of them.
+    if is_forward "$T_TYPE" || [[ -f $STATE/forward-$id ]]; then
+        exec 9>&-
+        systemctl restart "$SERVICE" || return 1
+        [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]]
+        return
+    fi
     preflight_global
     probe_clean "$id"
     drop_tunnel "$T_IF" || :
@@ -191,12 +198,17 @@ apply() {
             printf 'error\n' > "$STATE/tunnels/$id"; continue
         fi
         tunnel_outer_rules
-        tunnel_input_rules
-        tunnel_mss_rules
-        [[ $ROLE == iran ]] && tunnel_iran_rules
+        if is_forward "$T_TYPE"; then
+            touch "$STATE/forward-$id"
+            log "Tunnel $id ($T_NAME): $T_TYPE port forwarding with $T_PEER_IP on port $T_UDP | ports: $T_PORTS"
+        else
+            tunnel_input_rules
+            tunnel_mss_rules
+            [[ $ROLE != iran ]] || tunnel_iran_rules
+            log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
+        fi
         printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
         up=$((up+1))
-        log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
     done
     # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
     [[ $ROLE == iran ]] && ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
@@ -237,6 +249,16 @@ local_health() {
 # Per-tunnel ICMP probe; writes "state rtt_ms loss% unix_time" for status/panel.
 probe_tunnel() {
     local out loss rtt state=unreachable
+    if is_forward "$T_TYPE"; then
+        rtt=- loss=100
+        if [[ $ROLE == iran ]]; then
+            read -r rtt loss < <(python3 -I "$HELPER" bhping "$T_BHP" "${1:-3}" "$([[ ${P_VIA[$T_TYPE]} == udp ]] && echo udp || echo tcp)" 2>/dev/null) || :
+            [[ ${rtt:=-} == - ]] || state=reachable
+        elif bh_connected; then state=reachable loss=0
+        fi
+        PROBE="$state $rtt ${loss:-100} $(date +%s)"
+        return
+    fi
     out=$(ping -4 -n -q -I "$T_IF" -c "${1:-3}" -i 0.3 -W 1 "$T_PEER_TUN" 2>/dev/null || :)
     loss=$(sed -n 's/.* \([0-9.]*\)% packet loss.*/\1/p' <<< "$out"); loss=${loss:-100}
     rtt=$(sed -n 's#.*= [0-9.]*/\([0-9.]*\)/.*#\1#p' <<< "$out"); rtt=${rtt:--}
@@ -273,6 +295,7 @@ health() {
                 return 0
             fi
         elif ! tunnel_ok; then
+            # A crashing Backhaul process is restarted by systemd; this only covers one that was stopped.
             warn "Tunnel $id is damaged; rebuilding it."
             "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
         else rm -f "$STATE/retried-$id"; fi
@@ -318,6 +341,7 @@ probe_mtu() {
     local id=${1:-} lo=576 hi mid best=0
     id=$(pick_tunnel "$id")
     load_tunnel "$id"
+    ! is_forward "$T_TYPE" || die 'Backhaul tunnels have no interface, so there is no tunnel MTU to test.'
     hi=$(cat "/sys/class/net/$T_IF/mtu" 2>/dev/null) || die 'Tunnel is not running.'
     log "Testing DF ping to $T_PEER_TUN over $T_IF; nothing will be changed."
     while (( lo <= hi )); do

@@ -29,6 +29,13 @@ def main(argv):
     if cmd == "redeem-iran":
         redeem_iran(*argv[2:8])
         return
+    if cmd == "bhecho":
+        echo_server(int(argv[2]))
+        return
+    if cmd == "bhping":   # bhping PORT COUNT tcp|udp -> "rtt_ms loss%"
+        r = echo_stats(("iran", int(argv[2]), argv[4]), int(argv[3]), 0.2, 1)
+        print("-" if r["avg"] is None else round(r["avg"], 3), round(r["loss"]))
+        return
     if cmd == "agent":
         run_agent()
         return

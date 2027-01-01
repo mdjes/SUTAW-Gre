@@ -1,7 +1,7 @@
 // ---------------- shared parts
 const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
 const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
-const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"]];
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
 const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP", icmp: "ICMP", dns: "DNS 53" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
@@ -31,8 +31,10 @@ const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخ�
 const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
   : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
+const isForward = (id) => P(id).kind === "backhaul";
 function route(t) {
-  const iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
+  let iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
+  if (isForward(t.type)) { iran = "پورت‌ها"; out = "127.0.0.1"; }   // no tunnel addresses: the ports are forwarded directly
   return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
 }
 // Start the full test of one tunnel and show how it ended, without leaving the list.
@@ -82,8 +84,10 @@ function save(name, type, text) {
 const csv = (rows) => "\ufeff" + rows.map((r) => r.map((c) => '"' + String(c == null ? "" : c).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"').join(",")).join("\r\n");
 
 // ---------------- protocol picker
-function support(id, link) {
+function support(id, link, ports) {
   const sv = S.state.server, here = (sv.types || []).includes(id), later = (sv.installable || []).includes(id);
+  if (isForward(id) && !isIran()) return ["no", "فقط وقتی پنل روی سرور ایران است"];
+  if (isForward(id) && ports === "all") return ["no", "فهرست پورت می‌خواهد؛ «همه‌ی پورت‌ها» ندارد"];
   if (sv.types && !here && !later) return ["no", "کرنل این سرور پشتیبانی نمی‌کند"];
   if (link && link.up && link.types) {
     if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", "سرور مقابل پشتیبانی نمی‌کند"];
@@ -91,19 +95,20 @@ function support(id, link) {
   }
   return sv.types && !here ? ["install", "نیازهایش خودکار نصب می‌شود"] : ["ok", "آماده"];
 }
-function protoPicker(value, link, onpick) {
+const carries = (p) => p.kind !== "backhaul" || p.via === "tcp" ? "هر دو" : p.via === "udp" ? "فقط UDP" : "فقط TCP";
+function protoPicker(value, link, onpick, ports) {
   const e = h("div.picker"), info = h("div.proto-info");
   e.value = value;
   const draw = () => {
-    const p = P(e.value), s = support(e.value, link);
+    const p = P(e.value), s = support(e.value, link, ports);
     info.replaceChildren(); add(info, [h("h3", null, ltr(p.name), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null), h("p", null, p.fit), h("p.hint", null, p.limit),
-      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", "هر دو"], ["سربار هر بسته", ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
   };
   for (const [g, title, sub] of GROUPS) {
     const list = Object.values(S.proto).filter((p) => p.group === g);
     e.append(h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.chips", null, list.map((p) => {
-      const s = support(p.id, link)[0];
-      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link)[1], onclick: () => {
+      const s = support(p.id, link, ports)[0];
+      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link, ports)[1], onclick: () => {
         e.value = p.id; e.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
       } }, p.enc ? icon("lock") : null, ltr(p.name));
     }))));
@@ -144,6 +149,7 @@ function addModal() {
       show([h("label.field", null, h("span", null, "پورت‌هایی که از ایران به خارج می‌روند"), ports), h("p.hint", null, PORT_HINT)], () => {
         const p = normPorts(ports.value);
         if (p !== "all" && !PORTS_RE.test(p)) throw new Error(p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه.");
+        if (p === "all" && isForward(d.type)) throw new Error("Backhaul فهرست پورت می‌خواهد؛ «all» ندارد.");
         d.ports = p; step++; draw();
       });
     } else if (step === 3) {

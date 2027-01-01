@@ -132,6 +132,40 @@ sutaw-gre.sh update | upgrade-local | remove
 - نیازهای هر نوع (مثلاً OpenVPN) هنگام اولین استفاده خودکار نصب می‌شوند.
 - نوع‌های `wg-*` همان WireGuard هستند که [GOST](https://github.com/go-gost/gost) (مجوز MIT) آن را حمل می‌کند. فایل GOST با SHA-256 ثابت بررسی می‌شود و از ریلیز `carriers-1` همین مخزن می‌آید. اگر این ریلیز ساخته نشده باشد، از تب Actions اجرای «Carriers» را بزنید یا فایل را با `carrier-install` بدهید.
 
+## Backhaul (پورت‌فوروارد با Multiplexing)
+
+هسته‌ی [Backhaul](https://github.com/Musixal/Backhaul) آی‌پی داخلی نمی‌سازد: سرور ایران روی پورت‌ها گوش می‌دهد و سرور خارج به آن وصل می‌شود و هر پورت را به `127.0.0.1` خودش می‌رساند. برای همین فهرست پورت لازم دارد (`all` ندارد) و پنل باید روی ایران باشد.
+
+| ترنسپورت | عبور می‌دهد | رمزنگاری | Mux | وضعیت |
+|---|---|---|---|---|
+| `bh-tcp` | TCP و UDP | ندارد | ندارد | آزمایشی |
+| `bh-tcpmux` | TCP | ندارد | دارد | آزمایشی |
+| `bh-ws` | TCP | ندارد | ندارد | آزمایشی |
+| `bh-wsmux` | TCP | ندارد | دارد | آزمایشی |
+| `bh-wss` | TCP | TLS، بدون بررسی گواهی | ندارد | آزمایشی |
+| `bh-wssmux` | TCP | TLS، بدون بررسی گواهی | دارد | آزمایشی |
+| `bh-udp` | UDP | ندارد | ندارد | آزمایشی |
+
+«آزمایشی» یعنی بین دو سرور مجازی کار کرده (`tests/lab/backhaul.sh`) ولی روی سرورهای واقعی هنوز تأیید نشده است.
+
+بقیه‌ی ترنسپورت‌هایی که درخواست شده بود:
+
+| ترنسپورت | وضعیت در SUTAW |
+|---|---|
+| UTCPMUX، UWSMUX، TCPTUN، FAKETCPTUN | پشتیبانی نمی‌شود (فقط در Backhaul Premium، بدون سورس عمومی) |
+| TLS، HTTP/2، QUIC، KCP، SSH | با GOST و به صورت حامل WireGuard: `wg-tls`، `wg-h2`، `wg-quic`، `wg-kcp`، `wg-ssh` |
+| TLS Mux، HTTP/2 Mux، QUIC Mux، SSH Forward و Reverse جداگانه، MPTCP | ساخته نشده |
+
+تنظیمات Mux و Pool در صفحه‌ی تانل، بخش «پیکربندی»، است. از خط فرمان:
+
+```bash
+sudo sutaw-gre.sh tunnel-set 1 --type bh-tcpmux
+sudo sutaw-gre.sh tunnel-set 1 --tune profile=speed,pool=32   # روی هر دو سرور
+sudo sutaw-gre.sh tunnel-config 1                             # توکن پنهان است
+```
+
+اگر سرور به ریلیزهای گیت‌هاب دسترسی ندارد، فایل `backhaul-linux-amd64.xz` را کپی کنید و `sudo mdtun core-install backhaul FILE` را بزنید.
+
 ## مواقع اضطراری
 
 وقتی مسیر فیلتر شده، اول در پنل «تست پروتکل‌ها» را بزنید. فقط نتیجه‌ی همان تست نشان می‌دهد چه چیزی باز است.
