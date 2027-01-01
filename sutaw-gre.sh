@@ -4,7 +4,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="6.0.0"
+VERSION="6.1.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -85,17 +85,17 @@ self_install() {
 ipt() { iptables -w 10 "$@"; }
 
 # Generated from src/protocols.json
-TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp wg-tcp wg-ws wg-h2 wg-grpc wg-ssh wg-ohttp wg-otls wg-phts wg-icmp dns bh-tcp bh-tcpmux bh-ws bh-wsmux bh-wss bh-wssmux bh-udp"
-declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP' [wg-tcp]='WireGuard + TCP' [wg-ws]='WireGuard + WebSocket' [wg-h2]='WireGuard + HTTP/2' [wg-grpc]='WireGuard + gRPC' [wg-ssh]='WireGuard + SSH' [wg-ohttp]='WireGuard + HTTP obfs' [wg-otls]='WireGuard + TLS obfs' [wg-phts]='WireGuard + HTTPS poll' [wg-icmp]='WireGuard + ICMP' [dns]='DNS (iodine)' [bh-tcp]='Backhaul TCP' [bh-tcpmux]='Backhaul TCPMUX' [bh-ws]='Backhaul WebSocket' [bh-wsmux]='Backhaul WebSocket Mux' [bh-wss]='Backhaul WebSocket TLS' [bh-wssmux]='Backhaul WebSocket TLS Mux' [bh-udp]='Backhaul UDP')
-declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier' [wg-tcp]='carrier' [wg-ws]='carrier' [wg-h2]='carrier' [wg-grpc]='carrier' [wg-ssh]='carrier' [wg-ohttp]='carrier' [wg-otls]='carrier' [wg-phts]='carrier' [wg-icmp]='carrier' [dns]='dns' [bh-tcp]='backhaul' [bh-tcpmux]='backhaul' [bh-ws]='backhaul' [bh-wsmux]='backhaul' [bh-wss]='backhaul' [bh-wssmux]='backhaul' [bh-udp]='backhaul')
-declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
-declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp' [wg-tcp]='tcp' [wg-ws]='tcp' [wg-h2]='tcp' [wg-grpc]='tcp' [wg-ssh]='tcp' [wg-ohttp]='tcp' [wg-otls]='tcp' [wg-phts]='tcp' [wg-icmp]='icmp' [dns]='dns' [bh-tcp]='tcp' [bh-tcpmux]='tcp' [bh-ws]='tcp' [bh-wsmux]='tcp' [bh-wss]='tcp' [bh-wssmux]='tcp' [bh-udp]='udp')
-declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100' [wg-tcp]='100' [wg-ws]='100' [wg-h2]='100' [wg-grpc]='100' [wg-ssh]='100' [wg-ohttp]='100' [wg-otls]='100' [wg-phts]='100' [wg-icmp]='100' [dns]='370' [bh-tcp]='0' [bh-tcpmux]='0' [bh-ws]='0' [bh-wsmux]='0' [bh-wss]='0' [bh-wssmux]='0' [bh-udp]='0')
-declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
-declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
-declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp' [wg-tcp]='tcp' [wg-ws]='ws' [wg-h2]='h2' [wg-grpc]='grpc' [wg-ssh]='ssh' [wg-ohttp]='ohttp' [wg-otls]='otls' [wg-phts]='phts' [wg-icmp]='icmp' [dns]='' [bh-tcp]='tcp' [bh-tcpmux]='tcpmux' [bh-ws]='ws' [bh-wsmux]='wsmux' [bh-wss]='wss' [bh-wssmux]='wssmux' [bh-udp]='udp')
-declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True' [wg-tcp]='True' [wg-ws]='True' [wg-h2]='True' [wg-grpc]='True' [wg-ssh]='True' [wg-ohttp]='True' [wg-otls]='True' [wg-phts]='True' [wg-icmp]='True' [dns]='True' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
-declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost' [wg-tcp]='wireguard-tools gost' [wg-ws]='wireguard-tools gost' [wg-h2]='wireguard-tools gost' [wg-grpc]='wireguard-tools gost' [wg-ssh]='wireguard-tools gost' [wg-ohttp]='wireguard-tools gost' [wg-otls]='wireguard-tools gost' [wg-phts]='wireguard-tools gost' [wg-icmp]='wireguard-tools gost' [dns]='iodine' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp wg-tcp wg-ws wg-h2 wg-grpc wg-ssh wg-ohttp wg-otls wg-phts wg-icmp dns reality wg-fake bh-tcp bh-tcpmux bh-ws bh-wsmux bh-wss bh-wssmux bh-udp"
+declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP' [wg-tcp]='WireGuard + TCP' [wg-ws]='WireGuard + WebSocket' [wg-h2]='WireGuard + HTTP/2' [wg-grpc]='WireGuard + gRPC' [wg-ssh]='WireGuard + SSH' [wg-ohttp]='WireGuard + HTTP obfs' [wg-otls]='WireGuard + TLS obfs' [wg-phts]='WireGuard + HTTPS poll' [wg-icmp]='WireGuard + ICMP' [dns]='DNS (iodine)' [reality]='REALITY' [wg-fake]='WireGuard + FakeTCP' [bh-tcp]='Backhaul TCP' [bh-tcpmux]='Backhaul TCPMUX' [bh-ws]='Backhaul WebSocket' [bh-wsmux]='Backhaul WebSocket Mux' [bh-wss]='Backhaul WebSocket TLS' [bh-wssmux]='Backhaul WebSocket TLS Mux' [bh-udp]='Backhaul UDP')
+declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier' [wg-tcp]='carrier' [wg-ws]='carrier' [wg-h2]='carrier' [wg-grpc]='carrier' [wg-ssh]='carrier' [wg-ohttp]='carrier' [wg-otls]='carrier' [wg-phts]='carrier' [wg-icmp]='carrier' [dns]='dns' [reality]='reality' [wg-fake]='faketcp' [bh-tcp]='backhaul' [bh-tcpmux]='backhaul' [bh-ws]='backhaul' [bh-wsmux]='backhaul' [bh-wss]='backhaul' [bh-wssmux]='backhaul' [bh-udp]='backhaul')
+declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [reality]='' [wg-fake]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp' [wg-tcp]='tcp' [wg-ws]='tcp' [wg-h2]='tcp' [wg-grpc]='tcp' [wg-ssh]='tcp' [wg-ohttp]='tcp' [wg-otls]='tcp' [wg-phts]='tcp' [wg-icmp]='icmp' [dns]='dns' [reality]='tcp' [wg-fake]='tcp' [bh-tcp]='tcp' [bh-tcpmux]='tcp' [bh-ws]='tcp' [bh-wsmux]='tcp' [bh-wss]='tcp' [bh-wssmux]='tcp' [bh-udp]='udp')
+declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100' [wg-tcp]='100' [wg-ws]='100' [wg-h2]='100' [wg-grpc]='100' [wg-ssh]='100' [wg-ohttp]='100' [wg-otls]='100' [wg-phts]='100' [wg-icmp]='100' [dns]='370' [reality]='0' [wg-fake]='160' [bh-tcp]='0' [bh-tcpmux]='0' [bh-ws]='0' [bh-wsmux]='0' [bh-wss]='0' [bh-wssmux]='0' [bh-udp]='0')
+declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [reality]='' [wg-fake]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [reality]='' [wg-fake]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp' [wg-tcp]='tcp' [wg-ws]='ws' [wg-h2]='h2' [wg-grpc]='grpc' [wg-ssh]='ssh' [wg-ohttp]='ohttp' [wg-otls]='otls' [wg-phts]='phts' [wg-icmp]='icmp' [dns]='' [reality]='tcp' [wg-fake]='' [bh-tcp]='tcp' [bh-tcpmux]='tcpmux' [bh-ws]='ws' [bh-wsmux]='wsmux' [bh-wss]='wss' [bh-wssmux]='wssmux' [bh-udp]='udp')
+declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True' [wg-tcp]='True' [wg-ws]='True' [wg-h2]='True' [wg-grpc]='True' [wg-ssh]='True' [wg-ohttp]='True' [wg-otls]='True' [wg-phts]='True' [wg-icmp]='True' [dns]='True' [reality]='' [wg-fake]='True' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost' [wg-tcp]='wireguard-tools gost' [wg-ws]='wireguard-tools gost' [wg-h2]='wireguard-tools gost' [wg-grpc]='wireguard-tools gost' [wg-ssh]='wireguard-tools gost' [wg-ohttp]='wireguard-tools gost' [wg-otls]='wireguard-tools gost' [wg-phts]='wireguard-tools gost' [wg-icmp]='wireguard-tools gost' [dns]='iodine' [reality]='' [wg-fake]='wireguard-tools udp2raw' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
 
 # Generated from src/backhaul.json
 BH_KEYS="pool aggressive retry dial keepalive nodelay heartbeat channel mux_con mux_ver frame recvbuf streambuf"
@@ -351,7 +351,8 @@ decode_code() {
 }
 
 # ---------------------------------------------------------------- tunnel adapters
-# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST), dns (iodine). The P_* tables come from
+# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST), faketcp (WireGuard in udp2raw),
+# dns (iodine), and the port forwarders backhaul and reality. The P_* tables come from
 # src/protocols.json. An adapter works on the loaded tunnel (T_*), which is a real tunnel or a temporary probe.
 RUN_DIR=/run/sutaw-gre
 CARRIER_UNIT=sutaw-tunnel@.service
@@ -586,7 +587,7 @@ up_dns() {
 # --- lifecycle
 make_tunnel() {
     if is_forward "$T_TYPE"; then
-        ! up_backhaul || return 0
+        ! "up_${P_KIND[$T_TYPE]}" || return 0
         drop_tunnel "$T_IF" || :
         return 1
     fi
@@ -614,7 +615,11 @@ drop_tunnel() { # IFACE
 tunnel_outer_rules() {
     local net=${P_NET[$T_TYPE]} dir=--dport
     local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_REMOTE" -d "$PUBLIC_IP") match
-    if is_forward "$T_TYPE"; then bh_firewall; return; fi
+    case ${P_KIND[$T_TYPE]} in
+        backhaul) bh_firewall; return;;
+        reality) reality_firewall; return;;
+        faketcp) faketcp_firewall; return;;
+    esac
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
         icmp) ipt -I "$C_INPUT" 1 "${ends[@]}" -p icmp "${tag[@]}" -j ACCEPT; return;;
@@ -641,11 +646,13 @@ accept_outer() { # MATCH...
     fi
 }
 drop_outer_rules() { # IFACE
-    del_rules_matching filter "$C_INPUT" "--comment \"?(outer|acct)-$1\"? "
-    del_rules_matching mangle "$C_MSS_OUT" "--comment \"?acct-$1\"? "
+    # A counting rule has no target, so its comment can be the end of the line.
+    local end="\"?( |\$)"
+    del_rules_matching filter "$C_INPUT" "--comment \"?(outer|acct)-$1$end"
+    del_rules_matching mangle "$C_MSS_OUT" "--comment \"?acct-$1$end"
     if [[ $ROLE == iran ]]; then
-        del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1\"? "
-        del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1\"? "
+        del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1$end"
+        del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1$end"
     fi
 }
 tunnel_ok() {
@@ -678,8 +685,8 @@ type_supported() {
     fi
     case ${P_KIND[$1]} in
         openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
-        wireguard|carrier) need=wireguard;;
-        backhaul) need='';;
+        wireguard|carrier|faketcp) need=wireguard;;
+        backhaul|reality) need='';;
     esac
     case $need in
         gre|gretap|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
@@ -695,7 +702,9 @@ type_supported() {
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
-    ! is_forward "$1" || backhaul_ok || return 1
+    [[ ${P_KIND[$1]} != backhaul ]] || backhaul_ok || return 1
+    [[ ${P_KIND[$1]} != reality ]] || xray_ok || return 1
+    [[ ${P_KIND[$1]} != faketcp ]] || udp2raw_ok || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -739,10 +748,13 @@ import_cores() {
     local dir=$1 core f arch bin sha
     arch=$(machine_arch)
     [[ -d $dir ]] || return 0
-    for core in gost backhaul; do
+    for core in gost backhaul xray udp2raw; do
         f=$dir/$core-linux-$arch.xz
         [[ -f $f ]] || continue
-        if [[ $core == gost ]]; then bin=$GOST_BIN sha=${GOST_SHA[$arch]:-}; else bin=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$arch]:-}; fi
+        case $core in
+            gost) bin=$GOST_BIN sha=${GOST_SHA[$arch]:-};; backhaul) bin=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$arch]:-};;
+            xray) bin=$XRAY_BIN sha=${XRAY_SHA[$arch]:-};; udp2raw) bin=$UDP2RAW_BIN sha=${UDP2RAW_SHA[$arch]:-};;
+        esac
         [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || continue
         if "install_$core" "$f"; then ok "Installed $core from the offline bundle."; else warn "The $core file in the bundle was not accepted."; fi
     done
@@ -752,7 +764,9 @@ ensure_type() {
     local t=$1
     valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
     type_supported "$t" && return 0
-    if is_forward "$t" && [[ -z ${BACKHAUL_SHA[$(machine_arch)]:-} ]]; then die "Backhaul is not available for $(machine_arch)."; fi
+    case ${P_KIND[$t]} in
+        backhaul|reality|faketcp) [[ -n ${BACKHAUL_SHA[$(machine_arch)]:-} ]] || die "${P_NAME[$t]} is not available for $(machine_arch).";;
+    esac
     type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
     if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
         apt_install wireguard-tools && command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
@@ -766,7 +780,11 @@ ensure_type() {
         systemctl disable --now iodined.service >/dev/null 2>&1 || :
     fi
     if uses_gost "$t"; then install_gost || exit 1; fi
-    if is_forward "$t"; then install_backhaul || exit 1; fi
+    case ${P_KIND[$t]} in
+        backhaul) install_backhaul || exit 1;;
+        reality) install_xray || exit 1;;
+        faketcp) install_udp2raw || exit 1;;
+    esac
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }
 
@@ -817,6 +835,54 @@ probe_clean() { # ID
 }
 probe_down() { root; SUTAW_QUIET=1 load_config; lock_runtime; valid_id "${1:-}" && probe_clean "$1"; }
 
+# ---------------------------------------------------------------- FakeTCP: WireGuard inside udp2raw (github.com/wangyu-/udp2raw, MIT)
+# The packets look like a TCP connection to the path, but nothing is retransmitted or reordered: a lost packet stays
+# lost, as with UDP. So it crosses a path that blocks UDP without the slowdown of TCP inside TCP.
+UDP2RAW_COMMIT=bc148ce0c736450cb52f05475122bad32f230192
+UDP2RAW_BIN=$LIB_DIR/udp2raw
+UDP2RAW_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/udp2raw-${UDP2RAW_COMMIT:0:7}/udp2raw-linux
+declare -A UDP2RAW_SHA=([amd64]='bcd9800830957679ea794c8a9e47a0acce97e305198659975abc1097eb2b684b' [arm64]='4ebce6360e90e91a7ec1e26379b3d82f4d533fcff5943aebd7e4ff1f648a0b62')
+
+udp2raw_ok() {
+    local want=${UDP2RAW_SHA[$(machine_arch)]:-none}
+    [[ -x $UDP2RAW_BIN && $(sha256sum "$UDP2RAW_BIN" | cut -d' ' -f1) == "$want" ]]
+}
+install_udp2raw() { install_pinned udp2raw "$UDP2RAW_BIN" "$UDP2RAW_URL" "${UDP2RAW_SHA[$(machine_arch)]:-}" "${1:-}"; }
+# The key goes into a root-only file, not onto the command line where every local user could read it.
+faketcp_config() {
+    local key
+    key=$(derive sutaw-faketcp key | od -An -v -tx1 | tr -d ' \n')
+    if is_dialer; then printf '%s\n' '-c' "-l 127.0.0.1:$T_RELAY" "-r $T_REMOTE:$T_UDP"
+    else printf '%s\n' '-s' "-l $PUBLIC_IP:$T_UDP" "-r 127.0.0.1:$T_WGPORT"; fi
+    printf '%s\n' "-k $key" '--raw-mode faketcp' '--cipher-mode aes128cbc' '--auth-mode hmac_sha1' '--fix-gro' '--log-level 3' '--disable-color'
+}
+up_faketcp() {
+    udp2raw_ok || { warn 'udp2raw is not installed.'; return 1; }
+    new_carrier_dir
+    ! { ! is_dialer && port_taken tcp "$T_UDP"; } || { warn "Port $T_UDP is used by another program."; return 1; }
+    faketcp_config > "$CDIR/udp2raw.conf"
+    printf 'exec %q --conf-file %q\n' "$UDP2RAW_BIN" "$CDIR/udp2raw.conf" > "$CDIR/run"
+    chmod 600 "$CDIR/udp2raw.conf" "$CDIR/run"
+    start_carrier || return 1
+    if is_dialer; then up_wireguard "127.0.0.1:$T_RELAY" "$T_WGPORT"; else up_wireguard none "$T_WGPORT"; fi
+}
+# udp2raw reads the packets before the firewall sees them. The kernel must not: it knows of no such connection and
+# would answer with a reset. So the packets are dropped here, and on the listening end the port looks filtered.
+faketcp_firewall() {
+    local dir=--sport out=--dport
+    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_REMOTE" -d "$PUBLIC_IP")
+    if ! is_dialer; then dir=--dport out=--sport; fi
+    if is_dialer; then ipt -I "$C_INPUT" 1 "${ends[@]}" -p tcp "$dir" "$T_UDP" "${tag[@]}" -j DROP
+    else ipt -I "$C_INPUT" 1 -i "$WAN_IF" -d "$PUBLIC_IP" -p tcp "$dir" "$T_UDP" "${tag[@]}" -j DROP; fi
+    # An "all ports" tunnel must not forward them either.
+    if [[ $ROLE == iran ]]; then
+        ipt -t mangle -I "$C_MANGLE" 1 "${ends[@]}" -p tcp "$dir" "$T_UDP" "${tag[@]}" -j RETURN
+        ipt -t nat -I "$C_NAT_PRE" 1 "${ends[@]}" -p tcp "$dir" "$T_UDP" "${tag[@]}" -j RETURN
+    fi
+    ipt -I "$C_INPUT" 1 "${ends[@]}" -p tcp "$dir" "$T_UDP" -m comment --comment "acct-$T_IF"
+    ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_REMOTE" -p tcp "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
+}
+
 # ---------------------------------------------------------------- Backhaul core (github.com/Musixal/Backhaul, AGPL-3.0)
 # A port forwarder, not a network interface: the Iran server listens on the tunnel's ports and the Foreign server
 # dials in and connects each of them to 127.0.0.1. The bh-* types therefore need an explicit port list and have no
@@ -828,7 +894,8 @@ BACKHAUL_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/backhaul-$BACK
 BACKHAUL_MAX_PORTS=256
 declare -A BACKHAUL_SHA=([amd64]='00f95b6b64294cf5dfaa00ead0b755dc541aa13bf79fddcacdad6ba831a43078' [arm64]='d8fd9700614e393900d83b5398208eaafd30ee97c4552d49d9e5ba5155b0c92e')
 
-is_forward() { [[ ${P_KIND[$1]:-} == backhaul ]]; }
+# The kinds that forward ports themselves, with no network interface.
+is_forward() { [[ ${P_KIND[$1]:-} == @(backhaul|reality) ]]; }
 backhaul_ok() {
     local want=${BACKHAUL_SHA[$(machine_arch)]:-none}
     [[ -x $BACKHAUL_BIN && $(sha256sum "$BACKHAUL_BIN" | cut -d' ' -f1) == "$want" ]]
@@ -882,13 +949,13 @@ bh_ports() {
         (( n <= BACKHAUL_MAX_PORTS )) || return 1
     done
 }
-# The first wanted port that another program holds. Our own Backhaul processes do not count: a restart frees them.
+# The first wanted port that another program holds. Our own forwarders do not count: a restart frees them.
 bh_busy_port() {
     local lp tp proto flag
     while read -r lp tp; do
         for proto in $(bh_protos "$T_TYPE"); do
             flag=t; [[ $proto == tcp ]] || flag=u
-            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qv '"backhaul"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
+            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qvE '"(backhaul|xray)"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
         done
     done < <(bh_ports)
     return 1
@@ -896,7 +963,7 @@ bh_busy_port() {
 bh_check_ports() {
     local busy
     busy=$(bh_busy_port) || return 0
-    die "Port $busy is used by another program on this server, so Backhaul cannot listen on it."
+    die "Port $busy is used by another program on this server, so the tunnel cannot listen on it."
 }
 bh_protos() { case ${P_VIA[$1]} in tcp) echo tcp udp;; udp) echo udp;; *) echo tcp;; esac; }
 bh_token() { derive sutaw-backhaul token | od -An -v -tx1 | tr -d ' \n'; }
@@ -976,29 +1043,36 @@ bh_firewall() {
         ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_REMOTE" -p "$proto" "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
     done
 }
-# Up and, on the Foreign end, connected to Iran.
-bh_connected() { [[ -n $(ss -Htn state established "dst $T_REMOTE and dport = :$T_UDP" 2>/dev/null) ]]; }
+# Up and, on the Foreign end, connected to Iran. REALITY is the other way round: Iran connects to Foreign.
+bh_connected() {
+    local port=dport
+    [[ ${P_KIND[$T_TYPE]} != reality ]] || port=sport
+    [[ -n $(ss -Htn state established "dst $T_REMOTE and $port = :$T_UDP" 2>/dev/null) ]]
+}
 
 # The config this end runs with, token hidden (the panel's export and preview).
 tunnel_config() {
     valid_id "${1:-}" && [[ -f $TUN_DIR/$1.conf ]] || die 'Unknown tunnel id.'
     load_tunnel "$1"
-    is_forward "$T_TYPE" || die "${P_NAME[$T_TYPE]} has no Backhaul config."
-    bh_config '[hidden]' "$RUN_DIR/carriers/$T_IF"
+    case ${P_KIND[$T_TYPE]} in
+        backhaul) bh_config '[hidden]' "$RUN_DIR/carriers/$T_IF";;
+        reality) reality_config hide;;
+        *) die "${P_NAME[$T_TYPE]} has no config file to show.";;
+    esac
 }
 
 # ---------------------------------------------------------------- cores: the programs the tunnel types run on
 core_of() { # TYPE
     case ${P_KIND[$1]} in
         kernel) echo kernel;; wireguard) echo wireguard;; openvpn) echo openvpn;; dns) echo iodine;;
-        carrier) echo gost;; backhaul) echo backhaul;;
+        carrier) echo gost;; backhaul) echo backhaul;; reality) echo xray;; faketcp) echo udp2raw;;
     esac
 }
 core_users() { # CORE: ids of enabled tunnels that need it
     local id
     for id in $(tunnel_ids); do
         SUTAW_QUIET=1 load_tunnel "$id"
-        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == gost ) ]] && printf '%s ' "$id"
+        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == @(gost|udp2raw) ) ]] && printf '%s ' "$id"
     done
     return 0
 }
@@ -1043,6 +1117,12 @@ cores_json() {
     read -r ok v integ < <(pinned_state "$BACKHAUL_BIN" "${BACKHAUL_SHA[$(machine_arch)]:-}")
     [[ $v != pinned ]] || v=$BACKHAUL_VERSION+${BACKHAUL_COMMIT:0:7}
     printf ,; core_row backhaul "$ok" "$v" "$integ" "$BACKHAUL_BIN"
+    read -r ok v integ < <(pinned_state "$XRAY_BIN" "${XRAY_SHA[$(machine_arch)]:-}")
+    [[ $v != pinned ]] || v=$XRAY_VERSION
+    printf ,; core_row xray "$ok" "$v" "$integ" "$XRAY_BIN"
+    read -r ok v integ < <(pinned_state "$UDP2RAW_BIN" "${UDP2RAW_SHA[$(machine_arch)]:-}")
+    [[ $v != pinned ]] || v=${UDP2RAW_COMMIT:0:7}
+    printf ,; core_row udp2raw "$ok" "$v" "$integ" "$UDP2RAW_BIN"
     printf ']\n'
 }
 core_install() { # CORE [FILE]
@@ -1050,22 +1130,130 @@ core_install() { # CORE [FILE]
     case $1 in
         gost) install_gost "${2:-}";;
         backhaul) install_backhaul "${2:-}";;
+        xray) install_xray "${2:-}";;
+        udp2raw) install_udp2raw "${2:-}";;
         wireguard|openvpn|iodine)
             [[ -z ${2:-} ]] || die "$1 comes from the system packages; install it with apt."
             case $1 in wireguard) t=wireguard;; openvpn) t=openvpn-udp;; iodine) t=dns;; esac
             ensure_type "$t";;
-        *) die 'Unknown core (gost, backhaul, wireguard, openvpn, iodine).';;
+        *) die 'Unknown core (gost, backhaul, xray, udp2raw, wireguard, openvpn, iodine).';;
     esac
     ok "$1 is ready."
 }
 core_remove() {
     local bin users
     SUTAW_QUIET=1 load_config
-    case ${1:-} in gost) bin=$GOST_BIN;; backhaul) bin=$BACKHAUL_BIN;; *) die 'Only the gost and backhaul cores can be removed here.';; esac
+    case ${1:-} in
+        gost) bin=$GOST_BIN;; backhaul) bin=$BACKHAUL_BIN;; xray) bin=$XRAY_BIN;; udp2raw) bin=$UDP2RAW_BIN;;
+        *) die 'Only the gost, backhaul, xray and udp2raw cores can be removed here.';;
+    esac
     users=$(core_users "$1")
     [[ -z $users ]] || die "Tunnel ${users% } still uses $1; change its type first."
     rm -f "$bin"
     ok "$1 removed."
+}
+
+# ---------------------------------------------------------------- REALITY: Xray (github.com/XTLS/Xray-core, MPL-2.0)
+# A port forwarder like Backhaul, but the connection between the servers is a TLS 1.3 session that looks like a visit
+# to a well-known website: the Foreign server answers anyone else with that site's real certificate. The Iran server
+# opens the connection. TCP and UDP both travel inside it.
+XRAY_VERSION=26.12.22
+# shellcheck disable=SC2034  # read by tools/build-xray.sh
+XRAY_COMMIT=cb0b20ee851d7fd68a903756b0c6ae3cd6486349
+XRAY_BIN=$LIB_DIR/xray
+XRAY_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/xray-$XRAY_VERSION/xray-linux
+declare -A XRAY_SHA=([amd64]='dfa6fbc9d02620b4f6e6b27343eb6d71096dd9d4b019de58f10c66e3ff795b4b' [arm64]='6d49d2fe2835c23293b01bed7da4839119c9c4dae8e407e73e00af9cee816839')
+# Xray warns against Apple, Microsoft and .ir/.ru/.cn names as the imitated site.
+REALITY_SNI=www.nvidia.com
+
+xray_ok() {
+    local want=${XRAY_SHA[$(machine_arch)]:-none}
+    [[ -x $XRAY_BIN && $(sha256sum "$XRAY_BIN" | cut -d' ' -f1) == "$want" ]]
+}
+install_xray() { install_pinned Xray "$XRAY_BIN" "$XRAY_URL" "${XRAY_SHA[$(machine_arch)]:-}" "${1:-}"; }
+
+# Everything secret comes from the tunnel token, which both ends already share. Xray takes X25519 keys in URL-safe base64.
+reality_private() { derive sutaw-reality key | b64url; }
+reality_public() { wg_pub "$(derive sutaw-reality key | base64 -w0)" | tr '+/' '-_' | tr -d '=\n'; }
+reality_uuid() {
+    local h
+    h=$(derive sutaw-reality id | od -An -v -tx1 | tr -d ' \n')
+    printf '%s-%s-4%s-8%s-%s\n' "${h:0:8}" "${h:8:4}" "${h:13:3}" "${h:17:3}" "${h:20:12}"
+}
+reality_short_id() { local h; h=$(derive sutaw-reality short | od -An -v -tx1 | tr -d ' \n'); printf '%s\n' "${h:0:16}"; }
+
+reality_forward_in() { # LISTEN_IP PORT TARGET_PORT
+    printf '{"listen":"%s","port":%s,"protocol":"tunnel","settings":{"address":"127.0.0.1","port":%s,"network":"tcp,udp"}},' "$1" "$2" "$3"
+}
+reality_config() { # [hide]: secrets replaced, for showing
+    local sni=${T_DOMAIN:-$REALITY_SNI} uuid priv pub sid lp tp in=''
+    if [[ ${1:-} == hide ]]; then uuid='[hidden]' priv='[hidden]' pub='[hidden]' sid='[hidden]'
+    else uuid=$(reality_uuid) priv=$(reality_private) pub=$(reality_public) sid=$(reality_short_id); fi
+    if [[ $ROLE == iran ]]; then
+        if [[ -z $T_PROBE ]]; then
+            while read -r lp tp; do in+=$(reality_forward_in "$PUBLIC_IP" "$lp" "$tp"); done < <(bh_ports)
+        fi
+        in+=$(reality_forward_in 127.0.0.1 "$T_BHP" "$T_BHE")
+        cat <<EOF
+{"log":{"loglevel":"warning"},"inbounds":[${in%,}],
+"outbounds":[{"protocol":"vless","settings":{"address":"$T_REMOTE","port":$T_UDP,"id":"$uuid","encryption":"none","flow":"xtls-rprx-vision-udp443"},
+"streamSettings":{"network":"raw","security":"reality","realitySettings":{"serverName":"$sni","password":"$pub","shortId":"$sid","fingerprint":"chrome"}}}]}
+EOF
+    else
+        # Only this server's own services can be reached through the tunnel.
+        cat <<EOF
+{"log":{"loglevel":"warning"},
+"inbounds":[{"listen":"$PUBLIC_IP","port":$T_UDP,"protocol":"vless","settings":{"clients":[{"id":"$uuid","flow":"xtls-rprx-vision"}],"decryption":"none"},
+"streamSettings":{"network":"raw","security":"reality","realitySettings":{"target":"$sni:443","serverNames":["$sni"],"privateKey":"$priv","shortIds":["$sid"]}}}],
+"outbounds":[{"protocol":"freedom","settings":{"firewall":[{"action":"allow","network":"tcp,udp","ip":["127.0.0.1/32"]},{"action":"block"}]}}]}
+EOF
+    fi
+}
+up_reality() {
+    local lp tp proto
+    xray_ok || { warn 'The Xray core is not installed.'; return 1; }
+    [[ -n $T_PROBE ]] || bh_ports >/dev/null || { warn "REALITY needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\"."; return 1; }
+    new_carrier_dir
+    if [[ $ROLE == iran ]]; then
+        if [[ -z $T_PROBE ]]; then
+            while read -r lp tp; do
+                for proto in tcp udp; do
+                    ! port_taken "$proto" "$lp" || { warn "Port $lp ($proto) is already used by a program on this server."; return 1; }
+                done
+            done < <(bh_ports)
+        fi
+    else
+        # A service that only listens on loopback (a forward target, say) does not stand in the way.
+        ! ss -Hlnt "sport = :$T_UDP" 2>/dev/null | awk '{print $4}' | grep -qE "^(0\.0\.0\.0|\*|\[::\]|${PUBLIC_IP//./\\.}):" ||
+            { warn "Port $T_UDP is used by another program."; return 1; }
+    fi
+    reality_config > "$CDIR/xray.json"
+    {
+        # The Foreign end also answers the health and speed checks that arrive through the tunnel.
+        [[ $ROLE == iran ]] || printf 'python3 -I %q bhecho %s &\n' "$HELPER" "$T_BHE"
+        printf 'export GOGC=50\nexec %q run -c %q\n' "$XRAY_BIN" "$CDIR/xray.json"
+    } > "$CDIR/run"
+    chmod 600 "$CDIR/run" "$CDIR/xray.json"
+    printf '%s %s tcp\n' "$ROLE" "$T_BHP" > "$CDIR/forward"
+    start_carrier
+}
+reality_firewall() {
+    local lp tp proto dir=--sport out=--dport
+    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_REMOTE" -d "$PUBLIC_IP")
+    if [[ $ROLE != iran ]]; then
+        # Open to everyone on purpose: a probe from elsewhere gets the real website, which is the disguise.
+        dir=--dport out=--sport
+        accept_outer -i "$WAN_IF" -d "$PUBLIC_IP" -p tcp --dport "$T_UDP" "${tag[@]}"
+    else
+        accept_outer "${ends[@]}" -p tcp --sport "$T_UDP" "${tag[@]}"
+        if [[ -z $T_PROBE ]]; then
+            while read -r lp tp; do
+                for proto in tcp udp; do accept_outer -i "$WAN_IF" -d "$PUBLIC_IP" -p "$proto" --dport "$lp" "${tag[@]}"; done
+            done < <(bh_ports)
+        fi
+    fi
+    ipt -I "$C_INPUT" 1 "${ends[@]}" -p tcp "$dir" "$T_UDP" -m comment --comment "acct-$T_IF"
+    ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_REMOTE" -p tcp "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
 }
 
 # ---------------------------------------------------------------- runtime
@@ -1891,7 +2079,10 @@ tunnel_set() (
     SUTAW_QUIET=1 load_tunnel "$id"
     while (( $# )); do
         case $1 in
-            --type) valid_type "${2:-}" || die "Invalid tunnel type (one of: $TYPES)"; T_TYPE=$2 swap=1; shift 2;;
+            --type) valid_type "${2:-}" || die "Invalid tunnel type (one of: $TYPES)"
+                    # The domain means something else for DNS (delegated zone) and REALITY (the site it imitates).
+                    [[ ${P_KIND[$T_TYPE]} == "${P_KIND[$2]}" || ! ${P_KIND[$T_TYPE]} =~ ^(dns|reality)$ && ! ${P_KIND[$2]} =~ ^(dns|reality)$ ]] || T_DOMAIN=''
+                    T_TYPE=$2 swap=1; shift 2;;
             --udp-port) [[ -z ${2:-} ]] || valid_port "$2" || die 'Invalid UDP port.'; T_PORT=${2:-} swap=1; shift 2;;
             --mtu) valid_mtu "${2:-}" || die 'Invalid MTU (576-9000 or auto).'; T_MTU=$2 swap=1; shift 2;;
             --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
@@ -1926,10 +2117,11 @@ tunnel_set() (
     conf=$TUN_DIR/$id.conf old=$(mktemp)
     cp "$conf" "$old"
     save_tunnel "$conf"
+    local new=$T_TYPE
     if (( swap )) && ! tunnel_swap "$id"; then
         install -m 0600 "$old" "$conf"; rm -f "$old"
         tunnel_swap "$id" || warn 'The previous tunnel could not be restored either.'
-        die "Could not create the $T_TYPE tunnel; the previous settings were restored."
+        die "Could not create the $new tunnel; the previous settings were restored."
     fi
     rm -f "$old"
     exec 9>&-   # a swap above still holds the runtime lock, which the steps below take themselves
@@ -1943,12 +2135,12 @@ tunnel_set() (
 share_check() {
     [[ -n $T_SHARE ]] || return 0
     local m other
-    ! is_forward "$T_TYPE" || die 'Backhaul tunnels cannot share their ports.'
+    ! is_forward "$T_TYPE" || die 'Port-forwarding tunnels cannot share their ports.'
     for m in $T_SHARE; do
         other=${m%%:*}
         [[ $other == "$id" ]] && continue
         valid_id "$other" && [[ -f $TUN_DIR/$other.conf ]] || die "No tunnel $other on this server."
-        ( SUTAW_QUIET=1 load_tunnel "$other"; ! is_forward "$T_TYPE" ) || die "Tunnel $other is a Backhaul tunnel and cannot take shared ports."
+        ( SUTAW_QUIET=1 load_tunnel "$other"; ! is_forward "$T_TYPE" ) || die "Tunnel $other forwards ports itself and cannot take shared ports."
     done
 }
 tunnel_rebuild() (
@@ -2819,9 +3011,9 @@ Usage: sutaw-gre.sh [command]
   types                        tunnel types and whether this server can run them
   type-install <type>          install what a tunnel type needs
   carrier-install [file]       install GOST (the wg-* carried types), also from a local file
-  core-install <core> [file]   install gost, backhaul, wireguard, openvpn or iodine (gost/backhaul also from a file)
-  core-remove <core>           remove gost or backhaul when no tunnel uses it
-  tunnel-config <id>           show the Backhaul config of a tunnel (token hidden)
+  core-install <core> [file]   install gost, backhaul, xray, udp2raw, wireguard, openvpn or iodine (the first four also from a file)
+  core-remove <core>           remove gost, backhaul, xray or udp2raw when no tunnel uses it
+  tunnel-config <id>           show the Backhaul or REALITY config of a tunnel (secrets hidden)
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands
@@ -2895,8 +3087,8 @@ TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
 def is_forward(ttype):
-    """Backhaul types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
-    return PROTOCOLS.get(ttype, {}).get("kind") == "backhaul"
+    """Backhaul and REALITY types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
+    return PROTOCOLS.get(ttype, {}).get("kind") in ("backhaul", "reality")
 
 
 # The delegated domain of a DNS tunnel (the shell checks the same pattern).
@@ -3003,7 +3195,7 @@ def read_int(path):
 
 
 def forward_info(iface):
-    """(role, probe port, "tcp" or "udp") of a port-forwarding (Backhaul) tunnel, else None. Written by the CLI."""
+    """(role, probe port, "tcp" or "udp") of a port-forwarding (Backhaul or REALITY) tunnel, else None. Written by the CLI."""
     try:
         with open(f"{RUN_DIR}/carriers/{iface}/forward") as f:
             role, port, proto = f.read().split()
@@ -3136,7 +3328,7 @@ def read_json(path, default):
         return default
 
 
-PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}, {"id": "wg-tcp", "name": "WireGuard + TCP", "kind": "carrier", "via": "tcp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.", "limit": "لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد."}, {"id": "wg-ws", "name": "WireGuard + WebSocket", "kind": "carrier", "via": "ws", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.", "limit": "رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است."}, {"id": "wg-h2", "name": "WireGuard + HTTP/2", "kind": "carrier", "via": "h2", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-grpc", "name": "WireGuard + gRPC", "kind": "carrier", "via": "grpc", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.", "limit": "سربار بیشتری از TLS ساده دارد."}, {"id": "wg-ssh", "name": "WireGuard + SSH", "kind": "carrier", "via": "ssh", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.", "limit": "از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد."}, {"id": "wg-ohttp", "name": "WireGuard + HTTP obfs", "kind": "carrier", "via": "ohttp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.", "limit": "فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد."}, {"id": "wg-otls", "name": "WireGuard + TLS obfs", "kind": "carrier", "via": "otls", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.", "limit": "TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد."}, {"id": "wg-phts", "name": "WireGuard + HTTPS poll", "kind": "carrier", "via": "phts", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.", "limit": "سربار و تاخیر بیشتری دارد."}, {"id": "wg-icmp", "name": "WireGuard + ICMP", "kind": "carrier", "via": "icmp", "net": "icmp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.", "limit": "کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند."}, {"id": "dns", "name": "DNS (iodine)", "kind": "dns", "net": "dns", "overhead": 370, "enc": false, "group": "emergency", "level": "beta", "deps": "iodine", "dial": true, "fit": "آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.", "limit": "بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."}, {"id": "bh-tcp", "name": "Backhaul TCP", "kind": "backhaul", "via": "tcp", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "پورت‌فوروارد مستقیم با بیشترین سادگی؛ تنها حالت Backhaul که TCP و UDP را با هم می‌برد.", "limit": "رمزنگاری ندارد و TUN/آی‌پی داخلی نمی‌سازد."}, {"id": "bh-tcpmux", "name": "Backhaul TCPMUX", "kind": "backhaul", "via": "tcpmux", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "تعداد زیاد اتصال کوتاه؛ چند Stream روی هر اتصال.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-ws", "name": "Backhaul WebSocket", "kind": "backhaul", "via": "ws", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "وقتی فقط ترافیک شبیه وب رد می‌شود.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-wsmux", "name": "Backhaul WebSocket Mux", "kind": "backhaul", "via": "wsmux", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket برای اتصال‌های زیاد.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-wss", "name": "Backhaul WebSocket TLS", "kind": "backhaul", "via": "wss", "net": "tcp", "overhead": 0, "enc": true, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket داخل TLS.", "limit": "فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."}, {"id": "bh-wssmux", "name": "Backhaul WebSocket TLS Mux", "kind": "backhaul", "via": "wssmux", "net": "tcp", "overhead": 0, "enc": true, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket داخل TLS برای اتصال‌های زیاد.", "limit": "فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."}, {"id": "bh-udp", "name": "Backhaul UDP", "kind": "backhaul", "via": "udp", "net": "udp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.", "limit": "فقط UDP. رمزنگاری ندارد."}]""")}
+PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}, {"id": "wg-tcp", "name": "WireGuard + TCP", "kind": "carrier", "via": "tcp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.", "limit": "لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد."}, {"id": "wg-ws", "name": "WireGuard + WebSocket", "kind": "carrier", "via": "ws", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.", "limit": "رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است."}, {"id": "wg-h2", "name": "WireGuard + HTTP/2", "kind": "carrier", "via": "h2", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-grpc", "name": "WireGuard + gRPC", "kind": "carrier", "via": "grpc", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.", "limit": "سربار بیشتری از TLS ساده دارد."}, {"id": "wg-ssh", "name": "WireGuard + SSH", "kind": "carrier", "via": "ssh", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.", "limit": "از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد."}, {"id": "wg-ohttp", "name": "WireGuard + HTTP obfs", "kind": "carrier", "via": "ohttp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.", "limit": "فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد."}, {"id": "wg-otls", "name": "WireGuard + TLS obfs", "kind": "carrier", "via": "otls", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.", "limit": "TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد."}, {"id": "wg-phts", "name": "WireGuard + HTTPS poll", "kind": "carrier", "via": "phts", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.", "limit": "سربار و تاخیر بیشتری دارد."}, {"id": "wg-icmp", "name": "WireGuard + ICMP", "kind": "carrier", "via": "icmp", "net": "icmp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.", "limit": "کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند."}, {"id": "dns", "name": "DNS (iodine)", "kind": "dns", "net": "dns", "overhead": 370, "enc": false, "group": "emergency", "level": "beta", "deps": "iodine", "dial": true, "fit": "آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.", "limit": "بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."}, {"id": "reality", "name": "REALITY", "kind": "reality", "via": "tcp", "net": "tcp", "overhead": 0, "enc": true, "group": "stealth", "level": "beta", "deps": "", "fit": "اتصال دو سرور شبیه بازدید HTTPS از یک سایت معروف دیده می‌شود؛ برای مسیرهایی که تانل‌ها را شناسایی و می‌بندند. TCP و UDP هر دو رد می‌شوند.", "limit": "پورت‌فوروارد است و آی‌پی داخلی نمی‌سازد. سرور خارج باید به سایت پوششی دسترسی داشته باشد. پورت 443 طبیعی‌تر است."}, {"id": "wg-fake", "name": "WireGuard + FakeTCP", "kind": "faketcp", "net": "tcp", "overhead": 160, "enc": true, "group": "stealth", "level": "beta", "deps": "wireguard-tools udp2raw", "dial": true, "fit": "وقتی UDP بسته است: بسته‌ها شبیه TCP دیده می‌شوند ولی مثل UDP رفتار می‌کنند، پس کندی TCP داخل TCP را ندارد.", "limit": "فایروال‌هایی که حالت اتصال TCP را دقیق دنبال می‌کنند ممکن است آن را ببندند."}, {"id": "bh-tcp", "name": "Backhaul TCP", "kind": "backhaul", "via": "tcp", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "پورت‌فوروارد مستقیم با بیشترین سادگی؛ تنها حالت Backhaul که TCP و UDP را با هم می‌برد.", "limit": "رمزنگاری ندارد و TUN/آی‌پی داخلی نمی‌سازد."}, {"id": "bh-tcpmux", "name": "Backhaul TCPMUX", "kind": "backhaul", "via": "tcpmux", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "تعداد زیاد اتصال کوتاه؛ چند Stream روی هر اتصال.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-ws", "name": "Backhaul WebSocket", "kind": "backhaul", "via": "ws", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "وقتی فقط ترافیک شبیه وب رد می‌شود.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-wsmux", "name": "Backhaul WebSocket Mux", "kind": "backhaul", "via": "wsmux", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket برای اتصال‌های زیاد.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-wss", "name": "Backhaul WebSocket TLS", "kind": "backhaul", "via": "wss", "net": "tcp", "overhead": 0, "enc": true, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket داخل TLS.", "limit": "فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."}, {"id": "bh-wssmux", "name": "Backhaul WebSocket TLS Mux", "kind": "backhaul", "via": "wssmux", "net": "tcp", "overhead": 0, "enc": true, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket داخل TLS برای اتصال‌های زیاد.", "limit": "فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."}, {"id": "bh-udp", "name": "Backhaul UDP", "kind": "backhaul", "via": "udp", "net": "udp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.", "limit": "فقط UDP. رمزنگاری ندارد."}]""")}
 TYPES = tuple(PROTOCOLS)
 BACKHAUL = json.loads(r"""{"params": [{"key": "pool", "toml": "connection_pool", "side": "client", "mux": false, "tcp_only": false, "min": 1, "max": 128, "def": 8, "name": "Connection Pool", "help": "اتصال‌های آماده از سرور خارج. خود Backhaul در شلوغی آن را بیشتر می‌کند."}, {"key": "aggressive", "toml": "aggressive_pool", "side": "client", "mux": false, "tcp_only": false, "min": 0, "max": 1, "def": 0, "bool": true, "name": "Aggressive Pool", "help": "Pool زودتر و بیشتر بزرگ می‌شود."}, {"key": "retry", "toml": "retry_interval", "side": "client", "mux": false, "tcp_only": false, "min": 1, "max": 60, "def": 3, "name": "Retry Interval (ثانیه)", "help": "فاصله‌ی تلاش دوباره برای وصل شدن."}, {"key": "dial", "toml": "dial_timeout", "side": "client", "mux": false, "tcp_only": true, "min": 1, "max": 60, "def": 10, "name": "Dial Timeout (ثانیه)", "help": "مهلت برقراری هر اتصال."}, {"key": "keepalive", "toml": "keepalive_period", "side": "both", "mux": false, "tcp_only": true, "min": 5, "max": 600, "def": 75, "name": "TCP KeepAlive (ثانیه)", "help": "فاصله‌ی بررسی زنده بودن اتصال."}, {"key": "nodelay", "toml": "nodelay", "side": "both", "mux": false, "tcp_only": true, "min": 0, "max": 1, "def": 0, "bool": true, "name": "TCP_NODELAY", "help": "بسته‌های کوچک بدون مکث فرستاده می‌شوند."}, {"key": "heartbeat", "toml": "heartbeat", "side": "server", "mux": false, "tcp_only": false, "min": 5, "max": 300, "def": 40, "name": "Heartbeat (ثانیه)", "help": "ضربان کانال کنترل."}, {"key": "channel", "toml": "channel_size", "side": "server", "mux": false, "tcp_only": false, "min": 128, "max": 65536, "def": 2048, "name": "Channel Size", "help": "اتصال‌هایی که می‌توانند هم‌زمان منتظر بمانند."}, {"key": "mux_con", "toml": "mux_con", "side": "server", "mux": true, "tcp_only": true, "min": 1, "max": 256, "def": 8, "name": "Mux Concurrency", "help": "حداکثر Stream روی هر اتصال. عدد بزرگ یعنی گم شدن یک بسته، Streamهای بیشتری را معطل می‌کند."}, {"key": "mux_ver", "toml": "mux_version", "side": "both", "mux": true, "tcp_only": true, "min": 1, "max": 2, "def": 1, "name": "Mux Version", "help": "نسخه‌ی SMUX."}, {"key": "frame", "toml": "mux_framesize", "side": "both", "mux": true, "tcp_only": true, "min": 4096, "max": 65535, "def": 32768, "name": "Mux Frame Size", "help": "اندازه‌ی هر قاب (بایت)."}, {"key": "recvbuf", "toml": "mux_recievebuffer", "side": "both", "mux": true, "tcp_only": true, "min": 262144, "max": 33554432, "def": 4194304, "name": "Mux Receive Buffer", "help": "حافظه‌ی دریافت هر اتصال (بایت)."}, {"key": "streambuf", "toml": "mux_streambuffer", "side": "both", "mux": true, "tcp_only": true, "min": 4096, "max": 16777216, "def": 65536, "name": "Mux Stream Buffer", "help": "حافظه‌ی هر Stream (بایت). روی مسیر دور، عدد بزرگ‌تر سرعت هر اتصال را بیشتر می‌کند."}], "profiles": [{"id": "balanced", "name": "متعادل", "fit": "مقادیر پیش‌فرض خود Backhaul.", "set": {}}, {"id": "light", "name": "سبک", "fit": "VPS کوچک؛ حافظه و اتصال کمتر.", "set": {"pool": 4, "mux_con": 4, "channel": 1024, "recvbuf": 2097152}}, {"id": "speed", "name": "سرعت بالا", "fit": "سرور قوی و پهنای باند زیاد.", "set": {"pool": 16, "recvbuf": 8388608, "streambuf": 1048576}}, {"id": "concurrency", "name": "کاربر زیاد", "fit": "اتصال هم‌زمان زیاد.", "set": {"pool": 24, "aggressive": 1, "mux_con": 16, "channel": 4096}}, {"id": "latency", "name": "مسیر دور", "fit": "تأخیر زیاد؛ Buffer بزرگ‌تر و حافظه‌ی بیشتر.", "set": {"pool": 16, "aggressive": 1, "recvbuf": 8388608, "streambuf": 2097152}}]}""")
 
@@ -4491,6 +4683,7 @@ def rank(results, policy):
 ACCESS = os.path.join(CONF_DIR, "access.json")
 ROLES = ("viewer", "operator", "admin", "owner")   # each role can do everything the ones before it can
 SESSION_HOURS, SESSION_IDLE = 12, 2 * 3600
+REMEMBER_DAYS, REMEMBER_MOST = 30, 10    # "remember me": how long, and how many devices per account
 SCRYPT = (2 ** 15, 8, 1)
 hash_lock = threading.Lock()    # one scrypt (32 MB) at a time, so many logins cannot use up a small server
 
@@ -4536,13 +4729,15 @@ class Access:
         self.sessions, self.pending, self.fails = {}, {}, {}
         self.dummy = hash_password(secrets.token_hex(8))
         d = self.data = read_json(ACCESS, {})
-        for k in ("users", "tokens", "owner"):
+        for k in ("users", "tokens", "owner", "remembered"):
             if not isinstance(d.get(k), dict):
                 d[k] = {}
         if d["owner"].get("for") != digest(hash_):
             # The password was reset on the server itself: that also turns two-step login off, for a lost phone.
             d["owner"] = {"for": digest(hash_)}
             self.save()
+        # Keys are hashes of the cookie value, so nothing on disk can be used to sign in.
+        self.sessions = {k: v for k, v in d["remembered"].items() if isinstance(v, dict) and {"user", "ip", "agent", "created", "seen", "pw"} <= set(v)}
 
     def save(self):
         os.makedirs(CONF_DIR, exist_ok=True)
@@ -4672,37 +4867,60 @@ class Access:
                 self.record(name).pop(k, None)
             self.save()
 
-    # --- sessions (in memory only; a panel restart signs everyone out)
-    def new_session(self, name, ip, agent):
+    # --- sessions: kept in memory, except the "remember me" ones, which survive a restart of the panel
+    def new_session(self, name, ip, agent, remember=False):
         tok, now = secrets.token_urlsafe(32), time.time()
         with self.lock:
-            self.sessions[tok] = {"user": name, "ip": ip, "agent": agent[:160], "created": now, "seen": now}
+            s = {"user": name, "ip": ip, "agent": agent[:160], "created": now, "seen": now, "pw": digest(self.account(name)["hash"])}
+            self.sessions[digest(tok)] = s
+            if remember:
+                kept = self.data["remembered"]
+                kept[digest(tok)] = s
+                for k in sorted((k for k, v in kept.items() if v["user"] == name), key=lambda k: -kept[k]["seen"])[REMEMBER_MOST:]:
+                    self.drop(k)
             self.record(name)["last"] = int(now)
             self.save()
         return tok
 
     def session(self, tok):
-        now = time.time()
+        now, key = time.time(), digest(tok or "")
         with self.lock:
-            s = self.sessions.get(tok or "")
+            s = self.sessions.get(key)
             if not s:
                 return None
-            a = self.account(s["user"])
-            if not a or now - s["created"] > SESSION_HOURS * 3600 or now - s["seen"] > SESSION_IDLE:
-                self.sessions.pop(tok, None)
+            a, kept = self.account(s["user"]), key in self.data["remembered"]
+            # A changed password, here or on the server, ends every session made with the old one.
+            if not a or digest(a["hash"]) != s["pw"] or now - s["created"] > (REMEMBER_DAYS * 86400 if kept else SESSION_HOURS * 3600) \
+                    or (not kept and now - s["seen"] > SESSION_IDLE):
+                if self.drop(key):
+                    self.save()
                 return None
             s["seen"] = now
             return {"name": s["user"], "role": a["role"], "via": "session"}
 
-    def list_sessions(self, name, everyone, current):
+    def drop(self, key):
+        """Forget one session; True when it was a remembered one and the file has to be written."""
+        self.sessions.pop(key, None)
+        return self.data["remembered"].pop(key, None) is not None
+
+    def logout(self, tok):
         with self.lock:
-            return [{"id": digest(k)[:12], "user": s["user"], "ip": s["ip"], "agent": s["agent"], "created": int(s["created"]), "seen": int(s["seen"]), "current": k == current}
+            if self.drop(digest(tok or "")):
+                self.save()
+
+    def list_sessions(self, name, everyone, current):
+        now = digest(current or "")
+        with self.lock:
+            return [{"id": k[:12], "user": s["user"], "ip": s["ip"], "agent": s["agent"], "created": int(s["created"]), "seen": int(s["seen"]),
+                     "current": k == now, "remembered": k in self.data["remembered"]}
                     for k, s in sorted(self.sessions.items(), key=lambda x: -x[1]["seen"]) if everyone or s["user"] == name]
 
     def end_sessions(self, name, sid=None, keep=None, everyone=False):
+        keep = digest(keep) if keep else None
         with self.lock:
-            for k in [k for k, s in self.sessions.items() if (everyone or s["user"] == name) and (sid is None or digest(k)[:12] == sid) and k != keep]:
-                self.sessions.pop(k)
+            kept = [self.drop(k) for k in [k for k, s in self.sessions.items() if (everyone or s["user"] == name) and (sid is None or k[:12] == sid) and k != keep]]
+            if any(kept):
+                self.save()
 
     # --- API tokens; only their hash is stored
     def add_token(self, by, name, role, days):
@@ -5030,9 +5248,9 @@ class Alerts:
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
-FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
+FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-fake", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
                   "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns",
-                  "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
+                  "reality", "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -5493,7 +5711,7 @@ class Monitor:
         r = {"type": ttype, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None, "error": None}
         start = time.time()
         if is_forward(ttype) and here != "iran":
-            return dict(r, error="Backhaul فقط وقتی پنل روی سرور ایران است")
+            return dict(r, error="تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است")
         try:
             self.node_call(t, "probe_up", 75, type=ttype)
             rc, _, msg = self.panel.cli("probe-up", str(tid), ttype, timeout=75)
@@ -5539,8 +5757,8 @@ class Monitor:
         if load_global()["role"] != "iran" or t["ports"] == "all":
             order = [x for x in order if not is_forward(x)]
         elif not cfg["order"]:
-            # Only bh-tcp keeps forwarding UDP; dropping it is for the user to decide.
-            order = [x for x in order if not is_forward(x) or x == "bh-tcp"]
+            # Of the port forwarders, only REALITY and bh-tcp keep forwarding UDP; dropping it is for the user to decide.
+            order = [x for x in order if not is_forward(x) or x in ("reality", "bh-tcp")]
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
@@ -5757,7 +5975,7 @@ class Monitor:
     def apply_tune(self, t, tune):
         """New Backhaul settings on both ends; the old ones come back when the tunnel no longer answers."""
         s, tid = self.st(t["id"]), t["id"]
-        if not is_forward(t["type"]):
+        if PROTOCOLS[t["type"]]["kind"] != "backhaul":
             raise ValueError("این تنظیمات فقط برای تانل‌های Backhaul است")
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
@@ -5792,6 +6010,8 @@ class Monitor:
         if ttype not in TYPES:
             raise ValueError("نوع تانل درست نیست")
         if linked and rep.get("types") and ttype not in rep["types"] + (rep.get("installable") or []):
+            if newer_version(HELPER_VERSION, rep.get("version") or "0"):
+                raise ValueError("اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید")
             raise ValueError(f"سرور مقابل از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
         if ttype not in self.types_here() + self.local_installable:
             raise ValueError(f"کرنل این سرور از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
@@ -5799,9 +6019,9 @@ class Monitor:
             raise ValueError("شماره‌ی پورت درست نیست")
         if is_forward(ttype):
             if load_global()["role"] != "iran":
-                raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
+                raise ValueError("تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است")
             if t["ports"] == "all":
-                raise ValueError("Backhaul «همه‌ی پورت‌ها» ندارد؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید")
+                raise ValueError("تانل‌های پورت‌فوروارد «همه‌ی پورت‌ها» ندارند؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید")
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))
@@ -6556,9 +6776,15 @@ class WebCert:
         out = openssl("x509", "-in", path or self.crt, "-noout", "-dates").decode()
         return [int(ssl.cert_time_to_seconds(x.partition("=")[2].strip())) for x in out.splitlines()[:2]]
 
+    def brief(self):
+        """For the dashboard: whether browsers get a trusted certificate, and why not."""
+        s, j = self.state(), self.job
+        return {"active": bool(self.context()), "busy": bool(j and j["state"] == "running"), "auto": s.get("auto") is not False, "error": s.get("error")}
+
     def show(self):
         s, j = self.state(), self.job
-        out = {"active": bool(self.context()), "name": s.get("name"), "kind": s.get("kind"), "error": s.get("error"), "job": dict(j) if j else None, "ip": load_global()["public_ip"]}
+        out = {"active": bool(self.context()), "name": s.get("name"), "kind": s.get("kind"), "error": s.get("error"), "job": dict(j) if j else None, "ip": load_global()["public_ip"],
+               "auto": s.get("auto") is not False}
         if out["active"]:
             out["ends"] = self.ends
         return out
@@ -6607,23 +6833,31 @@ class WebCert:
         write_private(self.key, key)
         write_private(self.crt, chain)
         write_private(os.path.join(WEB_DIR, "name"), name.encode())
-        self.save(name=name, kind=kind, error=None, tried=int(time.time()))
+        self.save(name=name, kind=kind, error=None, tried=int(time.time()), tries=0, auto=True)
         if kind == "custom":
             self.job = None
 
-    def start(self, name):
+    def claim(self):
+        """Mark that a certificate is being fetched; False when one already is."""
         with self.lock:
             if self.job and self.job["state"] == "running":
-                raise ValueError("گرفتن گواهی در حال انجام است")
+                return False
             self.job = {"state": "running", "step": "", "error": None}
+            return True
 
-        def go():
-            try:
-                self.issue(name)
-                self.job.update(state="done")
-            except Exception as e:
-                self.job.update(state="done", error=str(e))
-        threading.Thread(target=go, daemon=True).start()
+    def run(self, name):
+        try:
+            self.issue(name)
+            self.job.update(state="done")
+        except Exception as e:
+            self.job.update(state="done", error=str(e))
+            self.save(error=str(e))
+        return self.job["error"]
+
+    def start(self, name):
+        if not self.claim():
+            raise ValueError("گرفتن گواهی در حال انجام است")
+        threading.Thread(target=self.run, args=(name,), daemon=True).start()
 
     def remove(self):
         for f in (self.crt, self.key, self.conf, os.path.join(WEB_DIR, "name")):
@@ -6631,13 +6865,30 @@ class WebCert:
                 os.unlink(f)
             except OSError:
                 pass
+        self.save(auto=False)    # removed on purpose: do not fetch another one by itself
         self.job = None
 
+    def automatic(self, s, alert):
+        """The panel gets a certificate for its own address without being asked, until the user removes it."""
+        ip = load_global()["public_ip"]
+        if s.get("auto") is False or not is_ip(ip) or not (ipaddress.ip_address(ip).is_global or os.environ.get("SUTAW_LAB")):
+            return
+        # At once the first time, then after 1, 2, 4, 8 and every 12 hours: the authority limits failed tries.
+        n = s.get("tries", 0)
+        if n and time.time() - s.get("tried", 0) < min(3600 * 2 ** (n - 1), 12 * 3600):
+            return
+        if not self.claim():
+            return
+        self.save(tried=int(time.time()), tries=n + 1)
+        error = self.run(ip)
+        if error and not n:
+            alert("گواهی معتبر پنل گرفته نشد", error)
+
     def tick(self, alert):
-        """Renew when a third of the lifetime is left; a failed try is repeated after 4 hours."""
+        """Get the first certificate, and renew when a third of the lifetime is left; a failed try is repeated after 4 hours."""
         s = self.state()
         if not s.get("name"):
-            return
+            return self.automatic(s, alert)
         a, b = self.dates()
         left = b - time.time()
         if s["kind"] != "acme":
@@ -6719,9 +6970,9 @@ API_DOC = (
     ("POST", "tunnels/{id}/share", "Share the ports of a tunnel with other tunnels (load balancing or standby)", {"members": ("array", "{id, weight} of each tunnel taking part"), "mode": ("string", "rr, source or standby")}),
     ("POST", "tunnels/{id}/acl", "Restrict who may use the forwarded ports (new connections only); preview returns the firewall rules", {"allow": ("array", "IPv4 addresses or ranges; empty for everyone"), "block": ("array", "IPv4 addresses or ranges"), "preview": ("boolean", "")}),
     ("POST", "nettool", "Ping, TCP, DNS, traceroute or MTU test from this server or from the other end of a tunnel", {"tool": ("string", "ping, tcp, dns, trace or mtu"), "host": ("string", "IP or host name"), "port": ("integer", "for tcp"), "tunnel": ("integer", "run on the other server of this tunnel")}),
-    ("GET", "tunnels/{id}/config", "The Backhaul config this server runs, token hidden", None),
+    ("GET", "tunnels/{id}/config", "The Backhaul or REALITY config this server runs, secrets hidden", None),
     ("GET", "cores", "The programs tunnel types run on: version, integrity, memory, tunnels using them", None),
-    ("POST", "cores", "Install or remove a core on this server", {"action": ("string", "install or remove"), "core": ("string", "gost, backhaul, wireguard, openvpn or iodine")}),
+    ("POST", "cores", "Install or remove a core on this server", {"action": ("string", "install or remove"), "core": ("string", "gost, backhaul, xray, udp2raw, wireguard, openvpn or iodine")}),
     ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
     ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),
     ("GET", "events", "Events. Filters: kind, level, tunnel", None),
@@ -7019,7 +7270,7 @@ class Panel:
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
                for k, v in sorted(self.load_invites().items() if admin else (), key=lambda kv: kv[1].get("created", 0))]
         tg = mon.settings.get()["telegram"]
-        return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
+        return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port, cert=self.web.brief(),
                                user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
                 "backhaul": BACKHAUL,
                 "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", "") if admin else "", "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
@@ -7138,13 +7389,13 @@ class Panel:
         job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
 
     def forward_test(self, t, job):
-        """A Backhaul tunnel has no tunnel addresses: everything is measured through its own probe port."""
+        """A port-forwarding tunnel has no tunnel addresses: everything is measured through its own probe port."""
         steps, metrics = job["steps"], {}
 
         def step(name, status, detail=""):
             steps.append({"name": name, "status": status, "detail": detail})
         info = forward_info(t["iface"])
-        step("Backhaul on this server", "ok" if info else "fail", "running" if info else "not running")
+        step(PROTOCOLS[t["type"]]["name"] + " on this server", "ok" if info else "fail", "running" if info else "not running")
         pub = ping_stats(t["peer"], count=5)
         step("Other server (public IP)", "ok" if pub["avg"] is not None else "warn",
              f"avg {pub['avg']:.1f} ms  loss {pub['loss']:.0f}%" if pub["avg"] is not None else f"{t['peer']} does not answer ping")
@@ -7480,17 +7731,20 @@ def run_panel():
                 if r is None:
                     return self.send_error(404)
                 if r == "/api/login":
-                    code, answer, name = panel.login(ip, self.body())
+                    self.sent = self.body()
+                    code, answer, name = panel.login(ip, self.sent)
                     if not name:
                         return self.send_json(code, answer)
-                    tok = panel.access.new_session(name, ip, self.headers.get("User-Agent", ""))
+                    remember = self.sent.get("remember") is True
+                    tok = panel.access.new_session(name, ip, self.headers.get("User-Agent", ""), remember)
                     panel.mon.store.add_audit(name, ip, "POST login", 200)
-                    return self.send_json(200, answer, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_HOURS * 3600}"})
+                    # Without "remember me" the cookie goes away when the browser is closed.
+                    age = f"; Max-Age={REMEMBER_DAYS * 86400}" if remember else ""
+                    return self.send_json(200, answer, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict{age}"})
                 if not self.authorize("POST", r):
                     return
                 if r == "/api/logout":
-                    with panel.access.lock:
-                        panel.access.sessions.pop(self.session() or "", None)
+                    panel.access.logout(self.session())
                     return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s=; Path={panel.base}; Max-Age=0"})
                 if r == "/api/restore":
                     b = self.body(2 << 20)
@@ -7503,7 +7757,7 @@ def run_panel():
                     return
                 ttype = b.get("type", "gre")
                 if is_forward(ttype) and load_global()["role"] != "iran":
-                    raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
+                    raise ValueError("تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است")
                 if ttype not in TYPES:
                     raise ValueError("invalid tunnel type")
                 if r == "/api/tunnels":
@@ -7549,7 +7803,7 @@ def run_panel():
                     return self.send_json(200, {"ok": True, "passed": bool(res.get("passed")), "summary": str(res.get("summary", ""))[:300], "lines": [str(x)[:300] for x in (res.get("lines") or [])[:40]]})
                 if r == "/api/cores":
                     action, core = b.get("action"), b.get("core")
-                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "wireguard", "openvpn", "iodine"):
+                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "xray", "udp2raw", "wireguard", "openvpn", "iodine"):
                         raise ValueError("درخواست درست نیست")
                     rc, _, msg = panel.cli("core-" + action, core, timeout=900)
                     if rc != 0:
@@ -8067,21 +8321,43 @@ ASSETS = {
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
   <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><path d="M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h14M15 5l3 3-3 3M20 16H6M9 13l-3 3 3 3"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
 <section id="login" class="login hidden">
-  <form id="login-form" class="login-card">
+  <div class="login-art">
     <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
-    <label class="field"><span>نام کاربری</span><input id="lu" name="username" autocomplete="username" dir="ltr" required value="admin"></label>
-    <label class="field"><span>رمز عبور</span><input id="lp" name="password" type="password" autocomplete="current-password" dir="ltr" required></label>
-    <label class="field hidden" id="lc-box"><span>کد برنامه‌ی گوشی یا کد بازیابی</span><input id="lc" name="code" autocomplete="one-time-code" dir="ltr" maxlength="16"></label>
-    <div id="login-err" class="form-err" role="alert"></div>
-    <button class="btn primary block" type="submit" id="login-btn">ورود</button>
-    <button class="btn quiet block" type="button" data-lang></button>
-    <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
-  </form>
+    <h2>تانل‌های شما، همیشه زیر نظر</h2>
+    <div class="route online" aria-hidden="true">
+      <div class="end"><span class="node-ic"><svg class="ic"><use href="#i-server"/></svg></span><span><b>ایران</b></span></div>
+      <div class="wire"><div class="flow"><i class="lane up"></i><i class="lane down back"></i></div><span class="via"><svg class="ic"><use href="#i-lock"/></svg><bdi class="ltr">SUTAW</bdi></span></div>
+      <div class="end"><span class="node-ic"><svg class="ic"><use href="#i-server"/></svg></span><span><b>خارج</b></span></div>
+    </div>
+    <ul>
+      <li><svg class="ic" aria-hidden="true"><use href="#i-pulse"/></svg><span>قطعی را همراه با علتش می‌بینید.</span></li>
+      <li><svg class="ic" aria-hidden="true"><use href="#i-swap"/></svg><span>اگر پروتکلی بسته شود، پنل پروتکل دیگری را جایگزین می‌کند.</span></li>
+      <li><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><span>ورود دومرحله‌ای، سطح دسترسی و گواهی معتبر.</span></li>
+    </ul>
+  </div>
+  <div class="login-side">
+    <form id="login-form" class="login-card">
+      <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
+      <h1>ورود به پنل</h1>
+      <label class="field"><span>نام کاربری</span><input id="lu" name="username" autocomplete="username" dir="ltr" required value="admin"></label>
+      <label class="field"><span>رمز عبور</span><span class="pass"><input id="lp" name="password" type="password" autocomplete="current-password" dir="ltr" required><button type="button" id="lp-show" aria-pressed="false">نمایش</button></span></label>
+      <label class="field hidden" id="lc-box"><span>کد برنامه‌ی گوشی یا کد بازیابی</span><input id="lc" name="code" autocomplete="one-time-code" dir="ltr" maxlength="16"></label>
+      <label class="check"><input id="lr" type="checkbox" checked><span>مرا به خاطر بسپار <small class="hint">۳۰ روز روی این دستگاه</small></span></label>
+      <div id="login-err" class="form-err" role="alert"></div>
+      <button class="btn primary block" type="submit" id="login-btn">ورود</button>
+      <button class="btn quiet block" type="button" data-lang></button>
+      <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
+    </form>
+  </div>
 </section>
 
 <div id="app" class="shell hidden">
@@ -8122,29 +8398,31 @@ ASSETS = {
     "app.css": ("text/css; charset=utf-8", r"""@font-face{font-family:"Vazirmatn";src:url("vazirmatn.woff2") format("woff2");font-weight:100 900;font-display:swap}
 :root{
   color-scheme:dark;
-  --bg:#090e17;--side:#0d1420;--surface:#111a29;--sunken:#172235;--line:#243247;--line2:#35465f;
+  --bg:#080d16;--side:#0b111d;--surface:#101928;--surface2:#142134;--sunken:#182439;--line:#1e2b42;--line2:#33455f;
   --text:#f1f5f9;--muted:#94a3b8;
-  --accent:#38bdf8;--on-accent:#06202e;--accent-wash:#11293d;--second:#818cf8;
-  --ok:#34d399;--ok-wash:#0f2b2a;--warn:#fbbf24;--warn-wash:#2c2617;--bad:#f87171;--bad-wash:#311c27;
+  --accent:#38bdf8;--on-accent:#04202f;--accent-wash:#102a40;--second:#818cf8;--second-wash:#1c2146;
+  --ok:#34d399;--ok-wash:#0e2a29;--warn:#fbbf24;--warn-wash:#2b2516;--bad:#f87171;--bad-wash:#2f1b26;
   --bar-ok:#2aa87a;--bar-warn:#d9a21f;--bar-bad:#e35b5b;--bar-none:#26344a;
-  --s1:#338ced;--s2:#e76624;--grid:#1c2839;
-  --r:10px;--font:"Vazirmatn",Tahoma,system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --s1:#338ced;--s2:#e76624;--grid:#1a2639;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 12px 28px -20px rgba(0,0,0,.75);
+  --r:14px;--font:"Vazirmatn",Tahoma,system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
 :root[data-theme="light"]{
   color-scheme:light;
-  --bg:#f4f6f9;--side:#fff;--surface:#fff;--sunken:#eef2f6;--line:#dce3eb;--line2:#bfcad6;
+  --bg:#f3f5f9;--side:#fff;--surface:#fff;--surface2:#f7f9fc;--sunken:#edf1f6;--line:#dfe5ee;--line2:#bfcad8;
   --text:#0f1a2a;--muted:#526173;
-  --accent:#0872a8;--on-accent:#fff;--accent-wash:#e1f1fa;--second:#5a63d8;
-  --ok:#0c7a52;--ok-wash:#dff4ea;--warn:#8f5b00;--warn-wash:#fbf0d6;--bad:#c02b37;--bad-wash:#fce8e9;
+  --accent:#0872a8;--on-accent:#fff;--accent-wash:#e2f1fa;--second:#5a63d8;--second-wash:#ecedfc;
+  --ok:#0c7a52;--ok-wash:#e0f4eb;--warn:#8f5b00;--warn-wash:#fbf1d9;--bad:#c02b37;--bad-wash:#fce9ea;
   --bar-ok:#2fa56a;--bar-warn:#e0a021;--bar-bad:#d8434f;--bar-none:#d5dde6;
-  --s1:#257de0;--s2:#f47230;--grid:#e5eaf0}
+  --s1:#257de0;--s2:#f47230;--grid:#e8edf3;
+  --shadow:0 1px 2px rgba(15,26,42,.06),0 12px 28px -22px rgba(15,26,42,.35)}
 *{box-sizing:border-box}
 html{scrollbar-color:var(--line2) transparent}
 body{margin:0;background:var(--bg);color:var(--text);font:400 14px/1.75 var(--font)}
 .hidden{display:none!important}
 h1,h2,h3,p{margin:0}
-h1{font-size:21px;font-weight:700;line-height:1.5}
-h2{font-size:15px;font-weight:650}
+h1{font-size:23px;font-weight:750;line-height:1.5;letter-spacing:-.01em}
+h2{font-size:15px;font-weight:700}
 h3{font-size:14px;font-weight:650}
 a{color:var(--accent)}
 b{font-weight:650}
@@ -8156,11 +8434,13 @@ code,.mono{font-family:var(--mono);font-size:.92em;direction:ltr;unicode-bidi:is
 #view:focus{outline:0}
 .narrow-only{display:none!important}
 
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:4px 14px;border:1px solid var(--line2);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:4px 15px;border:1px solid var(--line2);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
 .btn:hover{background:var(--sunken)}
 .btn:disabled{opacity:.5;cursor:default}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.btn.primary:hover{filter:brightness(1.08)}
+.btn{transition:background-color .15s,border-color .15s,filter .15s}
+.btn.primary{background:linear-gradient(180deg,#4cc6fb,var(--accent));border-color:transparent;color:var(--on-accent);box-shadow:0 6px 16px -8px var(--accent)}
+.btn.primary:hover{filter:brightness(1.07)}
+:root[data-theme="light"] .btn.primary{background:var(--accent)}
 .btn.quiet{border-color:transparent;background:transparent;color:var(--muted);padding:4px 9px}
 .btn.quiet:hover{background:var(--sunken);color:var(--text)}
 .btn.icon{width:36px;padding:0;flex:none}
@@ -8170,8 +8450,9 @@ code,.mono{font-family:var(--mono);font-size:.92em;direction:ltr;unicode-bidi:is
 
 .field{display:grid;gap:5px;min-width:0}
 .field>span{font-weight:600;font-size:13px}
-input,select{width:100%;min-height:38px;padding:5px 11px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+input,select{width:100%;min-height:40px;padding:5px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--text);font:inherit}
 select{appearance:none;padding-inline-end:30px;background-repeat:no-repeat;background-position:left 9px center;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%237f8ea3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5l4 4 4-4'/%3E%3C/svg%3E")}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);outline:3px solid var(--accent-wash);outline-offset:0}
 input[dir=ltr]{font-family:var(--mono);font-size:13px;text-align:left}
 input::placeholder{font-family:var(--font);color:var(--muted);opacity:.75}
 input[type=checkbox]{width:17px;min-height:17px;height:17px;margin:0;accent-color:var(--accent);flex:none}
@@ -8185,43 +8466,58 @@ input[type=checkbox]{width:17px;min-height:17px;height:17px;margin:0;accent-colo
 .actions.spread{justify-content:space-between}
 .actions select{width:auto}
 
-.login{min-height:100vh;display:grid;place-items:center;padding:20px}
-.login-card{width:min(370px,100%);display:grid;gap:18px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:30px 26px}
-.brand{display:flex;align-items:center;gap:10px;font-size:15px;direction:ltr}
+.login{min-height:100vh;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.login-art{display:grid;align-content:center;gap:26px;padding:48px clamp(28px,5vw,80px);background:radial-gradient(900px 500px at 20% 10%,var(--accent-wash),transparent 70%),radial-gradient(700px 500px at 90% 100%,var(--second-wash),transparent 70%),var(--side);border-inline-end:1px solid var(--line)}
+.login-art .brand{justify-content:flex-end;font-size:20px}
+.login-art h2{font-size:clamp(24px,2.6vw,34px);font-weight:800;line-height:1.55}
+.login-art p{color:var(--muted);max-width:46ch}
+.login-art ul{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.login-art li{display:flex;gap:12px;align-items:center}
+.login-art li .ic{width:34px;height:34px;padding:8px;border-radius:10px;background:var(--surface);border:1px solid var(--line);color:var(--accent)}
+.login-side{display:grid;place-items:center;padding:28px 20px}
+.login-card{width:min(380px,100%);display:grid;gap:18px;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:32px 28px;box-shadow:var(--shadow)}
+.login-card .brand{display:none}
+.login-card h1{font-size:21px}
+.pass{position:relative;display:block}.pass input{padding-right:64px}
+.pass button{position:absolute;right:4px;top:4px;bottom:4px;border:0;border-radius:7px;background:var(--sunken);color:var(--muted);font:600 12px var(--font);padding:0 10px;cursor:pointer}
+.brand{display:flex;align-items:center;gap:10px;font-size:15.5px;direction:ltr}
 .brand b{letter-spacing:.02em}.brand span{color:var(--muted);font-weight:500}
 .login .brand{justify-content:center;font-size:19px}
-.logo{width:30px;height:30px;fill:none;stroke-width:3.4;stroke-linecap:round;flex:none}
+.logo{width:34px;height:34px;padding:4px;border-radius:10px;background:var(--accent-wash);fill:none;stroke-width:3.4;stroke-linecap:round;flex:none}
 .logo .l1,#logo .l1{stroke:var(--accent)}#logo .l2{stroke:var(--second)}
 
-.shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100vh}
+.shell{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}
 .side{position:sticky;top:0;height:100vh;overflow:auto;display:flex;flex-direction:column;gap:14px;padding:14px 12px;background:var(--side);border-inline-end:1px solid var(--line)}
 .side .brand{padding:3px 8px;justify-content:flex-end}
 .side nav h4{margin:14px 10px 4px;font-size:11.5px;font-weight:600;color:var(--muted)}
-.side nav a{display:flex;align-items:center;gap:11px;min-height:38px;padding:0 10px;margin:1px 0;border-radius:8px;color:var(--muted);text-decoration:none;font-weight:550}
+.side nav a{position:relative;display:flex;align-items:center;gap:11px;min-height:40px;padding:0 12px;margin:2px 0;border-radius:10px;color:var(--muted);text-decoration:none;font-weight:600;transition:background-color .15s,color .15s}
 .side nav a:hover{background:var(--surface);color:var(--text)}
-.side nav a[aria-current]{background:var(--accent-wash);color:var(--accent)}
-.side-foot{margin-top:auto;display:grid;justify-items:start;gap:2px;font-size:12.5px;padding:12px 10px 2px;border-top:1px solid var(--line)}
+.side nav a[aria-current]{background:linear-gradient(90deg,transparent,var(--accent-wash));color:var(--text)}
+.side nav a[aria-current] .ic{color:var(--accent)}
+.side nav a[aria-current]:before{content:"";position:absolute;inset-block:9px;inset-inline-start:-2px;width:3px;border-radius:3px;background:var(--accent)}
+:root[dir=ltr] .side nav a[aria-current],html[dir=ltr] .side nav a[aria-current]{background:linear-gradient(270deg,transparent,var(--accent-wash))}
+.side-foot{margin-top:auto;display:grid;justify-items:start;gap:2px;font-size:12.5px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .slim{grid-template-columns:62px minmax(0,1fr)}
 .slim .side nav a span,.slim .side .brand b,.slim .side-foot{display:none}
 .slim .side nav h4{font-size:0;margin:8px 6px;border-top:1px solid var(--line)}
 .slim .side nav a{justify-content:center;padding:0}.slim .side .brand{justify-content:center;padding:3px 0}
 
 .page{min-width:0}
-.top{position:sticky;top:0;z-index:9;display:flex;align-items:center;gap:6px;height:56px;padding:0 20px;background:var(--bg);border-bottom:1px solid var(--line)}
+.top{position:sticky;top:0;z-index:9;display:flex;align-items:center;gap:6px;height:60px;padding:0 22px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 .crumbs{flex:1;display:flex;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;color:var(--muted)}
 .crumbs a{color:inherit;text-decoration:none}.crumbs a:hover{color:var(--text)}.crumbs b{color:var(--text);overflow:hidden;text-overflow:ellipsis}.crumbs i{font-style:normal;opacity:.5}
-.find{display:flex;align-items:center;gap:9px;width:250px;height:36px;padding:0 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
+.find{display:flex;align-items:center;gap:9px;width:270px;height:38px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
 .find:hover{border-color:var(--line2)}.find span{flex:1;text-align:start}
 kbd{font:11px var(--mono);border:1px solid var(--line2);border-radius:4px;padding:0 5px;direction:ltr}
 #bell-btn{position:relative}
 #bell-n{position:absolute;top:2px;inset-inline-end:1px;min-width:16px;height:16px;border-radius:8px;background:var(--bar-bad);color:#fff;font:600 10px/16px var(--font);text-align:center;padding:0 4px;direction:ltr}
 .stale{background:var(--warn-wash);color:var(--warn);padding:8px 24px;font-weight:600}
-main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start}
+main{padding:24px 26px 64px;max-width:1500px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start}
 .page-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
 .tabs{display:none}
 
-.modal{position:fixed;inset:0;z-index:20;background:rgba(4,8,14,.66);display:grid;place-items:center;padding:16px}
-.modal-card{width:min(600px,100%);max-height:92vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 20px 20px}
+.modal{position:fixed;inset:0;z-index:20;background:rgba(3,7,13,.72);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
+.modal-card{width:min(640px,100%);max-height:92vh;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:18px 22px 22px;box-shadow:0 30px 80px -30px rgba(0,0,0,.7)}
 .modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
 #modal-body{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 .toasts{position:fixed;bottom:22px;inset-inline-start:22px;z-index:30;display:grid;gap:8px}
@@ -8245,6 +8541,9 @@ main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-tem
   .side nav a{justify-content:center;padding:0}.side .brand{justify-content:center;padding:3px 0}
   #side-btn{display:none}
 }
+@media (max-width:980px){
+  .login{grid-template-columns:minmax(0,1fr)}.login-art{display:none}.login-card .brand{display:flex}
+}
 @media (max-width:860px){
   .wide-only{display:none!important}.narrow-only{display:inline-flex!important}
   .shell,.slim{display:block}.side{display:none}
@@ -8264,9 +8563,11 @@ main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-tem
 @media (max-width:640px){.form-row{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:no-preference){
   .spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+  .flow .lane{animation:flow var(--dur,1.6s) linear infinite}.flow .lane.back{animation-direction:reverse}@keyframes flow{from{background-position-x:0}to{background-position-x:24px}}
+  #view>*{animation:rise .28s ease-out both}@keyframes rise{from{opacity:0;transform:translateY(6px)}}
 }
 
-.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-content:start;min-width:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:18px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-content:start;min-width:0}
 .card.flush{padding:0;overflow:hidden}
 .card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 12px}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
@@ -8279,14 +8580,15 @@ main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-tem
 .tag-ok{color:var(--ok)}.tag-bad{color:var(--bad)}.tag-warn{color:var(--warn)}
 
 /* headline numbers: one strip */
-.figures{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--line);border:1px solid var(--line);border-radius:var(--r);gap:1px;overflow:hidden}
+.figures{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--line);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);gap:1px;overflow:hidden}
 .figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .fig{background:var(--surface);padding:12px 16px;min-width:0}
 .fig span,.fig small{display:block;color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
 .fig b{display:block;font-size:20px;font-weight:700;line-height:1.55;white-space:nowrap}
 .fig.bad small{color:var(--bad)}.fig.warn small{color:var(--warn)}
 
-.notice{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;border-radius:8px;padding:12px 16px;background:var(--bad-wash)}
+.notice{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;border-radius:12px;border:1px solid color-mix(in srgb,var(--bad) 30%,transparent);padding:12px 16px;background:var(--bad-wash)}
+.notice.info{border-color:color-mix(in srgb,var(--accent) 30%,transparent)}.notice.warn{border-color:color-mix(in srgb,var(--warn) 30%,transparent)}.notice.ok{border-color:color-mix(in srgb,var(--ok) 30%,transparent)}
 .notice.info{background:var(--accent-wash)}.notice.warn{background:var(--warn-wash)}.notice.ok{background:var(--ok-wash)}
 .notice>div:first-child{flex:1 1 260px}
 .notice h3{color:var(--bad)}.notice.info h3{color:var(--accent)}.notice.warn h3{color:var(--warn)}.notice.ok h3{color:var(--ok)}
@@ -8297,6 +8599,7 @@ main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-tem
 .state.disabled:before{background:none;border:2px solid currentColor}
 .proto{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:550;white-space:nowrap}
 .proto .ic{width:14px;height:14px;color:var(--second)}
+.row .proto{background:var(--second-wash);border-radius:6px;padding:0 8px}
 
 .ring{width:38px;height:38px;flex:none}.ring.big{width:54px;height:54px}.ring.huge{width:92px;height:92px}
 .ring circle{fill:none;stroke-width:3.5;stroke:var(--sunken)}.ring .fill{stroke-linecap:round}
@@ -8307,18 +8610,47 @@ main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-tem
 
 .tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:16px}
 .tun-head{display:flex;align-items:center;gap:10px}
+.tun{position:relative;overflow:hidden;transition:border-color .15s,transform .15s}.tun:hover{border-color:var(--line2);transform:translateY(-1px)}
+.tun:before{content:"";position:absolute;inset-inline:0;top:0;height:3px;background:var(--bar-none)}.tun.online:before{background:var(--bar-ok)}.tun.degraded:before{background:var(--bar-warn)}.tun.no-reply:before,.tun.down:before{background:var(--bar-bad)}.tun.switching:before{background:var(--accent)}
 .tun-name{flex:1;font-size:15.5px;font-weight:700;color:inherit;text-decoration:none;overflow-wrap:anywhere}.tun-name:hover{text-decoration:underline;text-underline-offset:5px}
 .tun-sub{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px}
 .tun-title{display:flex;align-items:center;gap:14px;min-width:0}
 .tun-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;color:var(--muted);font-size:12.5px}
-.route{direction:ltr;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;font-size:12px}
-.route .end{line-height:1.5}.route .end b{display:block;font-size:13px}.route .end:last-child{text-align:right}.route .mono{color:var(--muted)}
-.wire{position:relative;height:26px;display:grid;place-items:center}
-.wire:before{content:"";position:absolute;inset:12px 0;border-top:2px solid var(--line2)}
-.wire span{position:relative;background:var(--surface);border:1px solid var(--line2);border-radius:6px;padding:0 10px;font-weight:600;white-space:nowrap}
-.route.online .wire:before{border-color:var(--bar-ok)}.route.degraded .wire:before{border-color:var(--bar-warn)}
-.route.no-reply .wire:before,.route.down .wire:before{border-top:2px dashed var(--bar-bad)}.route.switching .wire:before{border-top:2px dashed var(--accent)}
-.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px 16px}
+.route{direction:ltr;--tone:var(--line2);display:grid;grid-template-columns:auto minmax(60px,1fr) auto;align-items:center;gap:10px;font-size:12px}
+.route.online{--tone:var(--bar-ok)}.route.degraded{--tone:var(--bar-warn)}.route.no-reply,.route.down{--tone:var(--bar-bad)}.route.switching{--tone:var(--accent)}
+.route .end{display:flex;align-items:center;gap:9px;line-height:1.45;min-width:0}.route .end b{display:block;font-size:13px}.route .end:last-child{flex-direction:row-reverse;text-align:right}.route .mono{color:var(--muted);font-size:11.5px}
+.node-ic{display:grid;place-items:center;width:38px;height:38px;flex:none;border-radius:11px;background:var(--sunken);border:1.5px solid var(--tone);color:var(--text)}
+.wire{position:relative;height:36px;display:grid;place-items:center;min-width:0}
+.flow{position:absolute;inset:0;display:grid;align-content:center;gap:9px}
+.lane{display:block;height:3px;border-radius:3px;background:repeating-linear-gradient(90deg,var(--c) 0 10px,transparent 10px 24px) 0 0/24px 100%}
+.lane.up{--c:var(--s2)}.lane.down{--c:var(--s1)}
+.route:not(.online):not(.degraded) .lane{animation:none;--c:var(--tone)}
+.route.no-reply .lane,.route.down .lane{opacity:.75}
+.wire .via{position:relative;display:inline-flex;align-items:center;gap:6px;max-width:100%;background:var(--surface);border:1px solid var(--line2);border-radius:999px;padding:1px 12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wire .via .ic{width:13px;height:13px;color:var(--second)}
+
+/* the first thing on the dashboard: is everything all right, and where does it run */
+.hero{--tone:var(--bar-none);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);border:1px solid var(--line);border-radius:18px;background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.hero.ok{--tone:var(--bar-ok)}.hero.warn{--tone:var(--bar-warn)}.hero.bad{--tone:var(--bar-bad)}.hero.idle{--tone:var(--accent)}
+.hero-sum{display:grid;gap:20px;align-content:center;padding:24px 26px;background:radial-gradient(420px 260px at 85% 0,color-mix(in srgb,var(--tone) 18%,transparent),transparent 75%);border-inline-end:1px solid var(--line)}
+.hero-title{display:flex;align-items:center;gap:20px}.hero-title h2{font-size:22px;font-weight:800;line-height:1.6}
+.pills{display:flex;flex-wrap:wrap;gap:10px}
+.pill{display:grid;min-width:104px;flex:1;padding:8px 14px;border-radius:12px;background:var(--surface2);border:1px solid var(--line);color:var(--muted);font-size:12px}
+.pill b{color:var(--text);font-size:16px}
+.hero-map{display:grid;gap:10px;align-content:center;padding:18px 20px;min-width:0;background-image:radial-gradient(var(--grid) 1px,transparent 1.4px);background-size:18px 18px}
+.leg-row{display:grid;gap:10px;padding:12px 14px;border-radius:14px;border:1px solid var(--line);background:var(--surface);color:inherit;text-decoration:none;transition:border-color .15s}
+.leg-row:hover{border-color:var(--accent)}
+.leg-head{display:flex;align-items:center;gap:10px}.leg-head b{font-size:14.5px}
+
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.kpi{--c:var(--accent);position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;padding:16px 18px 40px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.kpi.s1{--c:var(--s1)}.kpi.s2{--c:var(--s2)}.kpi.sec{--c:var(--second)}
+.kpi-ic{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,transparent)}
+.kpi-l,.kpi small{display:block;color:var(--muted);font-size:12.5px}.kpi b{display:block;font-size:22px;font-weight:800;line-height:1.5;white-space:nowrap}
+.spark{position:absolute;inset-inline:0;bottom:0;width:100%;height:34px;direction:ltr}
+.spark .edge{fill:none;stroke:var(--c);stroke-width:1.6;vector-effect:non-scaling-stroke}.spark .area{fill:var(--c);opacity:.12}
+
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px 16px}.tun .nums{grid-template-columns:repeat(3,minmax(0,1fr))}
 .m{min-width:0}.m span,.m small{display:block;font-size:12px;color:var(--muted)}.m b{white-space:nowrap}
 .strip{direction:ltr;display:flex;gap:2px;height:20px;min-width:0}
 .strip i{flex:1;border-radius:2px;background:var(--bar-none)}
@@ -8345,11 +8677,19 @@ main{padding:22px 24px 60px;max-width:1560px;margin:0 auto;display:grid;grid-tem
 .picker{display:grid;gap:14px}
 .pick-group{display:grid;gap:7px}.pick-title{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline}.pick-title span{color:var(--muted);font-size:12.5px}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:3px 13px;border:1px solid var(--line2);border-radius:8px;background:none;color:inherit;font:inherit;font-weight:550;cursor:pointer}
-.chip .ic{width:14px;height:14px;color:var(--second)}.chip small{color:var(--muted)}
-.chip:hover:not(:disabled){border-color:var(--accent)}.chip[aria-pressed=true]{border-color:var(--accent);background:var(--accent-wash);color:var(--accent)}
-.chip:disabled{opacity:.45;cursor:default}
-.proto-info{display:grid;gap:8px;background:var(--sunken);border-radius:8px;padding:12px 14px}.proto-info h3{display:flex;gap:10px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:3px 13px;border:1px solid var(--line2);border-radius:999px;background:none;color:inherit;font:inherit;font-weight:550;cursor:pointer}
+.chip:hover{border-color:var(--accent)}
+.pick-bar{display:flex;flex-wrap:wrap;gap:10px}.pick-bar input{flex:1 1 200px;width:auto}
+.pick-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,168px),1fr));gap:8px}
+.pcard{display:grid;gap:2px;align-content:start;min-height:60px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface2);color:inherit;font:inherit;text-align:start;cursor:pointer;transition:border-color .15s,background-color .15s}
+.pcard:hover:not(:disabled){border-color:var(--accent)}
+.pcard[aria-pressed=true]{border-color:var(--accent);background:var(--accent-wash);box-shadow:inset 0 0 0 1px var(--accent)}
+.pcard:disabled{opacity:.45;cursor:default}
+.pn{display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px}.pn .ic{width:13px;height:13px;color:var(--second)}.pn bdi{overflow-wrap:anywhere}
+.pm{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11.5px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--bar-none)}.dot.ok{background:var(--bar-ok)}.dot.install{background:var(--bar-warn)}
+.proto-info{display:grid;gap:8px;background:var(--sunken);border-radius:12px;padding:14px 16px}.proto-info h3{display:flex;gap:10px;align-items:center}
+.proto-info .facts{display:flex;flex-wrap:wrap;gap:8px}.proto-info .facts>div{padding:4px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line)}.proto-info .facts dt{font-size:11.5px}.proto-info .facts dd{font-size:12.5px;font-weight:650}
 .facts{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 18px}.facts dt{color:var(--muted)}.facts dd{margin:0;overflow-wrap:anywhere}
 .wizard{list-style:none;margin:0;padding:0 0 4px;display:flex;justify-content:space-between;gap:6px;font-size:12.5px;color:var(--muted)}
 .wizard li{display:flex;align-items:center;gap:6px;white-space:nowrap}.wizard i{width:22px;height:22px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font-style:normal}
@@ -8414,10 +8754,15 @@ details summary{cursor:pointer;color:var(--muted)}details[open] summary{margin-b
 .checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px 14px}
 .tall{max-height:420px;overflow:auto}.qr-row{display:flex;flex-wrap:wrap;gap:18px;align-items:center}.qr{width:190px;height:190px;border-radius:8px;flex:none}.qr-row .stack{flex:1 1 200px}
 .cmd code{white-space:pre-wrap}.tag-none{color:var(--muted)}
-@media (max-width:1240px){.figures{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:1240px){.figures{grid-template-columns:repeat(3,minmax(0,1fr))}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1180px){.hero{grid-template-columns:minmax(0,1fr)}.hero-sum{border-inline-end:0;border-bottom:1px solid var(--line)}}
 @media (max-width:1060px){.cols,.cols.wide-left{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:860px){.chip{min-height:42px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{flex:1;min-width:0}.seg button{min-height:40px}}
+@media (max-width:860px){.chip{min-height:42px}.pcard{min-height:64px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{flex:1;min-width:0}.seg button{min-height:40px}}
 @media (max-width:640px){
+  .kpis{gap:10px}.kpi{grid-template-columns:minmax(0,1fr);padding:12px 13px 36px}.kpi-ic{width:32px;height:32px}.kpi b{font-size:18px}
+  .hero-sum{padding:18px 16px}.hero-map{padding:12px}.hero-title{gap:14px}.hero-title h2{font-size:18px}.pill{min-width:90px;padding:6px 10px}.pill b{font-size:14px}
+  .route{gap:6px}.route .node-ic{display:none}.wire .via{padding:1px 8px;font-size:11.5px}
+  .pick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .figures{grid-template-columns:1fr 1fr}.figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}.fig{padding:10px 13px}.fig b{font-size:17px}
   .card{padding:14px}.card.flush{padding:0}.nums{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.m b{font-size:13.5px}
   .row{grid-template-columns:38px minmax(0,1fr) auto}.row .m:nth-child(n+4){display:none}
@@ -8447,7 +8792,7 @@ pre.output{direction:ltr;text-align:left;background:var(--bg);border:1px solid v
 """.encode()),
     "app.js": ("application/javascript; charset=utf-8", r"""(function () {
 "use strict";
-const EN = {"({} قطع)":"({} down)","(همین تانل)":"(this tunnel)","+ {}":"+ {}",". تمدید خودکار ندارد.":". It does not renew itself.",". خودش تمدید می‌شود.":". It renews itself.","45.0.2.2 یا example.com":"45.0.2.2 or example.com","Backhaul (هفت ترنسپورت)":"Backhaul (seven transports)","Backhaul Premium (UTCPMUX، UWSMUX، TCPTUN، FAKETCPTUN) سورس عمومی ندارد و پشتیبانی نمی‌شود.":"Backhaul Premium (UTCPMUX, UWSMUX, TCPTUN, FAKETCPTUN) has no public source and is not supported.","Backhaul «همه‌ی پورت‌ها» ندارد؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید":"Backhaul has no \"all ports\"; first write the port list in the tunnel settings","Backhaul فقط وقتی پنل روی سرور ایران است":"Backhaul works only when the panel is on the Iran server","Backhaul فهرست پورت می‌خواهد؛ «all» ندارد.":"Backhaul needs a port list; it has no \"all\".","Dial Timeout (ثانیه)":"Dial Timeout (seconds)","GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.":"GRE at layer 2; for paths that handle plain GRE badly.","GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).":"GRE over a path that only passes UDP (FOU).","Heartbeat (ثانیه)":"Heartbeat (seconds)","MTU از {} به {} تغییر کرد":"MTU changed from {} to {}","MTU فعلی":"Current MTU","MTU فعلی ({}) بهترین مقدار است":"The current MTU ({}) is the best value","OpenVPN نصب نشد؛ دستور apt-get install openvpn را روی سرور بزنید":"OpenVPN was not installed; run apt-get install openvpn on the server","Pool زودتر و بیشتر بزرگ می‌شود.":"The pool grows sooner and further.","Retry Interval (ثانیه)":"Retry Interval (seconds)","SHA-256 تأیید شد":"SHA-256 verified","SHA-256 نمی‌خواند":"SHA-256 does not match","TCP KeepAlive (ثانیه)":"TCP KeepAlive (seconds)","TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود.":"TCP inside TCP gets slow on a path that drops packets.","TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد.":"It is not real TLS, and careful inspection recognises it.","VPS کوچک؛ حافظه و اتصال کمتر.":"Small VPS; less memory and fewer connections.","WebSocket برای اتصال‌های زیاد.":"WebSocket for many connections.","WebSocket داخل TLS برای اتصال‌های زیاد.":"WebSocket inside TLS for many connections.","WebSocket داخل TLS.":"WebSocket inside TLS.","WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.":"WireGuard inside QUIC; for high-latency paths.","WireGuard داخل TLS، وب‌سوکت و بقیه":"WireGuard inside TLS, WebSocket and the others","WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.":"WireGuard inside a secure WebSocket; for paths that only pass web traffic.","WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.":"WireGuard inside a TLS connection made by GOST; for paths where UDP is blocked.","WireGuard و انواع wg":"WireGuard and the wg types","WireGuard که GOST آن را حمل می‌کند":"WireGuard carried by GOST","{} ({} هشدار مشابه در این فاصله فرستاده نشد)":"{} ({} similar alerts were not sent in this time)","{} (پروتکل {})":"{} (protocol {})","{} آدرس در {} ms":"{} addresses in {} ms","{} تا {}":"{} to {}","{} تانل":"{} tunnels","{} تانل انتخاب شده":"{} tunnels selected","{} ثانیه":"{} s","{} ثانیه پیش":"{} s ago","{} دارای اختلال":"{} degraded","{} دقیقه":"{} min","{} روز":"{} d","{} ساعت و {} دقیقه":"{} h {} min","{} ساعت{}":"{} h{}","{} قطع":"{} down","{} هم جواب نداد":"{} did not answer either","{} وصل نشد":"{} did not connect","{} وصل نشد؛ به {} برگشت":"{} did not connect; back to {}","{} پیش":"{} ago","{}: عددی بین {} و {}":"{}: a number from {} to {}","{}:۰۰":"{}:00","{}، {}":"{}, {}","{}، از {}":"{}, since {}","{}، در انتظار اتصال":"{}, waiting for a connection","{}٪ از بسته‌ها گم شد":"{}% of packets lost","{}٪ بسته‌ها گم می‌شود":"{}% of packets are lost","{}٪ سقف ترافیک ماهانه مصرف شد":"{}% of the monthly traffic limit used","،":",","، آخرین نسخه:":", latest version:","، اعتبار تا":", valid until","، تا":", until","، خاموش":", off","، میانگین {} ms، نوسان {} ms":", average {} ms, jitter {} ms","، نسخه‌ی":", version","، نسخه‌ی جدید:":", new version:","، پورت‌ها:":", ports:","؛ روی سرور مقابل هم پاک می‌شود.":"; it is removed on the other server too.","آخرین ارسال ناموفق بود: {}":"The last send failed: {}","آخرین استفاده":"Last used","آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.":"The last resort: data travels inside DNS queries. With a domain whose NS is the Foreign server, it also passes through the local DNS.","آخرین رویدادها":"Latest events","آخرین فعالیت":"Last activity","آخرین ورود":"Last sign-in","آخرین پشتیبان کامل نشد":"The last backup did not finish","آدرس":"URL","آدرس درست نیست:":"Invalid address:","آدرس رله درست نیست: IPv4 یک سرور سوم، حداکثر سه رله پشت هم":"Invalid relay address: the IPv4 of a third server, at most three relays in a row","آدرس سرویس":"Service URL","آدرس موضوع":"Topic URL","آدرس وب‌هوک":"Webhook URL","آدرس پایه:":"Base URL:","آدرس‌های یک نام دامنه":"Addresses of a domain name","آزمایشی":"Experimental","آماده":"Ready","آماده نیست":"Not ready","آپتایم ۲۴ ساعت":"24-hour uptime","آپتایم ۷ روز":"7-day uptime","آپدیت این سرور":"Update this server","آپدیت به {}":"Update to {}","آپدیت سرور مقابل":"Update the other server","آپدیت شروع شد؛ پنل حدود یک دقیقه‌ی دیگر دوباره باز می‌شود":"Update started; the panel opens again in about a minute","آپدیت هست":"update available","آیا یک پورت باز است و چقدر طول می‌کشد":"Whether a port is open and how long it takes","آی‌پی":"IP","آی‌پی رله را بنویسید؛ حداکثر سه رله با فاصله از هم":"Enter the relay IP; at most three relays, separated by spaces","آی‌پی سرور خارج (اختیاری)":"Foreign server IP (optional)","آی‌پی سرور خارج معتبر نیست":"The Foreign server IP is not valid","آی‌پی سرور رله":"Relay server IP","ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.":"Makes the start of the connection look like an HTTP request; lighter than WebSocket.","ابزار":"Tool","ابزار WireGuard نصب نشد؛ دستور apt-get install wireguard-tools را روی سرور بزنید":"The WireGuard tools were not installed; run apt-get install wireguard-tools on the server","ابزار دیگری در حال اجراست؛ چند ثانیه بعد دوباره بزنید":"Another tool is running; try again in a few seconds","ابزار شبکه":"Network tools","ابزار ناشناخته است":"Unknown tool","اتصال":"Connection","اتصال TCP داخل تانل":"TCP connection inside the tunnel","اتصال UDP داخل تانل":"UDP connection inside the tunnel","اتصال همه‌ی تانل‌ها چند ثانیه قطع می‌شود.":"All tunnels drop for a few seconds.","اتصال هم‌زمان زیاد.":"Many connections at the same time.","اتصال‌ها":"Connections","اتصال‌های آماده از سرور خارج. خود Backhaul در شلوغی آن را بیشتر می‌کند.":"Connections kept ready by the Foreign server. Backhaul itself adds more when busy.","اتصال‌های تازه الان به:":"New connections now go to:","اتصال‌های فعال":"Active connections","اتصال‌هایی که می‌توانند هم‌زمان منتظر بمانند.":"Connections that may wait at the same time.","اجرا":"Run","اجرا کنید:":"run:","اجرا کنید؛ تانل همین‌جا ظاهر می‌شود.":"server; the tunnel appears here.","اجرای تست کامل":"Run the full test","اجرای دوباره‌اش امن است: سرور را آپدیت و به پنل وصل می‌کند. پورت‌ها و نام تانل عوض نمی‌شوند.":"Running it again is safe: it updates the server and connects it to the panel. Ports and the tunnel name do not change.","ادامه":"Continue","ارتباط با پنل برقرار نشد.":"Could not reach the panel.","ارتباط با پنل قطع است":"The connection to the panel is lost","ارتباط با پنل قطع است؛ اطلاعات این صفحه مال {} است.":"The connection to the panel is lost; this page shows data from {}.","ارتباط سرور مقابل با پنل وسط تست قطع شد":"The other server lost the panel during the test","ارسال":"Upload","ارسال نشد: {}":"Not sent: {}","ارسال پیام آزمایشی":"Send a test message","از":"of","از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد.":"Slower than plain TCP, and the server's own SSH port cannot be used for it.","از آی‌پی {} با نام کاربری «{}»":"From IP {} with user name \"{}\"","از اندازه‌گیری‌های چند دقیقه‌ی گذشته حساب می‌شود.":"Calculated from the measurements of the last few minutes.","از تنظیمات پنل آپدیت کنید.":"Update from the panel settings.","از مخزن سیستم‌عامل":"From the system repository","از کجا":"From","استفاده":"Usage","اضافه می‌شود":"Will be added","اضطراری":"Emergency","اعتبار":"Validity","اعتبار تا":"Valid until","اعلانی نیست.":"No notifications.","اعلان‌ها":"Notifications","اعمال":"Apply","اعمال روی هر دو سرور":"Apply on both servers","افزودن":"Add","افزودن سرور":"Add server","افزودن سرور {}":"Add a {} server","افزودن پروتکل به فهرست...":"Add a protocol to the list...","افزودن پشتیبان":"Add backup","افزودن کاربر":"Add user","الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود.":"Its traffic pattern is well known and may be filtered on the path.","امتیاز سلامت":"Health score","امتیاز سلامت {}":"Health score {}","امروز {}":"Today {}","امنیت":"Security","امنیت اتصال":"Connection security","انتخاب {}":"Select {}","انتخاب اول چند بار پشت سر هم آزمایش شد و دوباره سالم است.":"The first choice was tested several times in a row and is healthy again.","انتقال":"Transport","انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.":"The loss-tolerant KCP transport, for paths that drop many packets.","انجام شد":"Done","اندازه":"Size","اندازه‌گیری جواب نداد؛ MTU تغییر نکرد":"Measuring failed; the MTU was not changed","اندازه‌گیری شروع شد":"Measuring started","اندازه‌گیری‌شده":"Measured","اندازه‌ی بسته (MTU)":"Packet size (MTU)","اندازه‌ی بسته و نسخه":"Packet size and version","اندازه‌ی هر قاب (بایت).":"Size of each frame (bytes).","انصراف":"Cancel","اول آی‌پی رله را بنویسید":"Enter the relay IP first","اول دستور اتصال را یک بار روی سرور مقابل اجرا کنید":"First run the join command once on the other server","اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید":"Update the other server from the \"Nodes\" page first","اول ماه بعد خودکار فعال می‌شود.":"It is enabled again on the first of next month.","اول یک سرور اضافه کنید.":"Add a server first.","اولویت انتخاب":"Selection priority","اپراتور":"Operator","اگر اسکن نشد، این کلید را دستی وارد کنید:":"If you cannot scan it, type this key:","اگر این را می‌بینید، این کانال کار می‌کند.":"If you see this, this channel works.","اگر تانل هنوز کار می‌کند، فقط مدیریت از راه دور قطع است.":"If the tunnel still works, only remote management is lost.","اگر تلگرام از ایران بسته باشد، پیام از سرور خارجِ وصل به پنل فرستاده می‌شود.":"If Telegram is blocked from Iran, the message is sent from a Foreign server connected to the panel.","اگر خالی باشد، سرور هنگام اجرای دستور خودش معرفی می‌شود.":"If empty, the server introduces itself when it runs the command.","اگر مسیر ایران به خارج بسته است ولی هر دو به یک سرور سوم وصل می‌شوند، تانل را از آن رد کنید. رله چیزی را باز نمی‌کند و ذخیره نمی‌کند.":"If the path from Iran to Foreign is blocked but both can reach a third server, pass the tunnel through it. The relay opens and stores nothing.","اگر مسیر پروتکل فعلی بسته شد، عوضش کن":"If the current protocol's path is blocked, replace it","اگر هشدار هنوز هست، صفحه را ببندید و دوباره باز کنید.":"If the warning is still there, close the page and open it again.","ایران":"Iran","ایران به خارج":"Iran to Foreign","ایران به خارج وصل شود":"Iran connects to Foreign","ایران ←":"Iran ←","ایمیل":"Email","این آدرس مجاز نیست":"This address is not allowed","این آدرس‌ها هیچ‌وقت وصل نمی‌شوند.":"These addresses can never connect.","این بررسی حدود ۱۵ ثانیه طول می‌کشد.":"This check takes about 15 seconds.","این تانل از رله‌ی {} می‌گذرد: روشن بودن رله و دستور mdtun relay-list روی آن را هم بررسی کنید.":"This tunnel goes through relay {}: also check that the relay is on, with mdtun relay-list on it.","این تانل از پنل سرور مستر مدیریت می‌شود":"This tunnel is managed from the master server's panel","این تانل از پنل سرور مستر مدیریت می‌شود.":"This tunnel is managed from the master server's panel.","این تست فقط از همین سرور انجام شد. برای تست سرعت، UDP و مسیر کاربر، دستور اتصال را یک بار روی سرور مقابل اجرا کنید.":"This test ran from this server only. For speed, UDP and the user path, run the join command once on the other server.","این تنظیمات فقط برای تانل‌های Backhaul است":"These settings are only for Backhaul tunnels","این دستور را روی سرور {} با دسترسی root اجرا کنید:":"Run this command on the {} server as root:","این سرور":"This server","این سرور (پنل)":"This server (panel)","این سرور {} و سرور {} {} است؛ نود باید خودکار هماهنگ شود.{}":"This server is {} and server {} is {}; the node should follow automatically.{}","این سرور اینترنت دارد ولی آی‌پی مقابل جواب نمی‌دهد: سرور خاموش است، آی‌پی فیلتر شده، یا پینگ آن بسته است.":"This server has internet but the other IP does not answer: the server is off, the IP is filtered, or its ping is blocked.","این سرور باید چند ثانیه از اینترنت در دسترس و آزاد باشد. آدرس سرور در فهرست عمومی گواهی‌ها ثبت می‌شود؛ مسیر مخفی پنل نه.":"must be free and reachable from the internet for a few seconds. The server address is listed in the public certificate logs; the panel's secret path is not.","این سرور به مرجع گواهی (Let's Encrypt) نمی‌رسد: {}":"This server cannot reach the certificate authority (Let's Encrypt): {}","این سرور به پنل گزارش نمی‌دهد":"This server does not report to the panel","این فایل از روی سرور پاک می‌شود.":"This file is removed from the server.","این فایل رمزدار است؛ رمز آن را وارد کنید":"This file is encrypted; enter its password","این فایل پشتیبان SUTAW نیست":"This is not a SUTAW backup file","این فایل پشتیبان نیست":"This file is not a backup","این فهرست مربوط به همین سرور است. نسخه‌ی GOST و Backhaul ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و":"This list is for this server only. The GOST and Backhaul versions are fixed and only a file with the same SHA-256 is accepted. Installing without GitHub access: copy the file to the server and run","این ماه":"This month","این ماه، به تفکیک تانل":"This month, by tunnel","این مرجع برای آی‌پی گواهی نمی‌دهد":"This authority does not issue certificates for IPs","این مرجع روش بررسی لازم را ندارد":"This authority does not offer the needed check","این نام کاربری وجود دارد":"This user name exists","این وضعیت از":"In this state since","این پشتیبان از سروری با آی‌پی {} گرفته شده است؛ سرورهای مقابل باید دوباره وصل شوند.":"This backup was taken from a server with IP {}; the other servers must be connected again.","این پشتیبان از نسخه‌ی جدیدتر {} است؛ اول این سرور را آپدیت کنید.":"This backup is from a newer version {}; update this server first.","این پشتیبان برای سرور ایران است، نه خارج":"This backup is for an Iran server, not a Foreign one","این پشتیبان برای سرور خارج است، نه ایران":"This backup is for a Foreign server, not an Iran one","این پشتیبان پیدا نشد":"This backup was not found","این پورت برای SSH، پنل یا استثناها رزرو است: {}":"This port is reserved for SSH, the panel or the exclusions: {}","این کاربر پیدا نشد":"This user was not found","این کانال پیدا نشد":"This channel was not found","این کد فقط برای همان سرور است و اجرای دوباره‌اش امن است.":"This code is only for that server, and running it again is safe.","این کدهای بازیابی را همین حالا جای امن نگه دارید؛ دیگر نشان داده نمی‌شوند. اگر گوشی گم شد، هر کد یک بار به جای کد برنامه کار می‌کند.":"Keep these recovery codes somewhere safe now; they are not shown again. If you lose your phone, each code works once instead of the app code.","این گواهی منقضی شده است":"This certificate has expired","اینترنت بین‌الملل سرور {} احتمالاً قطع است":"The {} server's international internet is probably down","با تنظیمات تازه تانل جواب نداد؛ تنظیمات قبلی برگشت":"The tunnel did not answer with the new settings; the old ones are back","با دسترسی root اجرا کنید:":"run as root:","با ذخیره، همه‌ی تانل‌ها چند لحظه دوباره راه‌اندازی می‌شوند.":"Saving restarts all tunnels for a moment.","با ساختن تانل، تانل‌های دیگر چند ثانیه دوباره راه‌اندازی می‌شوند.":"Creating a tunnel restarts the other tunnels for a few seconds.","با فاصله جدا کنید:":"Separate with spaces:","با هر سرویس سازگار با S3 کار می‌کند. رمز فایل‌ها باید روشن باشد.":"Works with any S3-compatible service. File encryption must be on.","با هشدار":"With warnings","با همین سرور":"Including this server","با وصل شدن اولین سرور، ترافیک اینجا می‌آید.":"Traffic appears here once the first server connects.","بار پردازنده":"CPU load","بازه،":"a range,","بازگشت":"Return","بازیابی":"Recovery","بازیابی از فایل":"Restore from file","بازیابی شد":"Restored","باطل کردن":"Revoke","باطل کردن توکن":"Revoke token","بالاتر":"Move up","باکت":"Bucket","بخشی از سیستم‌عامل":"Part of the operating system","بخش‌های تانل":"Tunnel sections","بخش‌های تنظیمات":"Settings sections","بخش‌های پنل":"Panel sections","بدترین سلامت اول":"Worst health first","بدون تغییر":"Unchanged","بدون رمز":"No password","بدون رمزنگاری":"No encryption","بدون سقف":"No limit","بدون قطعی":"No outages","بدون پاسخ":"No reply","بدون پشتیبان":"No backup","بدون گزارش":"Not reporting","بر اساس آی‌پی کاربر":"By user IP","برای":"For","برای UDP معنی ندارد":"Not meaningful for UDP","برای این آی‌پی از قبل تانل وجود دارد":"A tunnel for this IP already exists","برای این کار یک تانل دیگر به سرور خارج دوم بسازید.":"For this, create another tunnel to a second Foreign server.","برای تست، دستور اتصال را یک بار روی آن اجرا کنید.":"To test, run the join command once on it.","برای تشخیص دقیق و تغییر خودکار نوع تانل، دستور اتصال این تانل را یک بار روی سرور مقابل اجرا کنید.":"For an exact diagnosis and automatic switching, run this tunnel's join command once on the other server.","برای فرستادن پشتیبان به بیرون از سرور، اول رمز پشتیبان را تعیین کنید":"To send backups off this server, set a backup password first","برای مقایسه، سرور مقابل باید به پنل وصل باشد؛ دستور اتصال را یک بار روی آن اجرا کنید":"To compare, the other server must be connected to the panel; run the join command once on it","برای وقتی که مسیرهای معمول فیلتر شده‌اند":"For when the usual routes are filtered","برای گرفتن گواهی، پورت 80 یا 443 این سرور باید چند ثانیه آزاد باشد. الان هر دو دست تانل یا برنامه‌ی دیگری است":"To get a certificate, port 80 or 443 of this server must be free for a few seconds. Both are now held by the tunnel or another program","بررسی":"Review","بررسی دوباره":"Check again","بررسی شد":"Checked","بررسی نسخه‌ی جدید":"Check for a new version","بررسی و رفع":"Diagnose and fix","برنامه و رمز":"Schedule and password","برنامه‌ای که از «{}» استفاده می‌کند دیگر به پنل دسترسی ندارد.":"The program that uses \"{}\" will lose access to the panel.","برنامه‌ای گوش نمی‌دهد":"No program is listening","برگشت به مسیر مستقیم":"Back to the direct route","برگشت به پروتکل اصلی":"Return to the primary protocol","برگشت به گواهی خودامضا":"Back to the self-signed certificate","بزرگ‌تر":"Zoom in","بزرگ‌ترین بسته‌ای که سالم می‌رسد":"The largest packet that arrives whole","بزرگ‌ترین بسته‌ای که سالم می‌رسد: {} بایت":"Largest packet that arrives whole: {} bytes","بسازید، یک پیام به آن بدهید و شناسه‌ی خودتان را از":", send it a message and get your id from","بستن":"Close","بسته به تنظیمات":"Depends on settings","بسته‌ها به سرور {} می‌رسند ولی مسیر برگشت بسته است. نوع تانل باید عوض شود.":"Packets reach the {} server but the way back is blocked. The tunnel type must be changed.","بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد":"Packets flow but ping inside the tunnel gets no answer","بسته‌های {} از {} به {} نمی‌رسند":"{} packets do not get from {} to {}","بسته‌های کوچک بدون مکث فرستاده می‌شوند.":"Small packets are sent without delay.","بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد.":"Very slow and not encrypted. Port 53 of the listening server must be free and open from outside.","بعد از ذخیره، این کاربر باید دوباره وارد شود.":"After saving, this user has to sign in again.","بعد از رمز، کد برنامه‌ی گوشی هم پرسیده می‌شود. کد بازیابی باقی‌مانده:":"After the password, the code from your phone app is also asked. Recovery codes left:","بعداً با یک کلیک عوض می‌شود، و اگر این پروتکل در مسیر بسته شود پنل خودش پروتکل دیگری را آزمایش و جایگزین می‌کند.":"You can change it later with one click, and if this protocol gets blocked the panel tests another one and switches by itself.","بله":"Yes","به ایران":"To Iran","به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد.":"Needs UDP to be open and uses a lot of CPU.","به ترتیب نام":"By name","به جز تلگرام، کانالی ساخته نشده است.":"No channel other than Telegram yet.","به خارج":"To Foreign","به پورت {} وصل نشد":"Could not connect to port {}","بگیرید.":".","بیشتر":"More","بیشتر از حدی که در هشدارها تعیین شده است.":"Above the limit set in the alerts.","بیشترین تاخیر اول":"Highest latency first","بیشترین سرعت":"Maximum speed","بیشترین سرعت، بدون رمزنگاری":"Fastest, not encrypted","بیشترین پایداری":"Maximum stability","بیننده":"Viewer","بیننده فقط می‌بیند. اپراتور تست و توقف و تغییر پروتکل هم دارد. مدیر تانل و پورت و هشدار را هم مدیریت می‌کند. کاربران، توکن‌ها و پشتیبان فقط با مالک است.":"A viewer only looks. An operator can also test, stop and change protocols. An admin also manages tunnels, ports and alerts. Users, tokens and backups belong to the owner only.","تأخیر زیاد؛ Buffer بزرگ‌تر و حافظه‌ی بیشتر.":"High latency; bigger buffers and more memory.","تأخیر، نوسان و گم شدن بسته (ده بسته)":"Delay, jitter and packet loss (ten packets)","تأیید":"Confirm","تا":"to","تاخیر":"Latency","تاخیر بیشتر از (ms)":"Latency above (ms)","تاخیر بیشتر از معمول":"Latency above normal","تاخیر زیاد":"High latency","تاخیر ۷ روز گذشته":"Latency over the last 7 days","تانل":"Tunnel","تانل UDP با سربرگ GUE؛ جایگزین FOU.":"A UDP tunnel with a GUE header; an alternative to FOU.","تانل {}":"Tunnel {}","تانل {}٪ بسته‌ها را گم می‌کند":"The tunnel loses {}% of packets","تانل «{}» دوباره وصل شد":"Tunnel \"{}\" is up again","تانل «{}» قطع شد":"Tunnel \"{}\" went down","تانل «{}» هنوز قطع است":"Tunnel \"{}\" is still down","تانل «{}» و تاریخچه‌اش حذف می‌شود{}":"Tunnel \"{}\" and its history will be deleted{}","تانل «{}»: {}":"Tunnel \"{}\": {}","تانل «{}»: {}٪ بسته‌ها گم می‌شود":"Tunnel \"{}\": {}% of packets are lost","تانل «{}»: تاخیر {} میلی‌ثانیه است":"Tunnel \"{}\": latency is {} ms","تانل «{}»: سرویس پورت {} روی سرور خارج متوقف شده است":"Tunnel \"{}\": the service of port {} on the Foreign server stopped","تانل اصلی وسط آزمایش قطع شد":"The main tunnel dropped during the test","تانل با {} وصل است":"The tunnel is connected to {}","تانل باید آنلاین باشد":"The tunnel must be online","تانل برای اولین بار وصل شد":"The tunnel connected for the first time","تانل به خاطر پر شدن سقف ترافیک متوقف شد":"The tunnel was stopped because the traffic limit is reached","تانل جواب نمی‌دهد.":"The tunnel does not answer.","تانل جواب نمی‌دهد؛ در حال پیدا کردن علت...":"The tunnel does not answer; looking for the cause...","تانل حذف شد":"Tunnel deleted","تانل خودش دوباره وصل شد":"The tunnel reconnected by itself","تانل دستی فعال شد":"Tunnel enabled by hand","تانل دستی متوقف شد":"Tunnel stopped by hand","تانل دوباره فعال شد":"The tunnel is enabled again","تانل دیگر از رله عبور نمی‌کند.":"The tunnel no longer goes through a relay.","تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.":"Check the tunnel separately; the program itself (for example xray) is not listening.","تانل را متوقف کن":"Stop the tunnel","تانل روی سرور {} بالا نیست":"The tunnel is not up on the {} server","تانل روی سرور ساخته شده":"Tunnel created on the server","تانل روی همین سرور ({}) بالا نیست":"The tunnel is not up on this server ({})","تانل سالم است":"The tunnel is healthy","تانل فعال شد":"Tunnel enabled","تانل قبلی {}٪ بسته‌ها را گم می‌کرد.":"The previous tunnel lost {}% of packets.","تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد.":"The previous tunnel was down; the new route was tested before switching.","تانل قطع شد":"The tunnel went down","تانل کار می‌کند، ولی موارد زرد را ببینید":"The tunnel works, but look at the yellow items","تانل کار نمی‌کند":"The tunnel does not work","تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.":"A kernel tunnel over UDP with one steady flow; the first choice when GRE is blocked.","تانلی با این فیلتر پیدا نشد.":"No tunnel matches this filter.","تانلی وجود ندارد.":"There are no tunnels.","تانل‌ها":"Tunnels","تانل‌ها فعال شدند":"Tunnels enabled","تانل‌ها چند ثانیه دوباره راه‌اندازی می‌شوند. اگر تانل جواب ندهد، تنظیمات قبلی برمی‌گردد.":"Tunnels restart for a few seconds. If the tunnel does not answer, the previous settings come back.","تانل‌ها، پورت‌ها، کلیدهای تانل و تنظیمات هشدار داخل فایل است. کاربران، رمزها و توکن‌های پنل داخلش نیست.":"The file holds tunnels, ports, tunnel keys and alert settings. Panel users, passwords and tokens are not in it.","تانل‌های سالم":"Healthy tunnels","تحلیل":"Analysis","ترافیک":"Traffic","ترافیک زنده":"Live traffic","ترافیک لحظه‌ای":"Current traffic","ترافیک و تاخیر":"Traffic and latency","ترافیک پورت‌های این تانل تا فعال کردن دوباره قطع می‌شود.":"Traffic on this tunnel's ports stops until you enable it again.","ترافیک پورت‌های این تانل‌ها تا فعال کردن دوباره قطع می‌شود.":"Traffic on these tunnels' ports stops until you enable them again.","ترتیب":"Sort","ترتیب آزمایش در قطعی":"Order of tests during an outage","ترتیب پشتیبان‌ها":"Backup order","تست":"Test","تست {}":"Test {}","تست با هشدار":"Passed with warnings","تست بیش از حد طول کشید":"The test took too long","تست تانل":"Tunnel test","تست تک‌تک پروتکل‌ها":"Test protocols one by one","تست دوباره":"Test again","تست سالم":"Test passed","تست ناموفق":"Test failed","تست همه ({})":"Test all ({})","تست و آماده‌سازی":"Test and prepare","تست پروتکل‌ها":"Protocol tests","تست پروتکل‌ها روی {}":"Test protocols on {}","تست کامل":"Full test","تست کامل {}":"Full test of {}","تست کامل نشد":"The test did not finish","تست کامل، پیدا کردن دقیق علت قطعی، مقایسه‌ی پروتکل‌ها و تغییر خودکار به این ارتباط نیاز دارند.":"The full test, finding the exact cause of an outage, comparing protocols and automatic switching need this link.","تست‌های قبلی":"Earlier tests","تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.":"A good balance of speed and security; encryption is done in the kernel.","تعداد اتصال، نه کاربر":"Connections, not users","تعداد زیاد اتصال کوتاه؛ چند Stream روی هر اتصال.":"Many short connections; several streams on each connection.","تعداد نگه‌داری":"Number to keep","تغییر این بخش سطح دسترسی مدیر می‌خواهد.":"Changing this part needs the admin role.","تغییر به {}":"Change to {}","تغییر حالت روشن و تاریک":"Switch light and dark","تغییر خودکار":"Automatic switch","تغییر خودکار به مسیر پشتیبان":"Automatic switch to a backup route","تغییر خودکار به پشتیبان":"Automatic switch to a backup","تغییر خودکار در ۷ روز":"Automatic switches in 7 days","تغییر رمز":"Change password","تغییر می‌کند":"Will change","تغییر پروتکل":"Change protocol","تلاش زیاد بود؛ ۵ دقیقه صبر کنید.":"Too many attempts; wait 5 minutes.","تلگرام در دسترس نیست":"Telegram is not reachable","تمام شده":"Expired","تمام‌صفحه":"Full screen","تمدید گواهی {} نشد":"Renewing the certificate {} failed","تنظیم":"Setting","تنظیم Prometheus:":"Prometheus settings:","تنظیم به {} برگشت.":"The setting went back to {}.","تنظیم به مسیر قبلی برگشت.":"The setting went back to the previous route.","تنظیم توزیع بار درست نیست":"The load balancing setting is not valid","تنظیم خودکار MTU":"Set MTU automatically","تنظیم مسیر پشتیبان درست نیست":"The backup route setting is not valid","تنظیمات":"Settings","تنظیمات Backhaul":"Backhaul settings","تنظیمات Backhaul عوض شد":"Backhaul settings changed","تنظیمات S3 کامل یا درست نیست":"The S3 settings are incomplete or wrong","تنظیمات از فایل پشتیبان برگردانده شد":"Settings restored from a backup file","تنظیمات درست نیست":"The settings are not valid","تنظیمات پیشرفته":"Advanced settings","توزیع بار":"Load balancing","توزیع بار تنظیم شد":"Load balancing set","توزیع بار خاموش شد":"Load balancing turned off","توزیع بار روی سرور ایران تنظیم می‌شود":"Load balancing is set on the Iran server","توزیع بار و سرور پشتیبان":"Load balancing and backup server","توقف":"Stop","توقف {} تانل":"Stop {} tunnels","توقف تانل":"Stop tunnel","توپولوژی":"Topology","توپولوژی شبکه":"Network topology","توکن (اختیاری)":"Token (optional)","توکن تازه":"New token","توکن ربات":"Bot token","توکن ربات درست نیست":"The bot token is not valid","توکن‌ها":"Tokens","ثبت نشده":"No data","جایگزین VXLAN با سربرگ متفاوت.":"An alternative to VXLAN with a different header.","جدول":"Table","جدول اتصال‌ها":"Connection table","جستجو":"Search","جستجو در تانل‌ها":"Search tunnels","جستجو در رویدادها":"Search events","جستجو و فرمان":"Search and commands","جمع کردن منو":"Collapse menu","جهت اتصال درست نیست":"The connection direction is not valid","جواب مرجع گواهی قابل فهم نبود: {}":"The certificate authority's answer could not be understood: {}","جواب نداد؛ این پروتکل در مسیر باز نیست":"No answer; this protocol is blocked on the path","جواب‌های {} از {} به {} برنمی‌گردند":"{} replies do not come back from {} to {}","جیتر":"Jitter","حافظه":"Memory","حافظه بیشتر از (٪)":"Memory above (%)","حافظه‌ی دریافت هر اتصال (بایت).":"Receive memory of each connection (bytes).","حافظه‌ی سرور {}٪ پر است":"The server's memory is {}% full","حافظه‌ی هر Stream (بایت). روی مسیر دور، عدد بزرگ‌تر سرعت هر اتصال را بیشتر می‌کند.":"Memory of each stream (bytes). On a long path a larger number makes each connection faster.","حتی اگر رمز لو برود، بدون گوشی شما نمی‌شود وارد شد. با Google Authenticator، Aegis و برنامه‌های مشابه کار می‌کند.":"Even if the password leaks, nobody can sign in without your phone. Works with Google Authenticator, Aegis and similar apps.","حتی بسته‌ی کوچک جواب نداد؛ اول Ping را امتحان کنید":"Even a small packet got no answer; try Ping first","حد گم شدن بسته برای تغییر (٪)":"Packet loss limit for switching (%)","حداقل یک تانل دیگر را انتخاب کنید":"Select at least one other tunnel","حداقل یک نوع تانل انتخاب کنید":"Select at least one tunnel type","حداکثر Stream روی هر اتصال. عدد بزرگ یعنی گم شدن یک بسته، Streamهای بیشتری را معطل می‌کند.":"Most streams per connection. A large number means one lost packet holds back more streams.","حداکثر ۲۰ کانال":"At most 20 channels","حداکثر ۶۴ آدرس در هر فهرست":"At most 64 addresses per list","حذف":"Delete","حذف {}":"Delete {}","حذف از فهرست":"Remove from list","حذف تانل":"Delete tunnel","حذف فایل":"Delete file","حذف می‌شود":"Will be removed","حذف پشتیبان":"Delete backup","حذف کاربر":"Delete user","حذف کانال":"Delete channel","خارج":"Foreign","خارج به ایران":"Foreign to Iran","خارج به ایران وصل شود":"Foreign connects to Iran","خالی بماند، گواهی برای آی‌پی همین سرور گرفته می‌شود. دامنه باید به همین آی‌پی وصل باشد.":"Leave empty to get a certificate for this server's IP. A domain must point to this IP.","خالی یعنی همه. در هر خط یک آی‌پی یا بازه.":"Empty means everyone. One IP or range per line.","خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند.":"Empty: directly to port 53 of the other server. With a domain: its NS record must point to the listening server.","خاموش":"Off","خاموش شدن سرویس پشت پورت":"The service behind a port stops","خاموش کردن":"Turn off","خاموش کردن توزیع بار":"Turn off load balancing","خاموش کردن ورود دومرحله‌ای (گوشی گم شده)":"Turn off two-step login (lost phone)","خاموش کن":"Turn off","خانه‌ی خالی یعنی مقدار پروفایل. فقط پارامترهایی که این ترنسپورت می‌خواند فعال‌اند.":"An empty box means the profile value. Only the parameters this transport reads are enabled.","خروج":"Sign out","خروج از بقیه‌ی دستگاه‌های من":"Sign out my other devices","خروج از پنل":"Sign out of the panel","خروجی CSV":"Export CSV","خطا":"Error","خطا {}":"Error {}","خطای ناشناخته":"Unknown error","خطای نود: {}":"Node error: {}","خطای پشتیبان‌گیری":"Backup error","خودامضا":"Self-signed","خودکار":"Automatic","خودکار: پنل بر اساس اولویت بالا و آخرین مقایسه انتخاب می‌کند.":"Automatic: the panel chooses from the priority above and the last comparison.","خیر":"No","داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.":"Inside HTTP/2 over TLS, like today's websites. Try port 443.","داخل TLS، وب‌سوکت، QUIC و KCP":"Inside TLS, WebSocket, QUIC and KCP","داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.":"Inside ping packets; when TCP and UDP are blocked but ping gets through.","داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.":"Inside an SSH connection, which is usually left open for managing servers.","داده‌ای بین {} و {} روی {} رد نمی‌شود":"No data passes between {} and {} on {}","داده‌ای نیست":"No data","داده‌ها در مسیر رمز می‌شوند":"Data is encrypted on the way","دارای اختلال":"Degraded","دارد":"Yes","داشبورد":"Dashboard","دامنه (اختیاری)":"Domain (optional)","دامنه درست نیست":"The domain is not valid","دامنه‌ی DNS (اختیاری)":"DNS domain (optional)","دانلود":"Download","در این بازه ترافیکی ثبت نشده است.":"No traffic was recorded in this period.","در حال آزمایش {} در کنار {}...":"Testing {} beside {}...","در حال آماده کردن دو سرور...":"Preparing both servers...","در حال اجرا… (حداکثر حدود نیم دقیقه)":"Running… (up to about half a minute)","در حال اندازه‌گیری بزرگ‌ترین بسته‌ی سالم...":"Measuring the largest packet that gets through...","در حال بررسی":"Checking","در حال بررسی مرحله‌ی بعد...":"Checking the next step...","در حال بررسی هسته‌ها…":"Checking the cores…","در حال بررسی یا تغییر":"Checking or changing","در حال تست...":"Testing...","در حال تغییر":"Changing","در حال تغییر از {} به {}...":"Changing from {} to {}...","در حال تغییر مسیر روی دو سرور...":"Changing the route on both servers...","در حال تغییر هر دو سرور به {}...":"Changing both servers to {}...","در حال تماس با Let's Encrypt":"Contacting Let's Encrypt","در حال شروع":"Starting","در حال نصب نیازهای {} روی دو سرور...":"Installing what {} needs on both servers...","در حال پیدا کردن علت...":"Looking for the cause...","در حال گرفتن گواهی":"Getting the certificate","در دسترس بودن سرور مقابل":"Other server reachable","در دسترس نیست":"Unreachable","در صف":"Queued","در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد.":"Runs in user space and uses more CPU.","در هر جهت.":"in each direction.","درخواست درست نیست":"Invalid request","دریافت":"Download","دریافت و ارسال":"Download and upload","دسترسی":"Access","دستور آپدیت فرستاده شد":"Update command sent","دستور اتصال":"Join command","دستور اتصال را بسازید و روی سرور":"Create a join command and run it on the","دستور اتصال سرور خارج":"Foreign server join command","دستی":"Manual","دعوت لغو شد":"Invitation revoked","دوباره":"again","دوباره وارد شوید":"Sign in again","دومرحله‌ای":"Two-step","دیسک":"Disk","دیسکورد":"Discord","دیگر به «{}» هشداری فرستاده نمی‌شود.":"No more alerts will be sent to \"{}\".","ذخیره":"Save","ذخیره شد":"Saved","ذخیره شده":"Saved","ذخیره شده؛ برای تغییر وارد کنید":"Saved; type to change","ذخیره‌ی پورت‌ها":"Save ports","را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.":"run it and choose option 3 or 4.","را بزنید.":".","را بزنید؛ اگر وصل نشد، با «افزودن سرور» یک دستور اتصال تازه بسازید و آنجا اجرا کنید.":"; if it does not connect, create a new join command with \"Add server\" and run it there.","رابط شبکه":"Network interface","ربات را از":"Create a bot with","رتبه‌بندی بر اساس":"Ranked by","رد شد":"Refused","رفتن به تغییر پروتکل":"Go to change protocol","رله فقط وقتی پنل روی سرور ایران است":"Relays work only when the panel is on the Iran server","رمز":"Password","رمز (حداقل ۱۰ حرف)":"Password (at least 10 characters)","رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است.":"No TLS encryption, so the WebSocket content can be inspected.","رمز ایمیل بدون TLS فرستاده نمی‌شود؛ ssl یا starttls را انتخاب کنید":"The email password is not sent without TLS; choose ssl or starttls","رمز جدید":"New password","رمز جدید (حداقل ۱۰ حرف)":"New password (at least 10 characters)","رمز حداقل ۱۰ حرف و متنوع باشد":"The password needs at least 10 characters with some variety","رمز را بردار و فایل‌های بعدی را بدون رمز ذخیره کن":"Remove the password and save later files without one","رمز را جای دیگری هم نگه دارید. اگر این سرور از دست برود، فایل رمزدار بدون آن باز نمی‌شود.":"Keep the password somewhere else too. If this server is lost, an encrypted file cannot be opened without it.","رمز را فراموش کرده‌اید؟ روی سرور":"Forgot the password? On the server","رمز عبور":"Password","رمز عوض شد؛ دوباره وارد شوید":"Password changed; sign in again","رمز فایل پشتیبان":"Backup file password","رمز فایل پشتیبان درست نیست":"The backup password is wrong","رمز فایل پشتیبان درست نیست یا فایل تغییر کرده است":"The backup password is wrong or the file was changed","رمز فایل‌ها (حداقل ۱۲ حرف)":"File password (at least 12 characters)","رمز فعلی":"Current password","رمز فعلی درست نیست":"The current password is wrong","رمز ورود":"Password","رمز پشتیبان حداقل ۱۲ حرف باشد":"The backup password needs at least 12 characters","رمزدار":"Encrypted","رمزنگاری":"Encryption","رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.":"TLS encryption with a tls-crypt cover; when WireGuard is filtered.","رمزنگاری ندارد و TUN/آی‌پی داخلی نمی‌سازد.":"No encryption, and no TUN or inner IP.","رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند.":"No encryption, and some data centres drop protocol 4.","رمزنگاری ندارد و به باز بودن UDP نیاز دارد.":"No encryption, and needs UDP to be open.","رمزنگاری ندارد و روی بعضی مسیرها فیلتر است.":"No encryption, and filtered on some paths.","رمزنگاری ندارد و ماژول fou کرنل را لازم دارد.":"No encryption, and needs the kernel's fou module.","رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند.":"No encryption; its source port changes and some firewalls refuse it.","رمزنگاری پشتیبان انجام نشد":"Encrypting the backup failed","رمزنگاری‌شده":"Encrypted","روش":"Method","روشن":"On","روشن از":"Up since","روشن کردن":"Turn on","روی TCP است و با گم شدن بسته افت سرعت دارد.":"It runs over TCP and slows down when packets are lost.","روی رله‌ی":"On relay","روی سرور":"On server","روی سرور ایران":"On the Iran server, press","روی سرور خارج اجرا کنید":"Run on the Foreign server","روی سرور مقابل خودکار نصب می‌شود":"Installed automatically on the other server","روی هر خط یا سرور بزنید؛ سرورها را بکشید تا جابه‌جا شوند.":"Click a line or server; drag servers to move them.","روی پشتیبان کار می‌کند و بازگشت خودکار خاموش است.":"Running on a backup, and automatic return is off.","روی پشتیبان کار می‌کند؛ پروتکل اصلی مرتب آزمایش می‌شود.":"Running on a backup; the primary protocol is tested regularly.","رویدادها":"Events","رویدادهای این تانل":"Events of this tunnel","رویدادی با این فیلتر پیدا نشد.":"No event matches this filter.","رویدادی ثبت نشده است.":"No events recorded.","ری‌استارت":"Restart","ری‌استارت تانل‌ها":"Restart the tunnels","ری‌استارت همه‌ی تانل‌ها":"Restart all tunnels","زمان":"Time","زمان اتصال":"Connect time","ساخت توکن":"Create token","ساخت دستور اتصال":"Create join command","ساخته نشده":"Not created","ساخته‌ی MDJE":"Made by MDJE","ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.":"The simplest way over TCP with the least overhead, when UDP is blocked.","ساعت (به وقت سرور)":"Hour (server time)","ساعت سکوت":"Quiet hours","ساعت یا تعداد نگه‌داری درست نیست":"The hour or the number to keep is not valid","سالم":"Healthy","سبک":"Light","سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.":"The lightest tunnel; when GRE is blocked but protocol 4 is open.","سربار بیشتری از TLS ساده دارد.":"More overhead than plain TLS.","سربار هر بسته":"Overhead per packet","سربار و تاخیر بیشتری دارد.":"More overhead and latency.","سربار و مصرف CPU بیشتر از TLS ساده.":"More overhead and CPU than plain TLS.","سرعت از ایران به خارج":"Speed from Iran to Foreign","سرعت از خارج به ایران":"Speed from Foreign to Iran","سرعت بالا":"High speed","سرعت به ایران":"Speed to Iran","سرعت لحظه‌ای":"Speed now","سرور SMTP":"SMTP server","سرور {}":"Server {}","سرور {} ({}) در دسترس نیست":"Server {} ({}) is not reachable","سرور {} باید به پورت {} سرور {} وصل شود. یا این پورت در مسیر فیلتر است، یا فایروال دیتاسنتر آن را بسته است.":"The {} server must connect to port {} of the {} server. Either this port is filtered on the path or the data centre firewall blocks it.","سرور {} روشن است ولی تانل {} جواب نمی‌دهد":"The {} server is on but tunnel {} does not answer","سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است.":"The server used to report to the panel but no longer does; its tunnel service has probably stopped or the server restarted.","سرور جدید":"New server","سرور خارج به پنل وصل نیست، پس مسیر آن را خودتان تنظیم کنید:":"The Foreign server is not connected to the panel, so set its route yourself:","سرور خارج به پنل وصل نیست؛ بعد از این باید یک دستور هم روی آن اجرا کنید.":"The Foreign server is not connected to the panel; after this you must run one command on it too.","سرور قوی و پهنای باند زیاد.":"Strong server and plenty of bandwidth.","سرور مقابل از {} پشتیبانی نمی‌کند":"The other server does not support {}","سرور مقابل باید با دستور mdtun via هماهنگ شود.":"Bring the other server in line with mdtun via.","سرور مقابل باید با دستور اتصال هماهنگ شود.":"Bring the other server in line with the join command.","سرور مقابل بدون توضیح رد کرد":"The other server refused without an explanation","سرور مقابل به پنل وصل نیست":"The other server is not connected to the panel","سرور مقابل به پنل وصل نیست، پس تغییر خودکار ممکن نیست.":"The other server is not connected to the panel, so automatic switching is not possible.","سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.":"The other server is not connected to the panel; after the change you must run the join command on it too, and the tunnel is down until then.","سرور مقابل به پنل وصل نیست؛ تنظیمات آن طرف عوض نمی‌شود و تانل ممکن است قطع شود.":"The other server is not connected to the panel; its settings do not change and the tunnel may go down.","سرور مقابل روشن و به پنل وصل است؛ دستور ساخت دوباره‌ی تانل برایش فرستاده شد.":"The other server is on and connected to the panel; it was told to create the tunnel again.","سرور مقابل پشتیبانی نمی‌کند":"The other server does not support it","سرور مقابل:":"Other server:","سرور مقابلِ {}":"Other server of {}","سرورها":"Servers","سرورهای مقابل را از صفحه‌ی «نودها» آپدیت کنید.":"Update the other servers from the \"Nodes\" page.","سرویس":"Service","سرویس تانل":"Tunnel service","سرویس خاموش":"Service not listening","سرویس فعال":"Service active","سرویس متوقف":"Service stopped","سرویس مقصد":"Target service","سرویس پورت {} دوباره بالا آمد":"The service of port {} is running again","سرویس پورت {} روی سرور خارج بالا نیست":"The service of port {} on the Foreign server is not running","سطح دسترسی":"Access level","سطح دسترسی درست نیست":"The access level is not valid","سطح دسترسی شما برای این کار کافی نیست":"Your access level does not allow this","سقف":"Limit","سقف ترافیک":"Traffic limit","سقف ترافیک درست نیست":"The traffic limit is not valid","سقف ماهانه (GB)":"Monthly limit (GB)","سقف: {} GB":"Limit: {} GB","سلامت":"Health","سلامت شبکه":"Network health","سهم":"Weight","سورس":"Source","سیستم":"System","سیستم‌عامل":"Operating system","شبکه":"Network","شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.":"Looks like cloud service traffic (gRPC) over TLS.","شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.":"Looks like plain web traffic (HTTP). For paths where only the web is open; try port 80.","شروع تست":"Start test","شروع‌کننده‌ی اتصال":"Side that opens the connection","شماره‌ی پورت درست نیست":"The port number is not valid","شناسه چت درست نیست؛ عدد یا @channel باشد":"The chat id is not valid; use a number or @channel","شناسه‌ی چت":"Chat id","صفحه":"Page","صفر یعنی بدون یادآوری":"0 means no reminder","صفر یعنی خاموش":"0 means off","ضربان کانال کنترل.":"Heartbeat of the control channel.","ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.":"Looks like a TLS handshake without a certificate; when real TLS is blocked or tampered with.","عبور TCP و UDP":"Carries TCP and UDP","عبور از رله":"Through relay","عدد کنار هر سرور سهم آن است. سروری که جواب ندهد تا برگشتنش کنار گذاشته می‌شود؛ اتصال‌های باز روی همان سرور قبلی می‌مانند.":"The number beside each server is its weight. A server that does not answer is left out until it returns; open connections stay on the server they started on.","علت قطعی، تغییر پروتکل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود.":"The cause of an outage, protocol changes, traffic limits and stopped services are sent too.","عملیات دیگری در حال انجام است؛ چند ثانیه دیگر دوباره بزنید":"Another operation is running; try again in a few seconds","عملیات دیگری روی این تانل در حال انجام است":"Another operation is running on this tunnel","عمومی":"General","عیب‌یابی":"Diagnostics","فاصله‌ی بررسی زنده بودن اتصال.":"How often a connection is checked.","فاصله‌ی تلاش دوباره برای وصل شدن.":"Wait before trying to connect again.","فاصله‌ی هشدار تکراری (دقیقه)":"Gap between repeated alerts (minutes)","فایروال سرور {} را بررسی کنید.":"Check the {} server's firewall.","فایل GOST از گیت‌هاب دانلود نشد. فایل را روی سرور کپی کنید و دستور mdtun carrier-install را با مسیر فایل بزنید":"The GOST file could not be downloaded from GitHub. Copy the file to the server and run mdtun carrier-install with its path","فایل این هسته از این سرور پاک می‌شود؛ هر وقت لازم باشد دوباره نصب می‌شود.":"This core's file is removed from this server; it is installed again when needed.","فایل روی سرور ذخیره شد، ولی ارسال به بیرون نشد: {}":"The file was saved on the server, but sending it out failed: {}","فایل پشتیبان خراب است":"The backup file is damaged","فایل کانفیگ این سرور":"Config file of this server","فرستاده شد":"Sent","فرستنده":"Sender","فرمان":"Command","فرمت پورت‌ها درست نیست":"The port format is not valid","فرمت پورت‌ها درست نیست.":"The port format is not valid.","فعال":"Active","فعال کردن":"Enable","فقط TCP":"TCP only","فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند.":"TCP only. Backhaul does not check the server certificate.","فقط TCP. رمزنگاری ندارد.":"TCP only. No encryption.","فقط UDP":"UDP only","فقط UDP. رمزنگاری ندارد.":"UDP only. No encryption.","فقط آدرس‌های فهرست می‌توانند اتصال تازه به پورت‌های این تانل باز کنند. SSH و پنل تغییری نمی‌کنند.":"Only the listed addresses can open new connections to this tunnel's ports. SSH and the panel are not changed.","فقط این آدرس‌ها":"Only these addresses","فقط برای ترنسپورت‌های Mux":"Only for Mux transports","فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.":"Only for UDP services, when the UDP path is open.","فقط خبر بده":"Only notify","فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.":"Only ordinary HTTPS requests, no Upgrade; when WebSocket and HTTP/2 are blocked.","فقط رمزنگاری‌شده":"Encrypted only","فقط روی اتصال‌های تازه به پورت‌های همین تانل اثر دارد؛ اتصال‌های باز، SSH و پنل دست نمی‌خورند.":"Applies only to new connections to this tunnel's ports; open connections, SSH and the panel are not touched.","فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد.":"Only a simple disguise; deep inspection recognises it.","فقط قطعی‌ها":"Outages only","فقط قطعی‌ها فرستاده می‌شوند؛ بقیه بعد از پایان سکوت می‌رسند. به ساعت سرور.":"Only outages are sent; the rest arrive after the quiet time. In server time.","فقط وقتی پنل روی سرور ایران است":"Only when the panel is on the Iran server","فقط یک تانل می‌تواند «همه‌ی پورت‌ها» را بفرستد":"Only one tunnel can forward \"all ports\"","فهرست هسته‌ها خوانده نشد: {}":"Could not read the core list: {}","فهرست پورت می‌خواهد؛ «همه‌ی پورت‌ها» ندارد":"Needs a port list; \"all ports\" is not possible","قبل":"Before","قبل از بازیابی":"Before restore","قبل از بازیابی، از وضعیت فعلی یک پشتیبان گرفته می‌شود. تانل‌ها چند ثانیه قطع می‌شوند.":"The current state is backed up before restoring. Tunnels drop for a few seconds.","قبلی":"Back","قطع":"Down","قطع ارتباط نود با پنل":"A node loses the panel","قطع از":"Down since","قطع از پنل":"Disconnected from the panel","قطع شدن تانل":"A tunnel goes down","قطع و وصل شدن تانل‌ها را خبر بده":"Report tunnels going down and coming back","قطعی":"Outage","قطعی در ۷ روز":"Outages in 7 days","قواعد":"Rules","لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد.":"It has no cover layer, and a smart filter can recognise WireGuard inside it.","لغو":"Revoke","لغو انتخاب":"Clear selection","مالک":"Owner","مانیتورینگ":"Monitoring","ماه جدید شروع شد یا سقف ترافیک برداشته شد.":"A new month started or the traffic limit was removed.","ماه میلادی":"Calendar month","متصل به پنل":"Connected to the panel","متعادل":"Balanced","متوقف":"Stopped","متوقف شد":"Stopped","متوقف یا نامشخص":"Stopped or unknown","مثلاً Grafana":"e.g. Grafana","مثلاً تهران ۱":"e.g. Tehran 1","مثلاً فنلاند":"e.g. Finland","مجموع":"Total","مجموع زمان قطعی":"Total downtime","مجوز و سورس":"License and source","محدود کردن پورت‌ها":"Restrict the ports","محدودیت آی‌پی":"IP restrictions","محدودیت آی‌پی روی سرور ایران تنظیم می‌شود":"IP restrictions are set on the Iran server","محدودیت آی‌پی پورت‌ها تغییر کرد":"Port IP restrictions changed","مدت تست سرعت در هر جهت":"Speed test length in each direction","مدت قطعی: {}":"Outage length: {}","مدت قطعی: {} نوع تانل: {}":"Outage length: {} Tunnel type: {}","مدیر":"Admin","مدیریت از پنل مستر":"Managed by the master panel","مرجع گواهی به‌موقع جواب نداد":"The certificate authority did not answer in time","مرجع گواهی در حال بررسی این سرور از بیرون است":"The certificate authority is checking this server from outside","مرجع گواهی درخواست را رد کرد:":"The certificate authority refused the request:","مرجع گواهی نتوانست از بیرون به این سرور برسد:":"The certificate authority could not reach this server from outside:","مرورگر":"Browser","مرورگر به گواهی خودامضا هشدار «Your connection is not private» می‌دهد. با گواهی رایگان Let's Encrypt این هشدار برداشته می‌شود.":"Browsers warn \"Your connection is not private\" for a self-signed certificate. A free Let's Encrypt certificate removes the warning.","مستر · ایران":"Master · Iran","مستر · خارج":"Master · Foreign","مستقیم":"Direct","مستقیم، بدون رله":"Direct, no relay","مستندات OpenAPI":"OpenAPI document","مسدود":"Blocked","مسیر {} جواب نداد":"The {} route did not answer","مسیر اتصال":"Connection route","مسیر این سرور: {}":"This server's route: {}","مسیر تا مقصد کامل نشد (بعضی مسیریاب‌ها ICMP را جواب نمی‌دهند)":"The route to the destination is incomplete (some routers do not answer ICMP)","مسیر تازه جواب نداد؛ به مسیر قبلی برگشت. دستور رله را اجرا کرده‌اید؟":"The new route did not answer; back to the previous route. Did you run the relay command?","مسیر تازه هم جواب نداد":"The new route did not answer either","مسیر تانل عوض شد: {}":"Tunnel route changed: {}","مسیر تانل: {}":"Tunnel route: {}","مسیر دور":"Long path","مسیر مستقیم":"Direct route","مسیر واقعی کاربر ⁦$1⁩":"Real user path ⁦$1⁩","مسیر واقعی کاربر ⁦{}⁩":"Real user path ⁦{}⁩","مسیر پشتیبان":"Failover","مسیریابی":"Traceroute","مسیریاب‌های بین راه (Traceroute)":"Routers on the way (Traceroute)","مصرف این ماه":"Used this month","مصرف این ماه میلادی:":"Used this calendar month:","معتبر":"Trusted","مقادیر پیش‌فرض خود Backhaul.":"Backhaul's own default values.","مقدار «port» درست نیست":"The \"port\" value is not valid","مقدار «{}» درست نیست":"The value of \"{}\" is not valid","مقصد":"Destination","مقصد بعد از {} گام جواب داد":"The destination answered after {} hops","مقصد را وارد کنید":"Enter a destination","منتظر اتصال سرور {}...":"Waiting for the {} server to connect...","منطقه":"Region","منقضی شده است":"Expired","منوی پایین":"Bottom menu","مهلت برقراری هر اتصال.":"Time allowed for each connection.","میانگین تانل‌های روشن":"Average of running tunnels","نام":"Name","نام تانل، آی‌پی، صفحه یا فرمان":"Tunnel name, IP, page or command","نام دامنه درست نیست":"The domain name is not valid","نام سرور {}":"Server name {}","نام سرور در پیام":"Server name in messages","نام معتبر نیست (حداکثر ۴۰ حرف، بدون علامت خاص)":"Invalid name (at most 40 characters, no special symbols)","نام میزبان":"Host name","نام و سقف ترافیک":"Name and traffic limit","نام پیدا نشد":"Name not found","نام کاربری":"User name","نام کاربری درست یا آزاد نیست":"The user name is not valid or is taken","نام کاربری یا رمز عبور درست نیست.":"Wrong user name or password.","نام کاربری ۳ تا ۳۲ حرف انگلیسی باشد":"The user name is 3 to 32 English letters","نام، آی‌پی، پورت یا پروتکل":"Name, IP, port or protocol","نام، سطح دسترسی و مدت اعتبار توکن را درست وارد کنید":"Enter a valid name, access level and lifetime for the token","نامشخص":"Unknown","ناموفق":"Failed","نتیجه":"Result","نتیجه‌ی هر پروتکل تا ۱۴ روز نگه داشته می‌شود و ترتیب پشتیبان‌های خودکار از همین نتیجه‌ها ساخته می‌شود.":"Each protocol's result is kept for 14 days, and the order of automatic backups is built from these results.","ندارد":"No","نزدیک شدن انقضای گواهی پنل":"Panel certificate about to expire","نسخه":"Version","نسخه‌ی SMUX.":"SMUX version.","نسخه‌ی {} آماده است":"Version {} is available","نسخه‌ی جدید":"New version","نسخه‌ی سرور مقابل":"Version on the other server","نسخه‌ی نصب‌شده:":"Installed version:","نصب":"Install","نصب شد":"Installed","نصب نیست":"Not installed","نصب گواهی":"Install certificate","نقشه‌ی سرورها و تانل‌ها":"Map of servers and tunnels","نمای کامل":"Full view","نمای کلی":"Overview","نمودار":"Chart","نمودار تاخیر":"Latency chart","نمودار ترافیک":"Traffic chart","نمونه، فهرست تانل‌های قطع:":"Example, list of tunnels that are down:","نه سرور مقابل به پینگ جواب می‌دهد و نه هیچ مقصد خارجی دیگر. به احتمال زیاد مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.":"Neither the other server nor any other outside address answers ping. The problem is most likely the data centre or the country's internet, not the tunnel.","نوبتی":"Round robin","نود «{}» دوباره به پنل وصل شد":"Node \"{}\" connected to the panel again","نود «{}» دیگر به پنل وصل نیست":"Node \"{}\" is no longer connected to the panel","نود · {}":"Node · {}","نود به پنل وصل نیست":"The node is not connected to the panel","نود در زمان مقرر پاسخ نداد":"The node did not answer in time","نودها":"Nodes","نودهای متصل":"Connected nodes","نوسان":"Jitter","نوسان تاخیر":"Latency jitter","نوع":"Type","نوع تانل «{}» خودکار از {} به {} عوض شد":"Tunnel \"{}\" switched from {} to {} automatically","نوع تانل به {} تغییر کرد":"The tunnel type changed to {}","نوع تانل خودکار از {} به {} عوض شد":"The tunnel type switched from {} to {} automatically","نوع تانل در دو سرور یکی نیست":"The tunnel type differs between the two servers","نوع تانل درست نیست":"The tunnel type is not valid","نوع تانل روی این سرور {} شد":"The tunnel type on this server is now {}","نوع رویداد":"Event type","نوع نمایش":"View","نوع کانال درست نیست":"The channel type is not valid","نوع‌های پشتیبان هم بهتر نبودند؛ مشکل از خود مسیر است.":"The backup types were no better either; the problem is the path itself.","نگه داشتم":"I saved them","نیازهایش خودکار نصب می‌شود":"Its requirements are installed automatically","هر اتصال تازه به سرور بعدی می‌رود.":"Each new connection goes to the next server.","هر دو":"Both","هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد.":"Both servers change together and the connection drops for a few seconds. If the new protocol does not answer, it goes back to the previous one by itself.","هر دو سرور روشن‌اند و اینترنت دارند، پس این پروتکل در مسیر فیلتر شده است. ری‌استارت کمکی نمی‌کند؛ نوع تانل باید عوض شود.":"Both servers are on and have internet, so this protocol is filtered on the path. A restart does not help; the tunnel type must change.","هر دو سرور مسیر را عوض می‌کنند. اگر تانل جواب ندهد، خودکار به مسیر قبلی برمی‌گردد.":"Both servers change the route. If the tunnel does not answer, it returns to the previous route by itself.","هر روز خودکار پشتیبان بگیر":"Back up automatically every day","هر ورود و هر تغییری که از پنل یا API انجام شده است.":"Every sign-in and every change made from the panel or the API.","هر پروتکل جدا و به صورت یک تانل موقت بین همین دو سرور تست می‌شود و تانل اصلی قطع نمی‌شود. تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود":"Each protocol is tested separately as a temporary tunnel between these two servers, and the main tunnel is not interrupted. The speed test uses bandwidth: at most about","هر پشتیبان اول جدا آزمایش می‌شود و تا جواب ندهد تانل فعلی دست نمی‌خورد.":"Each backup is tested separately first; the current tunnel is not touched until it answers.","هر کاربر همیشه به همان سرور می‌رود.":"Each user always goes to the same server.","هر ۵ دقیقه آزمایش می‌شود و بعد از چند بار موفق پشت سر هم برمی‌گردد.":"It is tested every 5 minutes and comes back after several successes in a row.","هسته":"Core","هسته و معماری":"Kernel and architecture","هسته‌ها":"Cores","هشدار تلگرام":"Telegram alerts","هشدارها":"Alerts","هشدارها و قطعی‌ها":"Warnings and outages","همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود.":"It is the same protocol 47; if GRE is filtered this will not connect either.","همان پورت":"Same port","همان پورت،":"same port,","همه":"All","همه به این سرور می‌روند؛ فقط وقتی جواب ندهد به بقیه.":"All go to this server; only when it does not answer, to the others.","همه، به جز SSH و پنل":"All, except SSH and the panel","همه‌ی تانل‌ها":"All tunnels","همه‌ی ترنسپورت‌های Backhaul روی TCP یا UDP خام هستند و پروفایل «مسیر پرتلفات» ندارند؛ روی مسیر پرتلفات WireGuard + KCP را تست کنید.":"All Backhaul transports run on plain TCP or UDP and have no \"lossy path\" profile; on a lossy path test WireGuard + KCP.","همه‌ی خبرها":"All news","همه‌ی رویدادها":"All events","همه‌ی نوع‌های آماده آزمایش شدند. تلاش بعدی {} دیگر است.":"All ready types were tested. Next try in {}.","همه‌ی وضعیت‌ها":"All states","همه‌ی پورت‌ها":"All ports","همه‌ی پورت‌ها.":"all ports.","همین حالا":"Just now","همین حالا فعال است":"Active now","همین حالا کپی کنید؛ دیگر نشان داده نمی‌شود.":"Copy it now; it is not shown again.","همین دستگاه":"This device","هنوز تست نشده":"Not tested yet","هنوز توکنی ساخته نشده است.":"No token yet.","هنوز داده‌ی کافی نیست.":"Not enough data yet.","هنوز رویدادی ثبت نشده است.":"No events yet.","هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید.":"No events yet. Tunnels going down and coming back appear here.","هنوز سروری وصل نشده":"No server connected yet","هنوز سروری وصل نشده است.":"No server connected yet.","هنوز قطع است، از {} پیش":"Still down, since {} ago","هنوز نتیجه‌ای نیست":"No result yet","هنوز پشتیبانی نیست.":"No backup yet.","هنگام اتصال مشخص می‌شود":"Set when it connects","هیچ مسیر پشتیبانی جواب نداد":"No backup route answered","هیچ مشکلی اندازه‌گیری نشده است.":"No problem measured.","هیچ پشتیبانی روی هر دو سرور آماده نیست.":"No backup is ready on both servers.","و {} دقیقه":"and {} min","وب‌هوک":"Webhook","ورود":"Sign in","ورود دومرحله‌ای":"Two-step login","ورود دومرحله‌ای خاموش شد":"Two-step login turned off","ورود دومرحله‌ای روشن شد":"Two-step login turned on","ورود ناموفق تکراری":"Repeated failed sign-ins","ورودهای فعال":"Active sign-ins","ورودهای فعال همه‌ی کاربران":"Active sign-ins of all users","وصل":"Up","وصل از":"Up since","وصل شد":"Connected","وصل شدن دوباره‌ی تانل":"A tunnel comes back","وصل شدن نود به پنل":"A node connects to the panel","وصل:":"Up:","وضعیت":"Status","وضعیت ۲۴ ساعت گذشته":"Last 24 hours","وقتی این سرور به پنل وصل شود، منابع و نسخه‌اش اینجا می‌آید.":"When this server connects to the panel, its resources and version appear here.","وقتی دستور اجرا شود، همین‌جا وصل شدنش را می‌بینید.":"When the command runs, you will see it connect here.","وقتی فقط TCP عبور می‌کند.":"When only TCP gets through.","وقتی فقط ترافیک شبیه وب رد می‌شود.":"When only web-like traffic gets through.","وقتی پر شد":"When it is reached","وقتی پروتکل اصلی درست شد، برگرد":"Go back when the primary protocol works again","ویرایش":"Edit","ویرایش {}":"Edit {}","ویرایش پورت‌ها":"Edit ports","پاسخی نرسید.":"No answer.","پایین‌تر":"Move down","پر شدن جدول اتصال‌ها":"Connection table filling up","پر شدن حافظه":"Memory filling up","پر شدن پردازنده":"CPU filling up","پرترافیک‌ترین اول":"Busiest first","پردازنده":"CPU","پردازنده بیشتر از (٪)":"CPU above (%)","پردازنده‌ی سرور {}٪ پر است":"The server's CPU is {}% busy","پردازنده‌ی پر":"Processor busy","پروتکل":"Protocol","پروتکل اصلی":"Primary protocol","پروتکل تانل":"Tunnel protocol","پروتکل فعلی":"Current protocol","پروتکل‌های کرنل":"Kernel protocols","پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با تست هرکدام، نیازهایشان نصب می‌شود.":"Protocols that are not installed are not in this list. Testing one installs what it needs.","پروفایل":"Profile","پروفایل ({})":"Profile ({})","پشتیبان":"Backup","پشتیبان آماده: {}":"Backup ready: {}","پشتیبان بعدی":"Next backup","پشتیبان ساخته شد":"Backup created","پشتیبان‌های این سرور":"Backups on this server","پشتیبان‌گیری":"Back up now","پشتیبان‌گیری خودکار کامل نشد":"The automatic backup did not finish","پنل را از این به بعد با این آدرس باز کنید:":"From now on open the panel at this address:","پنل سعی می‌کند آن را دوباره بسازد. اگر درست نشد، سرویس را از تنظیمات ری‌استارت کنید.":"The panel tries to create it again. If that does not help, restart the service from the settings.","پنل مثل قبل کار می‌کند.":"The panel keeps working as before.","پهنای باند اضافه مصرف می‌کند.":"Uses extra bandwidth.","پورت":"Port","پورت SSH":"SSH port","پورت SSH، پورت پنل و پورت‌های استثنا هیچ‌وقت فوروارد نمی‌شوند.":"The SSH port, the panel port and excluded ports are never forwarded.","پورت TCP":"TCP port","پورت {} باز است، {} از ۳ اتصال برقرار شد، میانگین {} ms":"Port {} is open, {} of 3 connections succeeded, average {} ms","پورت {} برای SSH یا پنل رزرو است و بازیابی رد می‌شود.":"Port {} is reserved for SSH or the panel and the restore is refused.","پورت با تانل دیگری تداخل دارد: {}":"The port overlaps another tunnel: {}","پورت تانل":"Tunnel port","پورت را برنامه‌ی دیگری گرفته است: {}":"Another program is using the port: {}","پورت روی ایران":"Port on Iran","پورت روی خارج":"Port on Foreign","پورت پنل":"Panel port","پورت ۲۰۸۰ ایران به ۴۴۳ خارج،":"Iran port 2080 to Foreign 443,","پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد":"Port forwarding with multiplexing; no inner IP and no TUN","پورت‌فوروارد مستقیم با بیشترین سادگی؛ تنها حالت Backhaul که TCP و UDP را با هم می‌برد.":"Direct port forwarding at its simplest; the only Backhaul mode that carries TCP and UDP together.","پورت‌ها":"Ports","پورت‌ها دوباره فقط به همین سرور می‌روند.":"The ports go to this server only again.","پورت‌ها ذخیره شد":"Ports saved","پورت‌ها را وارد کنید، یا all برای همه.":"Enter ports, or all for every port.","پورت‌ها:":"Ports:","پورت‌های {}":"Ports of {}","پورت‌های این تانل بین سرورهای انتخاب‌شده پخش می‌شوند. سرویس شما باید روی همه‌ی آن‌ها روی همین پورت‌ها اجرا شود. تانل‌ها چند ثانیه دوباره راه‌اندازی می‌شوند.":"This tunnel's ports are spread over the selected servers. Your service must run on all of them on the same ports. Tunnels restart for a few seconds.","پورت‌های این تانل را بین چند سرور خارج پخش کنید، یا یک سرور را پشتیبان بگذارید.":"Spread this tunnel's ports over several Foreign servers, or set one server as a backup.","پورت‌های این تانل روی سرور ایران تنظیم می‌شوند":"This tunnel's ports are set on the Iran server","پورت‌های فوروارد شده":"Forwarded ports","پورت‌هایی که از ایران به خارج می‌روند":"Ports that go from Iran to Foreign","پوشه":"Folder","پکت‌لاس":"Packet loss","پیام آزمایشی":"Test message","پیام آزمایشی SUTAW Tunnel":"SUTAW Tunnel test message","پیام ارسال شد":"Message sent","پیام ارسال نشد. تلگرام از این سرور باز نیست و هیچ سرور خارجی هم به پنل وصل نیست.":"The message was not sent. Telegram is not reachable from this server and no Foreign server is connected to the panel.","پیشنهاد:":"Suggestion:","پیش‌فرض":"Default","پیش‌نمایش بازیابی":"Restore preview","پیش‌نمایش قوانین":"Preview rules","پینگ":"Ping","پینگ داخل تانل":"Ping inside the tunnel","پینگ، TCP، UDP، اندازه‌ی بسته، سرعت دو طرف و مسیر واقعی کاربر را بررسی می‌کند. حدود ۳۰ ثانیه طول می‌کشد و همین‌جا نتیجه می‌دهد.":"Checks ping, TCP, UDP, packet size, speed in both directions and the real user path. Takes about 30 seconds and shows the result here.","پیکربندی":"Configuration","چند دقیقه است که پایین نیامده.":"It has not come down for several minutes.","چند ورود ناموفق به پنل":"Several failed sign-ins to the panel","چیدمان خودکار":"Auto layout","چیزی پیدا نشد.":"Nothing found.","کار":"Action","کاربر":"User","کاربر «{}» و توکن‌هایی که ساخته حذف می‌شوند.":"User \"{}\" and the tokens they made will be deleted.","کاربر تازه":"New user","کاربر زیاد":"Many users","کاربر ساخته شد":"User created","کاربران":"Users","کارت":"Cards","کانال‌ها":"Channels","کانفیگ Backhaul (توکن پنهان است)":"Backhaul config (token hidden)","کد QR":"QR code","کد برنامه‌ی گوشی یا کد بازیابی":"Phone app code or recovery code","کد درست نیست. ساعت گوشی و سرور باید دقیق باشد":"Wrong code. The clocks of the phone and the server must be right","کد دومرحله‌ای درست نیست یا قبلاً استفاده شده است.":"The two-step code is wrong or already used.","کد را با برنامه‌ی گوشی اسکن کنید":"Scan the code with your phone app","کد یک‌بار مصرف است و ۲۴ ساعت اعتبار دارد.":"The code works once and expires in 24 hours.","کد ۶ رقمی برنامه":"6-digit code from the app","کدام خبرها فرستاده شود":"Which news to send","کدام هشدارها":"Which alerts","کرنل":"Kernel","کرنل این آمار را نمی‌دهد":"The kernel does not report this","کرنل این سرور از {} پشتیبانی نمی‌کند":"This server's kernel does not support {}","کرنل این سرور از این نوع تانل پشتیبانی نمی‌کند":"This server's kernel does not support this tunnel type","کرنل این سرور پشتیبانی نمی‌کند":"This server's kernel does not support it","کرنل لینوکس":"Linux kernel","کلید امضا (اختیاری)":"Signing key (optional)","کلید خصوصی":"Private key","کمتر از ۱۴ روز دیگر منقضی می‌شود":"Expires in less than 14 days","کمترین تاخیر":"Lowest latency","کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.":"The least overhead and the most speed, when the path lets protocol 47 through.","کم‌سربارترین تانل روی UDP (FOU).":"The lowest-overhead tunnel over UDP (FOU).","کنار تانل IPIP فعلی قابل آزمایش نیست":"Cannot be tested beside the current IPIP tunnel","کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند.":"Slower, and some data centres limit ICMP.","کوچک‌تر":"Zoom out","کپی":"Copy","کپی شد":"Copied","گرفتن دوباره":"Get it again","گرفتن گواهی":"Get a certificate","گرفتن گواهی در حال انجام است":"A certificate request is already running","گزارش کارها":"Activity log","گم شدن":"Loss","گم شدن بسته":"Packet loss","گم شدن بسته (۱ دقیقه)":"Packet loss (1 min)","گم شدن بسته بیشتر از (٪)":"Packet loss above (%)","گم شدن زیاد بسته‌ها":"Heavy packet loss","گواهی {} {}":"Certificate {} {}","گواهی آی‌پی فقط برای آی‌پی عمومی همین سرور گرفته می‌شود":"An IP certificate can only be issued for this server's public IP","گواهی خودم را دارم":"I have my own certificate","گواهی نام دامنه یا آی‌پی ندارد":"The certificate has no domain name or IP","گواهی نصب شد":"Certificate installed","گواهی و کلید خوانا نیستند یا به هم نمی‌خورند":"The certificate and key are unreadable or do not match","گواهی پنل":"Panel certificate","گواهی پنل خودامضا است؛ گزینه‌ی -k بررسی آن را کنار می‌گذارد. هر توکن تا ۱۲۰ درخواست در دقیقه مجاز است.":"The panel certificate is self-signed; -k skips checking it. Each token may make 120 requests a minute.","گواهی پنل کمتر از ۲۱ روز دیگر منقضی می‌شود":"The panel certificate expires in less than 21 days","گواهی کامل (fullchain)":"Full certificate (fullchain)","گواهی گرفته نشد":"The certificate was not issued","گوش می‌دهد":"Listening","گیت‌هاب از این سرور در دسترس نیست":"GitHub is not reachable from this server","گیرنده‌ها، با کاما":"Recipients, comma separated","یا":"or","یا این پروتکل در مسیر فیلتر شده یا سرویس تانل روی آن سرور متوقف است.":"Either this protocol is filtered on the path or the tunnel service on that server stopped.","یادآوری قطعی هر چند دقیقه":"Remind about an outage every N minutes","یک آی‌پی یا نام دامنه‌ی درست وارد کنید":"Enter a valid IP or domain name","یک بار روی سرور خارج اجرا کنید:":"Run this once on the Foreign server:","یک سال":"One year","یک نسخه به فضای S3 هم بفرست":"Also send a copy to S3 storage","یکپارچگی":"Integrity","۱ ثانیه":"1 second","۱) دستور رله‌ها":"1) Relay command","۱۰ ثانیه":"10 seconds","۲) اعمال مسیر":"2) Apply the route","۲۴ ساعت":"24 hours","۳ ثانیه":"3 seconds","۳۰ روز":"30 days","۶ ثانیه":"6 seconds","۷ روز":"7 days","۹۰ روز":"90 days","✅ پیام آزمایشی پنل SUTAW-Gre":"✅ SUTAW-Gre panel test message"};
+const EN = {"({} قطع)":"({} down)","(همین تانل)":"(this tunnel)","+ {}":"+ {}",". تمدید خودکار ندارد.":". It does not renew itself.",". خودش تمدید می‌شود.":". It renews itself.","45.0.2.2 یا example.com":"45.0.2.2 or example.com","Backhaul (هفت ترنسپورت)":"Backhaul (seven transports)","Backhaul Premium (UTCPMUX، UWSMUX، TCPTUN، FAKETCPTUN) سورس عمومی ندارد و پشتیبانی نمی‌شود.":"Backhaul Premium (UTCPMUX, UWSMUX, TCPTUN, FAKETCPTUN) has no public source and is not supported.","Backhaul «همه‌ی پورت‌ها» ندارد؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید":"Backhaul has no \"all ports\"; first write the port list in the tunnel settings","Backhaul فقط وقتی پنل روی سرور ایران است":"Backhaul works only when the panel is on the Iran server","این پروتکل فهرست پورت می‌خواهد؛ «all» ندارد.":"This protocol needs a port list; it has no \"all\".","تانل‌ها وصل‌اند، ولی باید بررسی شوند":"Tunnels are up, but something needs a look","Dial Timeout (ثانیه)":"Dial Timeout (seconds)","GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.":"GRE at layer 2; for paths that handle plain GRE badly.","GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).":"GRE over a path that only passes UDP (FOU).","Heartbeat (ثانیه)":"Heartbeat (seconds)","MTU از {} به {} تغییر کرد":"MTU changed from {} to {}","MTU فعلی":"Current MTU","MTU فعلی ({}) بهترین مقدار است":"The current MTU ({}) is the best value","OpenVPN نصب نشد؛ دستور apt-get install openvpn را روی سرور بزنید":"OpenVPN was not installed; run apt-get install openvpn on the server","Pool زودتر و بیشتر بزرگ می‌شود.":"The pool grows sooner and further.","Retry Interval (ثانیه)":"Retry Interval (seconds)","SHA-256 تأیید شد":"SHA-256 verified","SHA-256 نمی‌خواند":"SHA-256 does not match","TCP KeepAlive (ثانیه)":"TCP KeepAlive (seconds)","TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود.":"TCP inside TCP gets slow on a path that drops packets.","TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد.":"It is not real TLS, and careful inspection recognises it.","VPS کوچک؛ حافظه و اتصال کمتر.":"Small VPS; less memory and fewer connections.","WebSocket برای اتصال‌های زیاد.":"WebSocket for many connections.","WebSocket داخل TLS برای اتصال‌های زیاد.":"WebSocket inside TLS for many connections.","WebSocket داخل TLS.":"WebSocket inside TLS.","WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.":"WireGuard inside QUIC; for high-latency paths.","WireGuard داخل TLS، وب‌سوکت و بقیه":"WireGuard inside TLS, WebSocket and the others","WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.":"WireGuard inside a secure WebSocket; for paths that only pass web traffic.","WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.":"WireGuard inside a TLS connection made by GOST; for paths where UDP is blocked.","WireGuard و انواع wg":"WireGuard and the wg types","WireGuard که GOST آن را حمل می‌کند":"WireGuard carried by GOST","{} ({} هشدار مشابه در این فاصله فرستاده نشد)":"{} ({} similar alerts were not sent in this time)","{} (پروتکل {})":"{} (protocol {})","{} آدرس در {} ms":"{} addresses in {} ms","{} تا {}":"{} to {}","{} تانل":"{} tunnels","{} تانل انتخاب شده":"{} tunnels selected","{} ثانیه":"{} s","{} ثانیه پیش":"{} s ago","{} دارای اختلال":"{} degraded","{} دقیقه":"{} min","{} روز":"{} d","{} ساعت و {} دقیقه":"{} h {} min","{} ساعت{}":"{} h{}","{} قطع":"{} down","{} هم جواب نداد":"{} did not answer either","{} وصل نشد":"{} did not connect","{} وصل نشد؛ به {} برگشت":"{} did not connect; back to {}","{} پیش":"{} ago","{}: عددی بین {} و {}":"{}: a number from {} to {}","{}:۰۰":"{}:00","{}، {}":"{}, {}","{}، از {}":"{}, since {}","{}، در انتظار اتصال":"{}, waiting for a connection","{}٪ از بسته‌ها گم شد":"{}% of packets lost","{}٪ بسته‌ها گم می‌شود":"{}% of packets are lost","{}٪ سقف ترافیک ماهانه مصرف شد":"{}% of the monthly traffic limit used","،":",","، آخرین نسخه:":", latest version:","، اعتبار تا":", valid until","، تا":", until","، خاموش":", off","، میانگین {} ms، نوسان {} ms":", average {} ms, jitter {} ms","، نسخه‌ی":", version","، نسخه‌ی جدید:":", new version:","، پورت‌ها:":", ports:","؛ روی سرور مقابل هم پاک می‌شود.":"; it is removed on the other server too.","آخرین ارسال ناموفق بود: {}":"The last send failed: {}","آخرین استفاده":"Last used","آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.":"The last resort: data travels inside DNS queries. With a domain whose NS is the Foreign server, it also passes through the local DNS.","آخرین رویدادها":"Latest events","آخرین فعالیت":"Last activity","آخرین ورود":"Last sign-in","آخرین پشتیبان کامل نشد":"The last backup did not finish","آدرس":"URL","آدرس درست نیست:":"Invalid address:","آدرس رله درست نیست: IPv4 یک سرور سوم، حداکثر سه رله پشت هم":"Invalid relay address: the IPv4 of a third server, at most three relays in a row","آدرس سرویس":"Service URL","آدرس موضوع":"Topic URL","آدرس وب‌هوک":"Webhook URL","آدرس پایه:":"Base URL:","آدرس‌های یک نام دامنه":"Addresses of a domain name","آزمایشی":"Experimental","آماده":"Ready","آماده نیست":"Not ready","آپتایم ۲۴ ساعت":"24-hour uptime","آپتایم ۷ روز":"7-day uptime","آپدیت این سرور":"Update this server","آپدیت به {}":"Update to {}","آپدیت سرور مقابل":"Update the other server","آپدیت شروع شد؛ پنل حدود یک دقیقه‌ی دیگر دوباره باز می‌شود":"Update started; the panel opens again in about a minute","آپدیت هست":"update available","آیا یک پورت باز است و چقدر طول می‌کشد":"Whether a port is open and how long it takes","آی‌پی":"IP","آی‌پی رله را بنویسید؛ حداکثر سه رله با فاصله از هم":"Enter the relay IP; at most three relays, separated by spaces","آی‌پی سرور خارج (اختیاری)":"Foreign server IP (optional)","آی‌پی سرور خارج معتبر نیست":"The Foreign server IP is not valid","آی‌پی سرور رله":"Relay server IP","ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.":"Makes the start of the connection look like an HTTP request; lighter than WebSocket.","ابزار":"Tool","ابزار WireGuard نصب نشد؛ دستور apt-get install wireguard-tools را روی سرور بزنید":"The WireGuard tools were not installed; run apt-get install wireguard-tools on the server","ابزار دیگری در حال اجراست؛ چند ثانیه بعد دوباره بزنید":"Another tool is running; try again in a few seconds","ابزار شبکه":"Network tools","ابزار ناشناخته است":"Unknown tool","اتصال":"Connection","اتصال TCP داخل تانل":"TCP connection inside the tunnel","اتصال UDP داخل تانل":"UDP connection inside the tunnel","اتصال همه‌ی تانل‌ها چند ثانیه قطع می‌شود.":"All tunnels drop for a few seconds.","اتصال هم‌زمان زیاد.":"Many connections at the same time.","اتصال‌ها":"Connections","اتصال‌های آماده از سرور خارج. خود Backhaul در شلوغی آن را بیشتر می‌کند.":"Connections kept ready by the Foreign server. Backhaul itself adds more when busy.","اتصال‌های تازه الان به:":"New connections now go to:","اتصال‌های فعال":"Active connections","اتصال‌هایی که می‌توانند هم‌زمان منتظر بمانند.":"Connections that may wait at the same time.","اجرا":"Run","اجرا کنید:":"run:","اجرا کنید؛ تانل همین‌جا ظاهر می‌شود.":"server; the tunnel appears here.","اجرای تست کامل":"Run the full test","اجرای دوباره‌اش امن است: سرور را آپدیت و به پنل وصل می‌کند. پورت‌ها و نام تانل عوض نمی‌شوند.":"Running it again is safe: it updates the server and connects it to the panel. Ports and the tunnel name do not change.","ادامه":"Continue","ارتباط با پنل برقرار نشد.":"Could not reach the panel.","ارتباط با پنل قطع است":"The connection to the panel is lost","ارتباط با پنل قطع است؛ اطلاعات این صفحه مال {} است.":"The connection to the panel is lost; this page shows data from {}.","ارتباط سرور مقابل با پنل وسط تست قطع شد":"The other server lost the panel during the test","ارسال":"Upload","ارسال نشد: {}":"Not sent: {}","ارسال پیام آزمایشی":"Send a test message","از":"of","از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد.":"Slower than plain TCP, and the server's own SSH port cannot be used for it.","از آی‌پی {} با نام کاربری «{}»":"From IP {} with user name \"{}\"","از اندازه‌گیری‌های چند دقیقه‌ی گذشته حساب می‌شود.":"Calculated from the measurements of the last few minutes.","از تنظیمات پنل آپدیت کنید.":"Update from the panel settings.","از مخزن سیستم‌عامل":"From the system repository","از کجا":"From","استفاده":"Usage","اضافه می‌شود":"Will be added","اضطراری":"Emergency","اعتبار":"Validity","اعتبار تا":"Valid until","اعلانی نیست.":"No notifications.","اعلان‌ها":"Notifications","اعمال":"Apply","اعمال روی هر دو سرور":"Apply on both servers","افزودن":"Add","افزودن سرور":"Add server","افزودن سرور {}":"Add a {} server","افزودن پروتکل به فهرست...":"Add a protocol to the list...","افزودن پشتیبان":"Add backup","افزودن کاربر":"Add user","الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود.":"Its traffic pattern is well known and may be filtered on the path.","امتیاز سلامت":"Health score","امتیاز سلامت {}":"Health score {}","امروز {}":"Today {}","امنیت":"Security","امنیت اتصال":"Connection security","انتخاب {}":"Select {}","انتخاب اول چند بار پشت سر هم آزمایش شد و دوباره سالم است.":"The first choice was tested several times in a row and is healthy again.","انتقال":"Transport","انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.":"The loss-tolerant KCP transport, for paths that drop many packets.","انجام شد":"Done","اندازه":"Size","اندازه‌گیری جواب نداد؛ MTU تغییر نکرد":"Measuring failed; the MTU was not changed","اندازه‌گیری شروع شد":"Measuring started","اندازه‌گیری‌شده":"Measured","اندازه‌ی بسته (MTU)":"Packet size (MTU)","اندازه‌ی بسته و نسخه":"Packet size and version","اندازه‌ی هر قاب (بایت).":"Size of each frame (bytes).","انصراف":"Cancel","اول آی‌پی رله را بنویسید":"Enter the relay IP first","اول دستور اتصال را یک بار روی سرور مقابل اجرا کنید":"First run the join command once on the other server","اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید":"Update the other server from the \"Nodes\" page first","اول ماه بعد خودکار فعال می‌شود.":"It is enabled again on the first of next month.","اول یک سرور اضافه کنید.":"Add a server first.","اولویت انتخاب":"Selection priority","اپراتور":"Operator","اگر اسکن نشد، این کلید را دستی وارد کنید:":"If you cannot scan it, type this key:","اگر این را می‌بینید، این کانال کار می‌کند.":"If you see this, this channel works.","اگر تانل هنوز کار می‌کند، فقط مدیریت از راه دور قطع است.":"If the tunnel still works, only remote management is lost.","اگر تلگرام از ایران بسته باشد، پیام از سرور خارجِ وصل به پنل فرستاده می‌شود.":"If Telegram is blocked from Iran, the message is sent from a Foreign server connected to the panel.","اگر خالی باشد، سرور هنگام اجرای دستور خودش معرفی می‌شود.":"If empty, the server introduces itself when it runs the command.","اگر مسیر ایران به خارج بسته است ولی هر دو به یک سرور سوم وصل می‌شوند، تانل را از آن رد کنید. رله چیزی را باز نمی‌کند و ذخیره نمی‌کند.":"If the path from Iran to Foreign is blocked but both can reach a third server, pass the tunnel through it. The relay opens and stores nothing.","اگر مسیر پروتکل فعلی بسته شد، عوضش کن":"If the current protocol's path is blocked, replace it","اگر هشدار هنوز هست، صفحه را ببندید و دوباره باز کنید.":"If the warning is still there, close the page and open it again.","ایران":"Iran","ایران به خارج":"Iran to Foreign","ایران به خارج وصل شود":"Iran connects to Foreign","ایران ←":"Iran ←","ایمیل":"Email","این آدرس مجاز نیست":"This address is not allowed","این آدرس‌ها هیچ‌وقت وصل نمی‌شوند.":"These addresses can never connect.","این بررسی حدود ۱۵ ثانیه طول می‌کشد.":"This check takes about 15 seconds.","این تانل از رله‌ی {} می‌گذرد: روشن بودن رله و دستور mdtun relay-list روی آن را هم بررسی کنید.":"This tunnel goes through relay {}: also check that the relay is on, with mdtun relay-list on it.","این تانل از پنل سرور مستر مدیریت می‌شود":"This tunnel is managed from the master server's panel","این تانل از پنل سرور مستر مدیریت می‌شود.":"This tunnel is managed from the master server's panel.","این تست فقط از همین سرور انجام شد. برای تست سرعت، UDP و مسیر کاربر، دستور اتصال را یک بار روی سرور مقابل اجرا کنید.":"This test ran from this server only. For speed, UDP and the user path, run the join command once on the other server.","این تنظیمات فقط برای تانل‌های Backhaul است":"These settings are only for Backhaul tunnels","این دستور را روی سرور {} با دسترسی root اجرا کنید:":"Run this command on the {} server as root:","این سرور":"This server","این سرور (پنل)":"This server (panel)","این سرور {} و سرور {} {} است؛ نود باید خودکار هماهنگ شود.{}":"This server is {} and server {} is {}; the node should follow automatically.{}","این سرور اینترنت دارد ولی آی‌پی مقابل جواب نمی‌دهد: سرور خاموش است، آی‌پی فیلتر شده، یا پینگ آن بسته است.":"This server has internet but the other IP does not answer: the server is off, the IP is filtered, or its ping is blocked.","این سرور باید چند ثانیه از اینترنت در دسترس و آزاد باشد. آدرس سرور در فهرست عمومی گواهی‌ها ثبت می‌شود؛ مسیر مخفی پنل نه.":"must be free and reachable from the internet for a few seconds. The server address is listed in the public certificate logs; the panel's secret path is not.","این سرور به مرجع گواهی (Let's Encrypt) نمی‌رسد: {}":"This server cannot reach the certificate authority (Let's Encrypt): {}","این سرور به پنل گزارش نمی‌دهد":"This server does not report to the panel","این فایل از روی سرور پاک می‌شود.":"This file is removed from the server.","این فایل رمزدار است؛ رمز آن را وارد کنید":"This file is encrypted; enter its password","این فایل پشتیبان SUTAW نیست":"This is not a SUTAW backup file","این فایل پشتیبان نیست":"This file is not a backup","این فهرست مربوط به همین سرور است. نسخه‌ی GOST، Backhaul، Xray و udp2raw ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و":"This list is for this server only. The GOST, Backhaul, Xray and udp2raw versions are fixed and only a file with the same SHA-256 is accepted. Installing without GitHub access: copy the file to the server and run","این ماه":"This month","این ماه، به تفکیک تانل":"This month, by tunnel","این مرجع برای آی‌پی گواهی نمی‌دهد":"This authority does not issue certificates for IPs","این مرجع روش بررسی لازم را ندارد":"This authority does not offer the needed check","این نام کاربری وجود دارد":"This user name exists","این وضعیت از":"In this state since","این پشتیبان از سروری با آی‌پی {} گرفته شده است؛ سرورهای مقابل باید دوباره وصل شوند.":"This backup was taken from a server with IP {}; the other servers must be connected again.","این پشتیبان از نسخه‌ی جدیدتر {} است؛ اول این سرور را آپدیت کنید.":"This backup is from a newer version {}; update this server first.","این پشتیبان برای سرور ایران است، نه خارج":"This backup is for an Iran server, not a Foreign one","این پشتیبان برای سرور خارج است، نه ایران":"This backup is for a Foreign server, not an Iran one","این پشتیبان پیدا نشد":"This backup was not found","این پورت برای SSH، پنل یا استثناها رزرو است: {}":"This port is reserved for SSH, the panel or the exclusions: {}","این کاربر پیدا نشد":"This user was not found","این کانال پیدا نشد":"This channel was not found","این کد فقط برای همان سرور است و اجرای دوباره‌اش امن است.":"This code is only for that server, and running it again is safe.","این کدهای بازیابی را همین حالا جای امن نگه دارید؛ دیگر نشان داده نمی‌شوند. اگر گوشی گم شد، هر کد یک بار به جای کد برنامه کار می‌کند.":"Keep these recovery codes somewhere safe now; they are not shown again. If you lose your phone, each code works once instead of the app code.","این گواهی منقضی شده است":"This certificate has expired","اینترنت بین‌الملل سرور {} احتمالاً قطع است":"The {} server's international internet is probably down","با تنظیمات تازه تانل جواب نداد؛ تنظیمات قبلی برگشت":"The tunnel did not answer with the new settings; the old ones are back","با دسترسی root اجرا کنید:":"run as root:","با ذخیره، همه‌ی تانل‌ها چند لحظه دوباره راه‌اندازی می‌شوند.":"Saving restarts all tunnels for a moment.","با ساختن تانل، تانل‌های دیگر چند ثانیه دوباره راه‌اندازی می‌شوند.":"Creating a tunnel restarts the other tunnels for a few seconds.","با فاصله جدا کنید:":"Separate with spaces:","با هر سرویس سازگار با S3 کار می‌کند. رمز فایل‌ها باید روشن باشد.":"Works with any S3-compatible service. File encryption must be on.","با هشدار":"With warnings","با همین سرور":"Including this server","با وصل شدن اولین سرور، ترافیک اینجا می‌آید.":"Traffic appears here once the first server connects.","بار پردازنده":"CPU load","بازه،":"a range,","بازگشت":"Return","بازیابی":"Recovery","بازیابی از فایل":"Restore from file","بازیابی شد":"Restored","باطل کردن":"Revoke","باطل کردن توکن":"Revoke token","بالاتر":"Move up","باکت":"Bucket","بخشی از سیستم‌عامل":"Part of the operating system","بخش‌های تانل":"Tunnel sections","بخش‌های تنظیمات":"Settings sections","بخش‌های پنل":"Panel sections","بدترین سلامت اول":"Worst health first","بدون تغییر":"Unchanged","بدون رمز":"No password","بدون رمزنگاری":"No encryption","بدون سقف":"No limit","بدون قطعی":"No outages","بدون پاسخ":"No reply","بدون پشتیبان":"No backup","بدون گزارش":"Not reporting","بر اساس آی‌پی کاربر":"By user IP","برای":"For","برای UDP معنی ندارد":"Not meaningful for UDP","برای این آی‌پی از قبل تانل وجود دارد":"A tunnel for this IP already exists","برای این کار یک تانل دیگر به سرور خارج دوم بسازید.":"For this, create another tunnel to a second Foreign server.","برای تست، دستور اتصال را یک بار روی آن اجرا کنید.":"To test, run the join command once on it.","برای تشخیص دقیق و تغییر خودکار نوع تانل، دستور اتصال این تانل را یک بار روی سرور مقابل اجرا کنید.":"For an exact diagnosis and automatic switching, run this tunnel's join command once on the other server.","برای فرستادن پشتیبان به بیرون از سرور، اول رمز پشتیبان را تعیین کنید":"To send backups off this server, set a backup password first","برای مقایسه، سرور مقابل باید به پنل وصل باشد؛ دستور اتصال را یک بار روی آن اجرا کنید":"To compare, the other server must be connected to the panel; run the join command once on it","برای وقتی که مسیرهای معمول فیلتر شده‌اند":"For when the usual routes are filtered","برای گرفتن گواهی، پورت 80 یا 443 این سرور باید چند ثانیه آزاد باشد. الان هر دو دست تانل یا برنامه‌ی دیگری است":"To get a certificate, port 80 or 443 of this server must be free for a few seconds. Both are now held by the tunnel or another program","بررسی":"Review","بررسی دوباره":"Check again","بررسی شد":"Checked","بررسی نسخه‌ی جدید":"Check for a new version","بررسی و رفع":"Diagnose and fix","برنامه و رمز":"Schedule and password","برنامه‌ای که از «{}» استفاده می‌کند دیگر به پنل دسترسی ندارد.":"The program that uses \"{}\" will lose access to the panel.","برنامه‌ای گوش نمی‌دهد":"No program is listening","برگشت به مسیر مستقیم":"Back to the direct route","برگشت به پروتکل اصلی":"Return to the primary protocol","برگشت به گواهی خودامضا":"Back to the self-signed certificate","بزرگ‌تر":"Zoom in","بزرگ‌ترین بسته‌ای که سالم می‌رسد":"The largest packet that arrives whole","بزرگ‌ترین بسته‌ای که سالم می‌رسد: {} بایت":"Largest packet that arrives whole: {} bytes","بسازید، یک پیام به آن بدهید و شناسه‌ی خودتان را از":", send it a message and get your id from","بستن":"Close","بسته به تنظیمات":"Depends on settings","بسته‌ها به سرور {} می‌رسند ولی مسیر برگشت بسته است. نوع تانل باید عوض شود.":"Packets reach the {} server but the way back is blocked. The tunnel type must be changed.","بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد":"Packets flow but ping inside the tunnel gets no answer","بسته‌های {} از {} به {} نمی‌رسند":"{} packets do not get from {} to {}","بسته‌های کوچک بدون مکث فرستاده می‌شوند.":"Small packets are sent without delay.","بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد.":"Very slow and not encrypted. Port 53 of the listening server must be free and open from outside.","بعد از ذخیره، این کاربر باید دوباره وارد شود.":"After saving, this user has to sign in again.","بعد از رمز، کد برنامه‌ی گوشی هم پرسیده می‌شود. کد بازیابی باقی‌مانده:":"After the password, the code from your phone app is also asked. Recovery codes left:","بعداً با یک کلیک عوض می‌شود، و اگر این پروتکل در مسیر بسته شود پنل خودش پروتکل دیگری را آزمایش و جایگزین می‌کند.":"You can change it later with one click, and if this protocol gets blocked the panel tests another one and switches by itself.","بله":"Yes","به ایران":"To Iran","به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد.":"Needs UDP to be open and uses a lot of CPU.","به ترتیب نام":"By name","به جز تلگرام، کانالی ساخته نشده است.":"No channel other than Telegram yet.","به خارج":"To Foreign","به پورت {} وصل نشد":"Could not connect to port {}","بگیرید.":".","بیشتر":"More","بیشتر از حدی که در هشدارها تعیین شده است.":"Above the limit set in the alerts.","بیشترین تاخیر اول":"Highest latency first","بیشترین سرعت":"Maximum speed","بیشترین سرعت، بدون رمزنگاری":"Fastest, not encrypted","بیشترین پایداری":"Maximum stability","بیننده":"Viewer","بیننده فقط می‌بیند. اپراتور تست و توقف و تغییر پروتکل هم دارد. مدیر تانل و پورت و هشدار را هم مدیریت می‌کند. کاربران، توکن‌ها و پشتیبان فقط با مالک است.":"A viewer only looks. An operator can also test, stop and change protocols. An admin also manages tunnels, ports and alerts. Users, tokens and backups belong to the owner only.","تأخیر زیاد؛ Buffer بزرگ‌تر و حافظه‌ی بیشتر.":"High latency; bigger buffers and more memory.","تأخیر، نوسان و گم شدن بسته (ده بسته)":"Delay, jitter and packet loss (ten packets)","تأیید":"Confirm","تا":"to","تاخیر":"Latency","تاخیر بیشتر از (ms)":"Latency above (ms)","تاخیر بیشتر از معمول":"Latency above normal","تاخیر زیاد":"High latency","تاخیر ۷ روز گذشته":"Latency over the last 7 days","تانل":"Tunnel","تانل UDP با سربرگ GUE؛ جایگزین FOU.":"A UDP tunnel with a GUE header; an alternative to FOU.","تانل {}":"Tunnel {}","تانل {}٪ بسته‌ها را گم می‌کند":"The tunnel loses {}% of packets","تانل «{}» دوباره وصل شد":"Tunnel \"{}\" is up again","تانل «{}» قطع شد":"Tunnel \"{}\" went down","تانل «{}» هنوز قطع است":"Tunnel \"{}\" is still down","تانل «{}» و تاریخچه‌اش حذف می‌شود{}":"Tunnel \"{}\" and its history will be deleted{}","تانل «{}»: {}":"Tunnel \"{}\": {}","تانل «{}»: {}٪ بسته‌ها گم می‌شود":"Tunnel \"{}\": {}% of packets are lost","تانل «{}»: تاخیر {} میلی‌ثانیه است":"Tunnel \"{}\": latency is {} ms","تانل «{}»: سرویس پورت {} روی سرور خارج متوقف شده است":"Tunnel \"{}\": the service of port {} on the Foreign server stopped","تانل اصلی وسط آزمایش قطع شد":"The main tunnel dropped during the test","تانل با {} وصل است":"The tunnel is connected to {}","تانل باید آنلاین باشد":"The tunnel must be online","تانل برای اولین بار وصل شد":"The tunnel connected for the first time","تانل به خاطر پر شدن سقف ترافیک متوقف شد":"The tunnel was stopped because the traffic limit is reached","تانل جواب نمی‌دهد.":"The tunnel does not answer.","تانل جواب نمی‌دهد؛ در حال پیدا کردن علت...":"The tunnel does not answer; looking for the cause...","تانل حذف شد":"Tunnel deleted","تانل خودش دوباره وصل شد":"The tunnel reconnected by itself","تانل دستی فعال شد":"Tunnel enabled by hand","تانل دستی متوقف شد":"Tunnel stopped by hand","تانل دوباره فعال شد":"The tunnel is enabled again","تانل دیگر از رله عبور نمی‌کند.":"The tunnel no longer goes through a relay.","تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.":"Check the tunnel separately; the program itself (for example xray) is not listening.","تانل را متوقف کن":"Stop the tunnel","تانل روی سرور {} بالا نیست":"The tunnel is not up on the {} server","تانل روی سرور ساخته شده":"Tunnel created on the server","تانل روی همین سرور ({}) بالا نیست":"The tunnel is not up on this server ({})","تانل سالم است":"The tunnel is healthy","تانل فعال شد":"Tunnel enabled","تانل قبلی {}٪ بسته‌ها را گم می‌کرد.":"The previous tunnel lost {}% of packets.","تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد.":"The previous tunnel was down; the new route was tested before switching.","تانل قطع شد":"The tunnel went down","تانل کار می‌کند، ولی موارد زرد را ببینید":"The tunnel works, but look at the yellow items","تانل کار نمی‌کند":"The tunnel does not work","تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.":"A kernel tunnel over UDP with one steady flow; the first choice when GRE is blocked.","تانلی با این فیلتر پیدا نشد.":"No tunnel matches this filter.","تانلی وجود ندارد.":"There are no tunnels.","تانل‌ها":"Tunnels","تانل‌ها فعال شدند":"Tunnels enabled","تانل‌ها چند ثانیه دوباره راه‌اندازی می‌شوند. اگر تانل جواب ندهد، تنظیمات قبلی برمی‌گردد.":"Tunnels restart for a few seconds. If the tunnel does not answer, the previous settings come back.","تانل‌ها، پورت‌ها، کلیدهای تانل و تنظیمات هشدار داخل فایل است. کاربران، رمزها و توکن‌های پنل داخلش نیست.":"The file holds tunnels, ports, tunnel keys and alert settings. Panel users, passwords and tokens are not in it.","تانل‌های سالم":"Healthy tunnels","تحلیل":"Analysis","ترافیک":"Traffic","ترافیک زنده":"Live traffic","ترافیک لحظه‌ای":"Current traffic","ترافیک و تاخیر":"Traffic and latency","ترافیک پورت‌های این تانل تا فعال کردن دوباره قطع می‌شود.":"Traffic on this tunnel's ports stops until you enable it again.","ترافیک پورت‌های این تانل‌ها تا فعال کردن دوباره قطع می‌شود.":"Traffic on these tunnels' ports stops until you enable them again.","ترتیب":"Sort","ترتیب آزمایش در قطعی":"Order of tests during an outage","ترتیب پشتیبان‌ها":"Backup order","تست":"Test","تست {}":"Test {}","تست با هشدار":"Passed with warnings","تست بیش از حد طول کشید":"The test took too long","تست تانل":"Tunnel test","تست تک‌تک پروتکل‌ها":"Test protocols one by one","تست دوباره":"Test again","تست سالم":"Test passed","تست ناموفق":"Test failed","تست همه ({})":"Test all ({})","تست و آماده‌سازی":"Test and prepare","تست پروتکل‌ها":"Protocol tests","تست پروتکل‌ها روی {}":"Test protocols on {}","تست کامل":"Full test","تست کامل {}":"Full test of {}","تست کامل نشد":"The test did not finish","تست کامل، پیدا کردن دقیق علت قطعی، مقایسه‌ی پروتکل‌ها و تغییر خودکار به این ارتباط نیاز دارند.":"The full test, finding the exact cause of an outage, comparing protocols and automatic switching need this link.","تست‌های قبلی":"Earlier tests","تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.":"A good balance of speed and security; encryption is done in the kernel.","تعداد اتصال، نه کاربر":"Connections, not users","تعداد زیاد اتصال کوتاه؛ چند Stream روی هر اتصال.":"Many short connections; several streams on each connection.","تعداد نگه‌داری":"Number to keep","تغییر این بخش سطح دسترسی مدیر می‌خواهد.":"Changing this part needs the admin role.","تغییر به {}":"Change to {}","تغییر حالت روشن و تاریک":"Switch light and dark","تغییر خودکار":"Automatic switch","تغییر خودکار به مسیر پشتیبان":"Automatic switch to a backup route","تغییر خودکار به پشتیبان":"Automatic switch to a backup","تغییر خودکار در ۷ روز":"Automatic switches in 7 days","تغییر رمز":"Change password","تغییر می‌کند":"Will change","تغییر پروتکل":"Change protocol","تلاش زیاد بود؛ ۵ دقیقه صبر کنید.":"Too many attempts; wait 5 minutes.","تلگرام در دسترس نیست":"Telegram is not reachable","تمام شده":"Expired","تمام‌صفحه":"Full screen","تمدید گواهی {} نشد":"Renewing the certificate {} failed","تنظیم":"Setting","تنظیم Prometheus:":"Prometheus settings:","تنظیم به {} برگشت.":"The setting went back to {}.","تنظیم به مسیر قبلی برگشت.":"The setting went back to the previous route.","تنظیم توزیع بار درست نیست":"The load balancing setting is not valid","تنظیم خودکار MTU":"Set MTU automatically","تنظیم مسیر پشتیبان درست نیست":"The backup route setting is not valid","تنظیمات":"Settings","تنظیمات Backhaul":"Backhaul settings","تنظیمات Backhaul عوض شد":"Backhaul settings changed","تنظیمات S3 کامل یا درست نیست":"The S3 settings are incomplete or wrong","تنظیمات از فایل پشتیبان برگردانده شد":"Settings restored from a backup file","تنظیمات درست نیست":"The settings are not valid","تنظیمات پیشرفته":"Advanced settings","توزیع بار":"Load balancing","توزیع بار تنظیم شد":"Load balancing set","توزیع بار خاموش شد":"Load balancing turned off","توزیع بار روی سرور ایران تنظیم می‌شود":"Load balancing is set on the Iran server","توزیع بار و سرور پشتیبان":"Load balancing and backup server","توقف":"Stop","توقف {} تانل":"Stop {} tunnels","توقف تانل":"Stop tunnel","توپولوژی":"Topology","توپولوژی شبکه":"Network topology","توکن (اختیاری)":"Token (optional)","توکن تازه":"New token","توکن ربات":"Bot token","توکن ربات درست نیست":"The bot token is not valid","توکن‌ها":"Tokens","ثبت نشده":"No data","جایگزین VXLAN با سربرگ متفاوت.":"An alternative to VXLAN with a different header.","جدول":"Table","جدول اتصال‌ها":"Connection table","جستجو":"Search","جستجو در تانل‌ها":"Search tunnels","جستجو در رویدادها":"Search events","جستجو و فرمان":"Search and commands","جمع کردن منو":"Collapse menu","جهت اتصال درست نیست":"The connection direction is not valid","جواب مرجع گواهی قابل فهم نبود: {}":"The certificate authority's answer could not be understood: {}","جواب نداد؛ این پروتکل در مسیر باز نیست":"No answer; this protocol is blocked on the path","جواب‌های {} از {} به {} برنمی‌گردند":"{} replies do not come back from {} to {}","جیتر":"Jitter","حافظه":"Memory","حافظه بیشتر از (٪)":"Memory above (%)","حافظه‌ی دریافت هر اتصال (بایت).":"Receive memory of each connection (bytes).","حافظه‌ی سرور {}٪ پر است":"The server's memory is {}% full","حافظه‌ی هر Stream (بایت). روی مسیر دور، عدد بزرگ‌تر سرعت هر اتصال را بیشتر می‌کند.":"Memory of each stream (bytes). On a long path a larger number makes each connection faster.","حتی اگر رمز لو برود، بدون گوشی شما نمی‌شود وارد شد. با Google Authenticator، Aegis و برنامه‌های مشابه کار می‌کند.":"Even if the password leaks, nobody can sign in without your phone. Works with Google Authenticator, Aegis and similar apps.","حتی بسته‌ی کوچک جواب نداد؛ اول Ping را امتحان کنید":"Even a small packet got no answer; try Ping first","حد گم شدن بسته برای تغییر (٪)":"Packet loss limit for switching (%)","حداقل یک تانل دیگر را انتخاب کنید":"Select at least one other tunnel","حداقل یک نوع تانل انتخاب کنید":"Select at least one tunnel type","حداکثر Stream روی هر اتصال. عدد بزرگ یعنی گم شدن یک بسته، Streamهای بیشتری را معطل می‌کند.":"Most streams per connection. A large number means one lost packet holds back more streams.","حداکثر ۲۰ کانال":"At most 20 channels","حداکثر ۶۴ آدرس در هر فهرست":"At most 64 addresses per list","حذف":"Delete","حذف {}":"Delete {}","حذف از فهرست":"Remove from list","حذف تانل":"Delete tunnel","حذف فایل":"Delete file","حذف می‌شود":"Will be removed","حذف پشتیبان":"Delete backup","حذف کاربر":"Delete user","حذف کانال":"Delete channel","خارج":"Foreign","خارج به ایران":"Foreign to Iran","خارج به ایران وصل شود":"Foreign connects to Iran","خالی بماند، گواهی برای آی‌پی همین سرور گرفته می‌شود. دامنه باید به همین آی‌پی وصل باشد.":"Leave empty to get a certificate for this server's IP. A domain must point to this IP.","خالی یعنی همه. در هر خط یک آی‌پی یا بازه.":"Empty means everyone. One IP or range per line.","خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند.":"Empty: directly to port 53 of the other server. With a domain: its NS record must point to the listening server.","خاموش":"Off","خاموش شدن سرویس پشت پورت":"The service behind a port stops","خاموش کردن":"Turn off","خاموش کردن توزیع بار":"Turn off load balancing","خاموش کردن ورود دومرحله‌ای (گوشی گم شده)":"Turn off two-step login (lost phone)","خاموش کن":"Turn off","خانه‌ی خالی یعنی مقدار پروفایل. فقط پارامترهایی که این ترنسپورت می‌خواند فعال‌اند.":"An empty box means the profile value. Only the parameters this transport reads are enabled.","خروج":"Sign out","خروج از بقیه‌ی دستگاه‌های من":"Sign out my other devices","خروج از پنل":"Sign out of the panel","خروجی CSV":"Export CSV","خطا":"Error","خطا {}":"Error {}","خطای ناشناخته":"Unknown error","خطای نود: {}":"Node error: {}","خطای پشتیبان‌گیری":"Backup error","خودامضا":"Self-signed","خودکار":"Automatic","خودکار: پنل بر اساس اولویت بالا و آخرین مقایسه انتخاب می‌کند.":"Automatic: the panel chooses from the priority above and the last comparison.","خیر":"No","داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.":"Inside HTTP/2 over TLS, like today's websites. Try port 443.","داخل TLS، وب‌سوکت، QUIC و KCP":"Inside TLS, WebSocket, QUIC and KCP","داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.":"Inside ping packets; when TCP and UDP are blocked but ping gets through.","داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.":"Inside an SSH connection, which is usually left open for managing servers.","داده‌ای بین {} و {} روی {} رد نمی‌شود":"No data passes between {} and {} on {}","داده‌ای نیست":"No data","داده‌ها در مسیر رمز می‌شوند":"Data is encrypted on the way","دارای اختلال":"Degraded","دارد":"Yes","داشبورد":"Dashboard","دامنه (اختیاری)":"Domain (optional)","دامنه درست نیست":"The domain is not valid","دامنه‌ی DNS (اختیاری)":"DNS domain (optional)","دانلود":"Download","در این بازه ترافیکی ثبت نشده است.":"No traffic was recorded in this period.","در حال آزمایش {} در کنار {}...":"Testing {} beside {}...","در حال آماده کردن دو سرور...":"Preparing both servers...","در حال اجرا… (حداکثر حدود نیم دقیقه)":"Running… (up to about half a minute)","در حال اندازه‌گیری بزرگ‌ترین بسته‌ی سالم...":"Measuring the largest packet that gets through...","در حال بررسی":"Checking","در حال بررسی مرحله‌ی بعد...":"Checking the next step...","در حال بررسی هسته‌ها…":"Checking the cores…","در حال بررسی یا تغییر":"Checking or changing","در حال تست...":"Testing...","در حال تغییر":"Changing","در حال تغییر از {} به {}...":"Changing from {} to {}...","در حال تغییر مسیر روی دو سرور...":"Changing the route on both servers...","در حال تغییر هر دو سرور به {}...":"Changing both servers to {}...","در حال تماس با Let's Encrypt":"Contacting Let's Encrypt","در حال شروع":"Starting","در حال نصب نیازهای {} روی دو سرور...":"Installing what {} needs on both servers...","در حال پیدا کردن علت...":"Looking for the cause...","در حال گرفتن گواهی":"Getting the certificate","در دسترس بودن سرور مقابل":"Other server reachable","در دسترس نیست":"Unreachable","در صف":"Queued","در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد.":"Runs in user space and uses more CPU.","در هر جهت.":"in each direction.","درخواست درست نیست":"Invalid request","دریافت":"Download","دریافت و ارسال":"Download and upload","دسترسی":"Access","دستور آپدیت فرستاده شد":"Update command sent","دستور اتصال":"Join command","دستور اتصال را بسازید و روی سرور":"Create a join command and run it on the","دستور اتصال سرور خارج":"Foreign server join command","دستی":"Manual","دعوت لغو شد":"Invitation revoked","دوباره":"again","دوباره وارد شوید":"Sign in again","دومرحله‌ای":"Two-step","دیسک":"Disk","دیسکورد":"Discord","دیگر به «{}» هشداری فرستاده نمی‌شود.":"No more alerts will be sent to \"{}\".","ذخیره":"Save","ذخیره شد":"Saved","ذخیره شده":"Saved","ذخیره شده؛ برای تغییر وارد کنید":"Saved; type to change","ذخیره‌ی پورت‌ها":"Save ports","را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.":"run it and choose option 3 or 4.","را بزنید.":".","را بزنید؛ اگر وصل نشد، با «افزودن سرور» یک دستور اتصال تازه بسازید و آنجا اجرا کنید.":"; if it does not connect, create a new join command with \"Add server\" and run it there.","رابط شبکه":"Network interface","ربات را از":"Create a bot with","رتبه‌بندی بر اساس":"Ranked by","رد شد":"Refused","رفتن به تغییر پروتکل":"Go to change protocol","رله فقط وقتی پنل روی سرور ایران است":"Relays work only when the panel is on the Iran server","رمز":"Password","رمز (حداقل ۱۰ حرف)":"Password (at least 10 characters)","رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است.":"No TLS encryption, so the WebSocket content can be inspected.","رمز ایمیل بدون TLS فرستاده نمی‌شود؛ ssl یا starttls را انتخاب کنید":"The email password is not sent without TLS; choose ssl or starttls","رمز جدید":"New password","رمز جدید (حداقل ۱۰ حرف)":"New password (at least 10 characters)","رمز حداقل ۱۰ حرف و متنوع باشد":"The password needs at least 10 characters with some variety","رمز را بردار و فایل‌های بعدی را بدون رمز ذخیره کن":"Remove the password and save later files without one","رمز را جای دیگری هم نگه دارید. اگر این سرور از دست برود، فایل رمزدار بدون آن باز نمی‌شود.":"Keep the password somewhere else too. If this server is lost, an encrypted file cannot be opened without it.","رمز را فراموش کرده‌اید؟ روی سرور":"Forgot the password? On the server","رمز عبور":"Password","رمز عوض شد؛ دوباره وارد شوید":"Password changed; sign in again","رمز فایل پشتیبان":"Backup file password","رمز فایل پشتیبان درست نیست":"The backup password is wrong","رمز فایل پشتیبان درست نیست یا فایل تغییر کرده است":"The backup password is wrong or the file was changed","رمز فایل‌ها (حداقل ۱۲ حرف)":"File password (at least 12 characters)","رمز فعلی":"Current password","رمز فعلی درست نیست":"The current password is wrong","رمز ورود":"Password","رمز پشتیبان حداقل ۱۲ حرف باشد":"The backup password needs at least 12 characters","رمزدار":"Encrypted","رمزنگاری":"Encryption","رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.":"TLS encryption with a tls-crypt cover; when WireGuard is filtered.","رمزنگاری ندارد و TUN/آی‌پی داخلی نمی‌سازد.":"No encryption, and no TUN or inner IP.","رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند.":"No encryption, and some data centres drop protocol 4.","رمزنگاری ندارد و به باز بودن UDP نیاز دارد.":"No encryption, and needs UDP to be open.","رمزنگاری ندارد و روی بعضی مسیرها فیلتر است.":"No encryption, and filtered on some paths.","رمزنگاری ندارد و ماژول fou کرنل را لازم دارد.":"No encryption, and needs the kernel's fou module.","رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند.":"No encryption; its source port changes and some firewalls refuse it.","رمزنگاری پشتیبان انجام نشد":"Encrypting the backup failed","رمزنگاری‌شده":"Encrypted","روش":"Method","روشن":"On","روشن از":"Up since","روشن کردن":"Turn on","روی TCP است و با گم شدن بسته افت سرعت دارد.":"It runs over TCP and slows down when packets are lost.","روی رله‌ی":"On relay","روی سرور":"On server","روی سرور ایران":"On the Iran server, press","روی سرور خارج اجرا کنید":"Run on the Foreign server","روی سرور مقابل خودکار نصب می‌شود":"Installed automatically on the other server","روی هر خط یا سرور بزنید؛ سرورها را بکشید تا جابه‌جا شوند.":"Click a line or server; drag servers to move them.","روی پشتیبان کار می‌کند و بازگشت خودکار خاموش است.":"Running on a backup, and automatic return is off.","روی پشتیبان کار می‌کند؛ پروتکل اصلی مرتب آزمایش می‌شود.":"Running on a backup; the primary protocol is tested regularly.","رویدادها":"Events","رویدادهای این تانل":"Events of this tunnel","رویدادی با این فیلتر پیدا نشد.":"No event matches this filter.","رویدادی ثبت نشده است.":"No events recorded.","ری‌استارت":"Restart","ری‌استارت تانل‌ها":"Restart the tunnels","ری‌استارت همه‌ی تانل‌ها":"Restart all tunnels","زمان":"Time","زمان اتصال":"Connect time","ساخت توکن":"Create token","ساخت دستور اتصال":"Create join command","ساخته نشده":"Not created","ساخته‌ی MDJE":"Made by MDJE","ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.":"The simplest way over TCP with the least overhead, when UDP is blocked.","ساعت (به وقت سرور)":"Hour (server time)","ساعت سکوت":"Quiet hours","ساعت یا تعداد نگه‌داری درست نیست":"The hour or the number to keep is not valid","سالم":"Healthy","سبک":"Light","سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.":"The lightest tunnel; when GRE is blocked but protocol 4 is open.","سربار بیشتری از TLS ساده دارد.":"More overhead than plain TLS.","سربار هر بسته":"Overhead per packet","سربار و تاخیر بیشتری دارد.":"More overhead and latency.","سربار و مصرف CPU بیشتر از TLS ساده.":"More overhead and CPU than plain TLS.","سرعت از ایران به خارج":"Speed from Iran to Foreign","سرعت از خارج به ایران":"Speed from Foreign to Iran","سرعت بالا":"High speed","سرعت به ایران":"Speed to Iran","سرعت لحظه‌ای":"Speed now","سرور SMTP":"SMTP server","سرور {}":"Server {}","سرور {} ({}) در دسترس نیست":"Server {} ({}) is not reachable","سرور {} باید به پورت {} سرور {} وصل شود. یا این پورت در مسیر فیلتر است، یا فایروال دیتاسنتر آن را بسته است.":"The {} server must connect to port {} of the {} server. Either this port is filtered on the path or the data centre firewall blocks it.","سرور {} روشن است ولی تانل {} جواب نمی‌دهد":"The {} server is on but tunnel {} does not answer","سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است.":"The server used to report to the panel but no longer does; its tunnel service has probably stopped or the server restarted.","سرور جدید":"New server","سرور خارج به پنل وصل نیست، پس مسیر آن را خودتان تنظیم کنید:":"The Foreign server is not connected to the panel, so set its route yourself:","سرور خارج به پنل وصل نیست؛ بعد از این باید یک دستور هم روی آن اجرا کنید.":"The Foreign server is not connected to the panel; after this you must run one command on it too.","سرور قوی و پهنای باند زیاد.":"Strong server and plenty of bandwidth.","سرور مقابل از {} پشتیبانی نمی‌کند":"The other server does not support {}","سرور مقابل باید با دستور mdtun via هماهنگ شود.":"Bring the other server in line with mdtun via.","سرور مقابل باید با دستور اتصال هماهنگ شود.":"Bring the other server in line with the join command.","سرور مقابل بدون توضیح رد کرد":"The other server refused without an explanation","سرور مقابل به پنل وصل نیست":"The other server is not connected to the panel","سرور مقابل به پنل وصل نیست، پس تغییر خودکار ممکن نیست.":"The other server is not connected to the panel, so automatic switching is not possible.","سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.":"The other server is not connected to the panel; after the change you must run the join command on it too, and the tunnel is down until then.","سرور مقابل به پنل وصل نیست؛ تنظیمات آن طرف عوض نمی‌شود و تانل ممکن است قطع شود.":"The other server is not connected to the panel; its settings do not change and the tunnel may go down.","سرور مقابل روشن و به پنل وصل است؛ دستور ساخت دوباره‌ی تانل برایش فرستاده شد.":"The other server is on and connected to the panel; it was told to create the tunnel again.","سرور مقابل پشتیبانی نمی‌کند":"The other server does not support it","سرور مقابل:":"Other server:","سرور مقابلِ {}":"Other server of {}","سرورها":"Servers","سرورهای مقابل را از صفحه‌ی «نودها» آپدیت کنید.":"Update the other servers from the \"Nodes\" page.","سرویس":"Service","سرویس تانل":"Tunnel service","سرویس خاموش":"Service not listening","سرویس فعال":"Service active","سرویس متوقف":"Service stopped","سرویس مقصد":"Target service","سرویس پورت {} دوباره بالا آمد":"The service of port {} is running again","سرویس پورت {} روی سرور خارج بالا نیست":"The service of port {} on the Foreign server is not running","سطح دسترسی":"Access level","سطح دسترسی درست نیست":"The access level is not valid","سطح دسترسی شما برای این کار کافی نیست":"Your access level does not allow this","سقف":"Limit","سقف ترافیک":"Traffic limit","سقف ترافیک درست نیست":"The traffic limit is not valid","سقف ماهانه (GB)":"Monthly limit (GB)","سقف: {} GB":"Limit: {} GB","سلامت":"Health","سلامت شبکه":"Network health","سهم":"Weight","سورس":"Source","سیستم":"System","سیستم‌عامل":"Operating system","شبکه":"Network","شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.":"Looks like cloud service traffic (gRPC) over TLS.","شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.":"Looks like plain web traffic (HTTP). For paths where only the web is open; try port 80.","شروع تست":"Start test","شروع‌کننده‌ی اتصال":"Side that opens the connection","شماره‌ی پورت درست نیست":"The port number is not valid","شناسه چت درست نیست؛ عدد یا @channel باشد":"The chat id is not valid; use a number or @channel","شناسه‌ی چت":"Chat id","صفحه":"Page","صفر یعنی بدون یادآوری":"0 means no reminder","صفر یعنی خاموش":"0 means off","ضربان کانال کنترل.":"Heartbeat of the control channel.","ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.":"Looks like a TLS handshake without a certificate; when real TLS is blocked or tampered with.","عبور TCP و UDP":"Carries TCP and UDP","عبور از رله":"Through relay","عدد کنار هر سرور سهم آن است. سروری که جواب ندهد تا برگشتنش کنار گذاشته می‌شود؛ اتصال‌های باز روی همان سرور قبلی می‌مانند.":"The number beside each server is its weight. A server that does not answer is left out until it returns; open connections stay on the server they started on.","علت قطعی، تغییر پروتکل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود.":"The cause of an outage, protocol changes, traffic limits and stopped services are sent too.","عملیات دیگری در حال انجام است؛ چند ثانیه دیگر دوباره بزنید":"Another operation is running; try again in a few seconds","عملیات دیگری روی این تانل در حال انجام است":"Another operation is running on this tunnel","عمومی":"General","عیب‌یابی":"Diagnostics","فاصله‌ی بررسی زنده بودن اتصال.":"How often a connection is checked.","فاصله‌ی تلاش دوباره برای وصل شدن.":"Wait before trying to connect again.","فاصله‌ی هشدار تکراری (دقیقه)":"Gap between repeated alerts (minutes)","فایروال سرور {} را بررسی کنید.":"Check the {} server's firewall.","فایل GOST از گیت‌هاب دانلود نشد. فایل را روی سرور کپی کنید و دستور mdtun carrier-install را با مسیر فایل بزنید":"The GOST file could not be downloaded from GitHub. Copy the file to the server and run mdtun carrier-install with its path","فایل این هسته از این سرور پاک می‌شود؛ هر وقت لازم باشد دوباره نصب می‌شود.":"This core's file is removed from this server; it is installed again when needed.","فایل روی سرور ذخیره شد، ولی ارسال به بیرون نشد: {}":"The file was saved on the server, but sending it out failed: {}","فایل پشتیبان خراب است":"The backup file is damaged","فایل کانفیگ این سرور":"Config file of this server","فرستاده شد":"Sent","فرستنده":"Sender","فرمان":"Command","فرمت پورت‌ها درست نیست":"The port format is not valid","فرمت پورت‌ها درست نیست.":"The port format is not valid.","فعال":"Active","فعال کردن":"Enable","فقط TCP":"TCP only","فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند.":"TCP only. Backhaul does not check the server certificate.","فقط TCP. رمزنگاری ندارد.":"TCP only. No encryption.","فقط UDP":"UDP only","فقط UDP. رمزنگاری ندارد.":"UDP only. No encryption.","فقط آدرس‌های فهرست می‌توانند اتصال تازه به پورت‌های این تانل باز کنند. SSH و پنل تغییری نمی‌کنند.":"Only the listed addresses can open new connections to this tunnel's ports. SSH and the panel are not changed.","فقط این آدرس‌ها":"Only these addresses","فقط برای ترنسپورت‌های Mux":"Only for Mux transports","فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.":"Only for UDP services, when the UDP path is open.","فقط خبر بده":"Only notify","فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.":"Only ordinary HTTPS requests, no Upgrade; when WebSocket and HTTP/2 are blocked.","فقط رمزنگاری‌شده":"Encrypted only","فقط روی اتصال‌های تازه به پورت‌های همین تانل اثر دارد؛ اتصال‌های باز، SSH و پنل دست نمی‌خورند.":"Applies only to new connections to this tunnel's ports; open connections, SSH and the panel are not touched.","فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد.":"Only a simple disguise; deep inspection recognises it.","فقط قطعی‌ها":"Outages only","فقط قطعی‌ها فرستاده می‌شوند؛ بقیه بعد از پایان سکوت می‌رسند. به ساعت سرور.":"Only outages are sent; the rest arrive after the quiet time. In server time.","فقط وقتی پنل روی سرور ایران است":"Only when the panel is on the Iran server","فقط یک تانل می‌تواند «همه‌ی پورت‌ها» را بفرستد":"Only one tunnel can forward \"all ports\"","فهرست هسته‌ها خوانده نشد: {}":"Could not read the core list: {}","فهرست پورت می‌خواهد؛ «همه‌ی پورت‌ها» ندارد":"Needs a port list; \"all ports\" is not possible","قبل":"Before","قبل از بازیابی":"Before restore","قبل از بازیابی، از وضعیت فعلی یک پشتیبان گرفته می‌شود. تانل‌ها چند ثانیه قطع می‌شوند.":"The current state is backed up before restoring. Tunnels drop for a few seconds.","قبلی":"Back","قطع":"Down","قطع ارتباط نود با پنل":"A node loses the panel","قطع از":"Down since","قطع از پنل":"Disconnected from the panel","قطع شدن تانل":"A tunnel goes down","قطع و وصل شدن تانل‌ها را خبر بده":"Report tunnels going down and coming back","قطعی":"Outage","قطعی در ۷ روز":"Outages in 7 days","قواعد":"Rules","لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد.":"It has no cover layer, and a smart filter can recognise WireGuard inside it.","لغو":"Revoke","لغو انتخاب":"Clear selection","مالک":"Owner","مانیتورینگ":"Monitoring","ماه جدید شروع شد یا سقف ترافیک برداشته شد.":"A new month started or the traffic limit was removed.","ماه میلادی":"Calendar month","متصل به پنل":"Connected to the panel","متعادل":"Balanced","متوقف":"Stopped","متوقف شد":"Stopped","متوقف یا نامشخص":"Stopped or unknown","مثلاً Grafana":"e.g. Grafana","مثلاً تهران ۱":"e.g. Tehran 1","مثلاً فنلاند":"e.g. Finland","مجموع":"Total","مجموع زمان قطعی":"Total downtime","مجوز و سورس":"License and source","محدود کردن پورت‌ها":"Restrict the ports","محدودیت آی‌پی":"IP restrictions","محدودیت آی‌پی روی سرور ایران تنظیم می‌شود":"IP restrictions are set on the Iran server","محدودیت آی‌پی پورت‌ها تغییر کرد":"Port IP restrictions changed","مدت تست سرعت در هر جهت":"Speed test length in each direction","مدت قطعی: {}":"Outage length: {}","مدت قطعی: {} نوع تانل: {}":"Outage length: {} Tunnel type: {}","مدیر":"Admin","مدیریت از پنل مستر":"Managed by the master panel","مرجع گواهی به‌موقع جواب نداد":"The certificate authority did not answer in time","مرجع گواهی در حال بررسی این سرور از بیرون است":"The certificate authority is checking this server from outside","مرجع گواهی درخواست را رد کرد:":"The certificate authority refused the request:","مرجع گواهی نتوانست از بیرون به این سرور برسد:":"The certificate authority could not reach this server from outside:","مرورگر":"Browser","مرورگر به گواهی خودامضا هشدار «Your connection is not private» می‌دهد. با گواهی رایگان Let's Encrypt این هشدار برداشته می‌شود.":"Browsers warn \"Your connection is not private\" for a self-signed certificate. A free Let's Encrypt certificate removes the warning.","مستر · ایران":"Master · Iran","مستر · خارج":"Master · Foreign","مستقیم":"Direct","مستقیم، بدون رله":"Direct, no relay","مستندات OpenAPI":"OpenAPI document","مسدود":"Blocked","مسیر {} جواب نداد":"The {} route did not answer","مسیر اتصال":"Connection route","مسیر این سرور: {}":"This server's route: {}","مسیر تا مقصد کامل نشد (بعضی مسیریاب‌ها ICMP را جواب نمی‌دهند)":"The route to the destination is incomplete (some routers do not answer ICMP)","مسیر تازه جواب نداد؛ به مسیر قبلی برگشت. دستور رله را اجرا کرده‌اید؟":"The new route did not answer; back to the previous route. Did you run the relay command?","مسیر تازه هم جواب نداد":"The new route did not answer either","مسیر تانل عوض شد: {}":"Tunnel route changed: {}","مسیر تانل: {}":"Tunnel route: {}","مسیر دور":"Long path","مسیر مستقیم":"Direct route","مسیر واقعی کاربر ⁦$1⁩":"Real user path ⁦$1⁩","مسیر واقعی کاربر ⁦{}⁩":"Real user path ⁦{}⁩","مسیر پشتیبان":"Failover","مسیریابی":"Traceroute","مسیریاب‌های بین راه (Traceroute)":"Routers on the way (Traceroute)","مصرف این ماه":"Used this month","مصرف این ماه میلادی:":"Used this calendar month:","معتبر":"Trusted","مقادیر پیش‌فرض خود Backhaul.":"Backhaul's own default values.","مقدار «port» درست نیست":"The \"port\" value is not valid","مقدار «{}» درست نیست":"The value of \"{}\" is not valid","مقصد":"Destination","مقصد بعد از {} گام جواب داد":"The destination answered after {} hops","مقصد را وارد کنید":"Enter a destination","منتظر اتصال سرور {}...":"Waiting for the {} server to connect...","منطقه":"Region","منقضی شده است":"Expired","منوی پایین":"Bottom menu","مهلت برقراری هر اتصال.":"Time allowed for each connection.","میانگین تانل‌های روشن":"Average of running tunnels","نام":"Name","نام تانل، آی‌پی، صفحه یا فرمان":"Tunnel name, IP, page or command","نام دامنه درست نیست":"The domain name is not valid","نام سرور {}":"Server name {}","نام سرور در پیام":"Server name in messages","نام معتبر نیست (حداکثر ۴۰ حرف، بدون علامت خاص)":"Invalid name (at most 40 characters, no special symbols)","نام میزبان":"Host name","نام و سقف ترافیک":"Name and traffic limit","نام پیدا نشد":"Name not found","نام کاربری":"User name","نام کاربری درست یا آزاد نیست":"The user name is not valid or is taken","نام کاربری یا رمز عبور درست نیست.":"Wrong user name or password.","نام کاربری ۳ تا ۳۲ حرف انگلیسی باشد":"The user name is 3 to 32 English letters","نام، آی‌پی، پورت یا پروتکل":"Name, IP, port or protocol","نام، سطح دسترسی و مدت اعتبار توکن را درست وارد کنید":"Enter a valid name, access level and lifetime for the token","نامشخص":"Unknown","ناموفق":"Failed","نتیجه":"Result","نتیجه‌ی هر پروتکل تا ۱۴ روز نگه داشته می‌شود و ترتیب پشتیبان‌های خودکار از همین نتیجه‌ها ساخته می‌شود.":"Each protocol's result is kept for 14 days, and the order of automatic backups is built from these results.","ندارد":"No","نزدیک شدن انقضای گواهی پنل":"Panel certificate about to expire","نسخه":"Version","نسخه‌ی SMUX.":"SMUX version.","نسخه‌ی {} آماده است":"Version {} is available","نسخه‌ی جدید":"New version","نسخه‌ی سرور مقابل":"Version on the other server","نسخه‌ی نصب‌شده:":"Installed version:","نصب":"Install","نصب شد":"Installed","نصب نیست":"Not installed","نصب گواهی":"Install certificate","نقشه‌ی سرورها و تانل‌ها":"Map of servers and tunnels","نمای کامل":"Full view","نمای کلی":"Overview","نمودار":"Chart","نمودار تاخیر":"Latency chart","نمودار ترافیک":"Traffic chart","نمونه، فهرست تانل‌های قطع:":"Example, list of tunnels that are down:","نه سرور مقابل به پینگ جواب می‌دهد و نه هیچ مقصد خارجی دیگر. به احتمال زیاد مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.":"Neither the other server nor any other outside address answers ping. The problem is most likely the data centre or the country's internet, not the tunnel.","نوبتی":"Round robin","نود «{}» دوباره به پنل وصل شد":"Node \"{}\" connected to the panel again","نود «{}» دیگر به پنل وصل نیست":"Node \"{}\" is no longer connected to the panel","نود · {}":"Node · {}","نود به پنل وصل نیست":"The node is not connected to the panel","نود در زمان مقرر پاسخ نداد":"The node did not answer in time","نودها":"Nodes","نودهای متصل":"Connected nodes","نوسان":"Jitter","نوسان تاخیر":"Latency jitter","نوع":"Type","نوع تانل «{}» خودکار از {} به {} عوض شد":"Tunnel \"{}\" switched from {} to {} automatically","نوع تانل به {} تغییر کرد":"The tunnel type changed to {}","نوع تانل خودکار از {} به {} عوض شد":"The tunnel type switched from {} to {} automatically","نوع تانل در دو سرور یکی نیست":"The tunnel type differs between the two servers","نوع تانل درست نیست":"The tunnel type is not valid","نوع تانل روی این سرور {} شد":"The tunnel type on this server is now {}","نوع رویداد":"Event type","نوع نمایش":"View","نوع کانال درست نیست":"The channel type is not valid","نوع‌های پشتیبان هم بهتر نبودند؛ مشکل از خود مسیر است.":"The backup types were no better either; the problem is the path itself.","نگه داشتم":"I saved them","نیازهایش خودکار نصب می‌شود":"Its requirements are installed automatically","هر اتصال تازه به سرور بعدی می‌رود.":"Each new connection goes to the next server.","هر دو":"Both","هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد.":"Both servers change together and the connection drops for a few seconds. If the new protocol does not answer, it goes back to the previous one by itself.","هر دو سرور روشن‌اند و اینترنت دارند، پس این پروتکل در مسیر فیلتر شده است. ری‌استارت کمکی نمی‌کند؛ نوع تانل باید عوض شود.":"Both servers are on and have internet, so this protocol is filtered on the path. A restart does not help; the tunnel type must change.","هر دو سرور مسیر را عوض می‌کنند. اگر تانل جواب ندهد، خودکار به مسیر قبلی برمی‌گردد.":"Both servers change the route. If the tunnel does not answer, it returns to the previous route by itself.","هر روز خودکار پشتیبان بگیر":"Back up automatically every day","هر ورود و هر تغییری که از پنل یا API انجام شده است.":"Every sign-in and every change made from the panel or the API.","هر پروتکل جدا و به صورت یک تانل موقت بین همین دو سرور تست می‌شود و تانل اصلی قطع نمی‌شود. تست سرعت از پهنای باند استفاده می‌کند: حداکثر حدود":"Each protocol is tested separately as a temporary tunnel between these two servers, and the main tunnel is not interrupted. The speed test uses bandwidth: at most about","هر پشتیبان اول جدا آزمایش می‌شود و تا جواب ندهد تانل فعلی دست نمی‌خورد.":"Each backup is tested separately first; the current tunnel is not touched until it answers.","هر کاربر همیشه به همان سرور می‌رود.":"Each user always goes to the same server.","هر ۵ دقیقه آزمایش می‌شود و بعد از چند بار موفق پشت سر هم برمی‌گردد.":"It is tested every 5 minutes and comes back after several successes in a row.","هسته":"Core","هسته و معماری":"Kernel and architecture","هسته‌ها":"Cores","هشدار تلگرام":"Telegram alerts","هشدارها":"Alerts","هشدارها و قطعی‌ها":"Warnings and outages","همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود.":"It is the same protocol 47; if GRE is filtered this will not connect either.","همان پورت":"Same port","همان پورت،":"same port,","همه":"All","همه به این سرور می‌روند؛ فقط وقتی جواب ندهد به بقیه.":"All go to this server; only when it does not answer, to the others.","همه، به جز SSH و پنل":"All, except SSH and the panel","همه‌ی تانل‌ها":"All tunnels","همه‌ی ترنسپورت‌های Backhaul روی TCP یا UDP خام هستند و پروفایل «مسیر پرتلفات» ندارند؛ روی مسیر پرتلفات WireGuard + KCP را تست کنید.":"All Backhaul transports run on plain TCP or UDP and have no \"lossy path\" profile; on a lossy path test WireGuard + KCP.","همه‌ی خبرها":"All news","همه‌ی رویدادها":"All events","همه‌ی نوع‌های آماده آزمایش شدند. تلاش بعدی {} دیگر است.":"All ready types were tested. Next try in {}.","همه‌ی وضعیت‌ها":"All states","همه‌ی پورت‌ها":"All ports","همه‌ی پورت‌ها.":"all ports.","همین حالا":"Just now","همین حالا فعال است":"Active now","همین حالا کپی کنید؛ دیگر نشان داده نمی‌شود.":"Copy it now; it is not shown again.","همین دستگاه":"This device","هنوز تست نشده":"Not tested yet","هنوز توکنی ساخته نشده است.":"No token yet.","هنوز داده‌ی کافی نیست.":"Not enough data yet.","هنوز رویدادی ثبت نشده است.":"No events yet.","هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید.":"No events yet. Tunnels going down and coming back appear here.","هنوز سروری وصل نشده":"No server connected yet","هنوز سروری وصل نشده است.":"No server connected yet.","هنوز قطع است، از {} پیش":"Still down, since {} ago","هنوز نتیجه‌ای نیست":"No result yet","هنوز پشتیبانی نیست.":"No backup yet.","هنگام اتصال مشخص می‌شود":"Set when it connects","هیچ مسیر پشتیبانی جواب نداد":"No backup route answered","هیچ مشکلی اندازه‌گیری نشده است.":"No problem measured.","هیچ پشتیبانی روی هر دو سرور آماده نیست.":"No backup is ready on both servers.","و {} دقیقه":"and {} min","وب‌هوک":"Webhook","ورود":"Sign in","ورود دومرحله‌ای":"Two-step login","ورود دومرحله‌ای خاموش شد":"Two-step login turned off","ورود دومرحله‌ای روشن شد":"Two-step login turned on","ورود ناموفق تکراری":"Repeated failed sign-ins","ورودهای فعال":"Active sign-ins","ورودهای فعال همه‌ی کاربران":"Active sign-ins of all users","وصل":"Up","وصل از":"Up since","وصل شد":"Connected","وصل شدن دوباره‌ی تانل":"A tunnel comes back","وصل شدن نود به پنل":"A node connects to the panel","وصل:":"Up:","وضعیت":"Status","وضعیت ۲۴ ساعت گذشته":"Last 24 hours","وقتی این سرور به پنل وصل شود، منابع و نسخه‌اش اینجا می‌آید.":"When this server connects to the panel, its resources and version appear here.","وقتی دستور اجرا شود، همین‌جا وصل شدنش را می‌بینید.":"When the command runs, you will see it connect here.","وقتی فقط TCP عبور می‌کند.":"When only TCP gets through.","وقتی فقط ترافیک شبیه وب رد می‌شود.":"When only web-like traffic gets through.","وقتی پر شد":"When it is reached","وقتی پروتکل اصلی درست شد، برگرد":"Go back when the primary protocol works again","ویرایش":"Edit","ویرایش {}":"Edit {}","ویرایش پورت‌ها":"Edit ports","پاسخی نرسید.":"No answer.","پایین‌تر":"Move down","پر شدن جدول اتصال‌ها":"Connection table filling up","پر شدن حافظه":"Memory filling up","پر شدن پردازنده":"CPU filling up","پرترافیک‌ترین اول":"Busiest first","پردازنده":"CPU","پردازنده بیشتر از (٪)":"CPU above (%)","پردازنده‌ی سرور {}٪ پر است":"The server's CPU is {}% busy","پردازنده‌ی پر":"Processor busy","پروتکل":"Protocol","پروتکل اصلی":"Primary protocol","پروتکل تانل":"Tunnel protocol","پروتکل فعلی":"Current protocol","پروتکل‌های کرنل":"Kernel protocols","پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با تست هرکدام، نیازهایشان نصب می‌شود.":"Protocols that are not installed are not in this list. Testing one installs what it needs.","پروفایل":"Profile","پروفایل ({})":"Profile ({})","پشتیبان":"Backup","پشتیبان آماده: {}":"Backup ready: {}","پشتیبان بعدی":"Next backup","پشتیبان ساخته شد":"Backup created","پشتیبان‌های این سرور":"Backups on this server","پشتیبان‌گیری":"Back up now","پشتیبان‌گیری خودکار کامل نشد":"The automatic backup did not finish","پنل را از این به بعد با این آدرس باز کنید:":"From now on open the panel at this address:","پنل سعی می‌کند آن را دوباره بسازد. اگر درست نشد، سرویس را از تنظیمات ری‌استارت کنید.":"The panel tries to create it again. If that does not help, restart the service from the settings.","پنل مثل قبل کار می‌کند.":"The panel keeps working as before.","پهنای باند اضافه مصرف می‌کند.":"Uses extra bandwidth.","پورت":"Port","پورت SSH":"SSH port","پورت SSH، پورت پنل و پورت‌های استثنا هیچ‌وقت فوروارد نمی‌شوند.":"The SSH port, the panel port and excluded ports are never forwarded.","پورت TCP":"TCP port","پورت {} باز است، {} از ۳ اتصال برقرار شد، میانگین {} ms":"Port {} is open, {} of 3 connections succeeded, average {} ms","پورت {} برای SSH یا پنل رزرو است و بازیابی رد می‌شود.":"Port {} is reserved for SSH or the panel and the restore is refused.","پورت با تانل دیگری تداخل دارد: {}":"The port overlaps another tunnel: {}","پورت تانل":"Tunnel port","پورت را برنامه‌ی دیگری گرفته است: {}":"Another program is using the port: {}","پورت روی ایران":"Port on Iran","پورت روی خارج":"Port on Foreign","پورت پنل":"Panel port","پورت ۲۰۸۰ ایران به ۴۴۳ خارج،":"Iran port 2080 to Foreign 443,","پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد":"Port forwarding with multiplexing; no inner IP and no TUN","پورت‌فوروارد مستقیم با بیشترین سادگی؛ تنها حالت Backhaul که TCP و UDP را با هم می‌برد.":"Direct port forwarding at its simplest; the only Backhaul mode that carries TCP and UDP together.","پورت‌ها":"Ports","پورت‌ها دوباره فقط به همین سرور می‌روند.":"The ports go to this server only again.","پورت‌ها ذخیره شد":"Ports saved","پورت‌ها را وارد کنید، یا all برای همه.":"Enter ports, or all for every port.","پورت‌ها:":"Ports:","پورت‌های {}":"Ports of {}","پورت‌های این تانل بین سرورهای انتخاب‌شده پخش می‌شوند. سرویس شما باید روی همه‌ی آن‌ها روی همین پورت‌ها اجرا شود. تانل‌ها چند ثانیه دوباره راه‌اندازی می‌شوند.":"This tunnel's ports are spread over the selected servers. Your service must run on all of them on the same ports. Tunnels restart for a few seconds.","پورت‌های این تانل را بین چند سرور خارج پخش کنید، یا یک سرور را پشتیبان بگذارید.":"Spread this tunnel's ports over several Foreign servers, or set one server as a backup.","پورت‌های این تانل روی سرور ایران تنظیم می‌شوند":"This tunnel's ports are set on the Iran server","پورت‌های فوروارد شده":"Forwarded ports","پورت‌هایی که از ایران به خارج می‌روند":"Ports that go from Iran to Foreign","پوشه":"Folder","پکت‌لاس":"Packet loss","پیام آزمایشی":"Test message","پیام آزمایشی SUTAW Tunnel":"SUTAW Tunnel test message","پیام ارسال شد":"Message sent","پیام ارسال نشد. تلگرام از این سرور باز نیست و هیچ سرور خارجی هم به پنل وصل نیست.":"The message was not sent. Telegram is not reachable from this server and no Foreign server is connected to the panel.","پیشنهاد:":"Suggestion:","پیش‌فرض":"Default","پیش‌نمایش بازیابی":"Restore preview","پیش‌نمایش قوانین":"Preview rules","پینگ":"Ping","پینگ داخل تانل":"Ping inside the tunnel","پینگ، TCP، UDP، اندازه‌ی بسته، سرعت دو طرف و مسیر واقعی کاربر را بررسی می‌کند. حدود ۳۰ ثانیه طول می‌کشد و همین‌جا نتیجه می‌دهد.":"Checks ping, TCP, UDP, packet size, speed in both directions and the real user path. Takes about 30 seconds and shows the result here.","پیکربندی":"Configuration","چند دقیقه است که پایین نیامده.":"It has not come down for several minutes.","چند ورود ناموفق به پنل":"Several failed sign-ins to the panel","چیدمان خودکار":"Auto layout","چیزی پیدا نشد.":"Nothing found.","کار":"Action","کاربر":"User","کاربر «{}» و توکن‌هایی که ساخته حذف می‌شوند.":"User \"{}\" and the tokens they made will be deleted.","کاربر تازه":"New user","کاربر زیاد":"Many users","کاربر ساخته شد":"User created","کاربران":"Users","کارت":"Cards","کانال‌ها":"Channels","کانفیگ Backhaul (توکن پنهان است)":"Backhaul config (token hidden)","کد QR":"QR code","کد برنامه‌ی گوشی یا کد بازیابی":"Phone app code or recovery code","کد درست نیست. ساعت گوشی و سرور باید دقیق باشد":"Wrong code. The clocks of the phone and the server must be right","کد دومرحله‌ای درست نیست یا قبلاً استفاده شده است.":"The two-step code is wrong or already used.","کد را با برنامه‌ی گوشی اسکن کنید":"Scan the code with your phone app","کد یک‌بار مصرف است و ۲۴ ساعت اعتبار دارد.":"The code works once and expires in 24 hours.","کد ۶ رقمی برنامه":"6-digit code from the app","کدام خبرها فرستاده شود":"Which news to send","کدام هشدارها":"Which alerts","کرنل":"Kernel","کرنل این آمار را نمی‌دهد":"The kernel does not report this","کرنل این سرور از {} پشتیبانی نمی‌کند":"This server's kernel does not support {}","کرنل این سرور از این نوع تانل پشتیبانی نمی‌کند":"This server's kernel does not support this tunnel type","کرنل این سرور پشتیبانی نمی‌کند":"This server's kernel does not support it","کرنل لینوکس":"Linux kernel","کلید امضا (اختیاری)":"Signing key (optional)","کلید خصوصی":"Private key","کمتر از ۱۴ روز دیگر منقضی می‌شود":"Expires in less than 14 days","کمترین تاخیر":"Lowest latency","کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.":"The least overhead and the most speed, when the path lets protocol 47 through.","کم‌سربارترین تانل روی UDP (FOU).":"The lowest-overhead tunnel over UDP (FOU).","کنار تانل IPIP فعلی قابل آزمایش نیست":"Cannot be tested beside the current IPIP tunnel","کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند.":"Slower, and some data centres limit ICMP.","کوچک‌تر":"Zoom out","کپی":"Copy","کپی شد":"Copied","گرفتن دوباره":"Get it again","گرفتن گواهی":"Get a certificate","گرفتن گواهی در حال انجام است":"A certificate request is already running","گزارش کارها":"Activity log","گم شدن":"Loss","گم شدن بسته":"Packet loss","گم شدن بسته (۱ دقیقه)":"Packet loss (1 min)","گم شدن بسته بیشتر از (٪)":"Packet loss above (%)","گم شدن زیاد بسته‌ها":"Heavy packet loss","گواهی {} {}":"Certificate {} {}","گواهی آی‌پی فقط برای آی‌پی عمومی همین سرور گرفته می‌شود":"An IP certificate can only be issued for this server's public IP","گواهی خودم را دارم":"I have my own certificate","گواهی نام دامنه یا آی‌پی ندارد":"The certificate has no domain name or IP","گواهی نصب شد":"Certificate installed","گواهی و کلید خوانا نیستند یا به هم نمی‌خورند":"The certificate and key are unreadable or do not match","گواهی پنل":"Panel certificate","گواهی پنل خودامضا است؛ گزینه‌ی -k بررسی آن را کنار می‌گذارد. هر توکن تا ۱۲۰ درخواست در دقیقه مجاز است.":"The panel certificate is self-signed; -k skips checking it. Each token may make 120 requests a minute.","گواهی پنل کمتر از ۲۱ روز دیگر منقضی می‌شود":"The panel certificate expires in less than 21 days","گواهی کامل (fullchain)":"Full certificate (fullchain)","گواهی گرفته نشد":"The certificate was not issued","گوش می‌دهد":"Listening","گیت‌هاب از این سرور در دسترس نیست":"GitHub is not reachable from this server","گیرنده‌ها، با کاما":"Recipients, comma separated","یا":"or","یا این پروتکل در مسیر فیلتر شده یا سرویس تانل روی آن سرور متوقف است.":"Either this protocol is filtered on the path or the tunnel service on that server stopped.","یادآوری قطعی هر چند دقیقه":"Remind about an outage every N minutes","یک آی‌پی یا نام دامنه‌ی درست وارد کنید":"Enter a valid IP or domain name","یک بار روی سرور خارج اجرا کنید:":"Run this once on the Foreign server:","یک سال":"One year","یک نسخه به فضای S3 هم بفرست":"Also send a copy to S3 storage","یکپارچگی":"Integrity","۱ ثانیه":"1 second","۱) دستور رله‌ها":"1) Relay command","۱۰ ثانیه":"10 seconds","۲) اعمال مسیر":"2) Apply the route","۲۴ ساعت":"24 hours","۳ ثانیه":"3 seconds","۳۰ روز":"30 days","۶ ثانیه":"6 seconds","۷ روز":"7 days","۹۰ روز":"90 days","✅ پیام آزمایشی پنل SUTAW-Gre":"✅ SUTAW-Gre panel test message","تانل‌های پورت‌فوروارد «همه‌ی پورت‌ها» ندارند؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید":"Port-forwarding tunnels have no “all ports”; list the ports in the tunnel settings first","تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است":"Port-forwarding tunnels need the panel on the Iran server","اتصال دو سرور شبیه بازدید HTTPS از یک سایت معروف دیده می‌شود؛ برای مسیرهایی که تانل‌ها را شناسایی و می‌بندند. TCP و UDP هر دو رد می‌شوند.":"The link between the servers looks like an HTTPS visit to a well-known site; for paths that recognise and block tunnels. Carries both TCP and UDP.","پورت‌فوروارد است و آی‌پی داخلی نمی‌سازد. سرور خارج باید به سایت پوششی دسترسی داشته باشد. پورت 443 طبیعی‌تر است.":"A port forwarder: it creates no tunnel IP. The Foreign server must be able to reach the cover site. Port 443 looks most natural.","وقتی UDP بسته است: بسته‌ها شبیه TCP دیده می‌شوند ولی مثل UDP رفتار می‌کنند، پس کندی TCP داخل TCP را ندارد.":"For when UDP is blocked: packets look like TCP but behave like UDP, so there is no TCP-over-TCP slowdown.","فایروال‌هایی که حالت اتصال TCP را دقیق دنبال می‌کنند ممکن است آن را ببندند.":"Firewalls that track TCP connection state strictly may block it.","استتار":"Stealth","ترافیک شبیه چیز دیگری دیده می‌شود":"Traffic looks like something else","سایت پوششی (SNI)":"Cover site (SNI)","اتصال دو سرور شبیه بازدید از این سایت دیده می‌شود. خالی: www.nvidia.com":"The link between the servers looks like a visit to this site. Empty: www.nvidia.com","پورت 443 طبیعی‌تر است، اگر روی سرور خارج آزاد باشد. خالی: پورت خودکار.":"Port 443 looks most natural, if it is free on the Foreign server. Empty: automatic port.","مرا به خاطر بسپار":"Remember me","۳۰ روز روی این دستگاه":"30 days on this device","به خاطر سپرده شده":"Remembered","گواهی معتبر پنل گرفته نشد":"The panel could not get a trusted certificate","اگر پروتکلی بسته شود، پنل پروتکل دیگری را جایگزین می‌کند.":"If a protocol gets blocked, the panel swaps in another one.","تانل‌های شما، همیشه زیر نظر":"Your tunnels, always in sight","قطعی را همراه با علتش می‌بینید.":"You see outages together with their cause.","نمایش":"Show","پنهان":"Hide","ورود به پنل":"Sign in","ورود دومرحله‌ای، سطح دسترسی و گواهی معتبر.":"Two-step login, roles and a trusted certificate.","امتیاز سلامت تانل‌های روشن":"Health score of the running tunnels","با وصل شدن تانل، سلامت آن اینجا می‌آید.":"Once a tunnel connects, its health shows here.","تاخیر میانگین":"Average latency","{} تانل دارای اختلال است":"{} tunnels are degraded","تانل {} دارای اختلال است":"Tunnel {} is degraded","{} تانل قطع است":"{} tunnels are down","تانل {} قطع است":"Tunnel {} is down","جستجوی پروتکل":"Search protocols","در حال بررسی تانل‌ها":"Checking the tunnels","دستور اتصال را بسازید و روی سرور دیگر اجرا کنید.":"Create the join command and run it on the other server.","مرورگر هنوز برای این پنل هشدار امنیتی می‌دهد":"Your browser still shows a security warning for this panel","ناسازگار":"Not supported","همه‌چیز سالم است":"Everything is fine","همه‌ی تانل‌ها (":"All tunnels (","همه‌ی تانل‌ها متوقف‌اند":"All tunnels are stopped","هنوز سروری وصل نیست":"No server connected yet","پروتکلی با این جستجو پیدا نشد.":"No protocol matches this search.","پنل تا چند دقیقه‌ی دیگر خودش گواهی معتبر می‌گیرد.":"The panel will get a trusted certificate by itself within a few minutes.","پنل خودش برای گرفتن این گواهی تلاش می‌کند؛ با دکمه‌ی زیر همین حالا هم می‌شود.":"The panel tries to get this certificate by itself; the button below does it right now.","پنل در حال گرفتن گواهی معتبر است. حدود یک دقیقه بعد صفحه را ببندید و دوباره باز کنید.":"The panel is getting a trusted certificate. Close the page and open it again in about a minute.","گرفتن خودکار خاموش است چون گواهی را حذف کرده‌اید. با گرفتن دوباره روشن می‌شود.":"Automatic fetching is off because you removed the certificate. Getting one again turns it back on.","گرفتن گواهی معتبر نشد:":"Could not get a trusted certificate:","گواهی معتبر حذف شده است و خودکار گرفته نمی‌شود.":"The trusted certificate was removed and is not fetched automatically.","نصب می‌شود":"Will be installed","تانل‌های روشن":"Running tunnels"};
 // ---------------- language. Persian is what the code says; English (EN, built from src/web/en.json) is put over it.
 // Everything the page shows passes the observer below, including messages that come from the server.
 const LANG = (() => { try { return localStorage.getItem("sutaw.lang") === "en" ? "en" : "fa"; } catch (e) { return "fa"; } })();
@@ -8802,7 +9147,7 @@ function historyCard(title, path, withLatency) {
 // ---------------- shared parts
 const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
 const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
-const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["stealth", "استتار", "ترافیک شبیه چیز دیگری دیده می‌شود"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
 const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP", icmp: "ICMP", dns: "DNS 53" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
@@ -8832,11 +9177,21 @@ const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخ�
 const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
   : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
-const isForward = (id) => P(id).kind === "backhaul";
+const isForward = (id) => ["backhaul", "reality"].includes(P(id).kind);
+// One direction of the wire. The dashes run faster the more traffic there is.
+function lane(cls, bits) {
+  const i = h("i.lane." + cls);
+  i.style.setProperty("--dur", Math.max(0.45, Math.min(2.8, 3 - Math.log10(Math.max(10, bits || 0)) / 3)).toFixed(2) + "s");
+  return i;
+}
+// The two servers and the tunnel between them, drawn with Iran on the left.
 function route(t) {
   let iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
   if (isForward(t.type)) { iran = "پورت‌ها"; out = "127.0.0.1"; }   // no tunnel addresses: the ports are forwarded directly
-  return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
+  const toOut = last(isIran() ? t.tx_hist : t.rx_hist), toIran = last(isIran() ? t.rx_hist : t.tx_hist);
+  const end = (name, addr) => h("div.end", null, h("span.node-ic", null, icon("server")), h("span", null, h("b", null, name), mono(addr)));
+  return h("div.route." + look(t), null, end("ایران", iran), h("div.wire", null, h("div.flow", { "aria-hidden": "true" }, lane("up", toOut), lane("down.back", toIran)),
+    h("span.via", null, P(t.type).enc ? icon("lock") : null, ltr(P(t.type).name))), end("خارج", out));
 }
 // Start the full test of one tunnel and show how it ended, without leaving the list.
 function testButton(t) {
@@ -8846,9 +9201,10 @@ function testButton(t) {
   return h("span.testline", null, b, run ? h("span.mark.run.spin") : v ? h("a.tag-" + v[0], { href: "#/t/" + t.id + "/diag", title: when(x.at) }, v[1]) : null);
 }
 function spark(a, cls) {
-  const v = a.slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);
-  return svg("svg", { class: "spark " + (cls || ""), viewBox: "0 0 100 24", preserveAspectRatio: "none", "aria-hidden": "true" },
-    svg("path", { d: v.map((y, i) => (i ? "L" : "M") + (i / n * 100).toFixed(1) + " " + (22 - y / max * 20).toFixed(1)).join("") || "M0 22h100" }));
+  const v = a.filter((x) => x != null).slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);
+  const d = v.map((y, i) => (i ? "L" : "M") + (i / n * 100).toFixed(1) + " " + (30 - y / max * 26).toFixed(1)).join("") || "M0 30h100";
+  return svg("svg", { class: "spark " + (cls || ""), viewBox: "0 0 100 32", preserveAspectRatio: "none", "aria-hidden": "true" },
+    svg("path", { class: "area", d: d + "L100 32L0 32Z" }), svg("path", { class: "edge", d }));
 }
 function problem(t, compact) {
   const acts = [];
@@ -8867,8 +9223,12 @@ function liveChart(box, rx, tx) {
   const root = svg("svg", { height: H, viewBox: `0 0 ${w} ${H}`, role: "img", "aria-label": "سرعت لحظه‌ای" });
   axis(root, w, H, pad, max, rate);
   const X = (i, len) => pad.l + (i + n - len) / (n - 1) * (w - pad.l - 4), Y = (v) => H - pad.b - v / max * (H - pad.t - pad.b);
-  for (const [a, c] of [[rx, "var(--s1)"], [tx, "var(--s2)"]])
-    if (a.length) root.append(svg("path", { d: a.map((v, i) => (i ? "L" : "M") + X(i, a.length).toFixed(1) + " " + Y(v).toFixed(1)).join(""), fill: "none", stroke: c, "stroke-width": 2, "stroke-linejoin": "round" }));
+  for (const [a, c] of [[rx, "var(--s1)"], [tx, "var(--s2)"]]) {
+    if (!a.length) continue;
+    const d = a.map((v, i) => (i ? "L" : "M") + X(i, a.length).toFixed(1) + " " + Y(v).toFixed(1)).join("");
+    root.append(svg("path", { d: d + `L${X(a.length - 1, a.length).toFixed(1)} ${H - pad.b}L${X(0, a.length).toFixed(1)} ${H - pad.b}Z`, fill: c, "fill-opacity": 0.12 }),
+      svg("path", { d, fill: "none", stroke: c, "stroke-width": 2, "stroke-linejoin": "round" }));
+  }
   const hit = svg("rect", { class: "hit flat", x: pad.l, y: 0, width: Math.max(0, w - pad.l), height: H });
   let at = 0;
   hit.addEventListener("pointermove", (e) => { const b = hit.getBoundingClientRect(); at = Math.round((e.clientX - b.left) / b.width * (n - 1)); }, true);
@@ -8891,30 +9251,45 @@ function support(id, link, ports) {
   if (isForward(id) && ports === "all") return ["no", "فهرست پورت می‌خواهد؛ «همه‌ی پورت‌ها» ندارد"];
   if (sv.types && !here && !later) return ["no", "کرنل این سرور پشتیبانی نمی‌کند"];
   if (link && link.up && link.types) {
-    if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", "سرور مقابل پشتیبانی نمی‌کند"];
+    if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", link.version && link.version !== sv.version ? "اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید" : "سرور مقابل پشتیبانی نمی‌کند"];
     if (!link.types.includes(id)) return ["install", "روی سرور مقابل خودکار نصب می‌شود"];
   }
   return sv.types && !here ? ["install", "نیازهایش خودکار نصب می‌شود"] : ["ok", "آماده"];
 }
+const wantsDomain = (p) => p.net === "dns" || p.kind === "reality";
 const carries = (p) => p.kind !== "backhaul" || p.via === "tcp" ? "هر دو" : p.via === "udp" ? "فقط UDP" : "فقط TCP";
 function protoPicker(value, link, onpick, ports) {
-  const e = h("div.picker"), info = h("div.proto-info");
+  const e = h("div.picker"), info = h("div.proto-info"), none = h("p.hint.hidden", null, "پروتکلی با این جستجو پیدا نشد.");
+  let only = "all";
   e.value = value;
   const draw = () => {
     const p = P(e.value), s = support(e.value, link, ports);
     info.replaceChildren(); add(info, [h("h3", null, ltr(p.name), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null), h("p", null, p.fit), h("p.hint", null, p.limit),
-      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" || p.kind === "reality" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => h("div", null, h("dt", null, a), h("dd", null, b))))]);
   };
-  for (const [g, title, sub] of GROUPS) {
-    const list = Object.values(S.proto).filter((p) => p.group === g);
-    e.append(h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.chips", null, list.map((p) => {
-      const s = support(p.id, link, ports)[0];
-      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link, ports)[1], onclick: () => {
-        e.value = p.id; e.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
-      } }, p.enc ? icon("lock") : null, ltr(p.name));
-    }))));
-  }
-  draw(); e.append(info);
+  const filter = () => {
+    const q = search.value.trim().toLowerCase();
+    let shown = 0;
+    for (const g of groups) {
+      let n = 0;
+      for (const b of g.querySelectorAll(".pcard")) {
+        const p = P(b.dataset.id);
+        const hit = (!q || [p.name, p.id, netLabel(p), p.fit].join(" ").toLowerCase().includes(q)) && (only === "all" || (only === "ready" ? b.dataset.s === "ok" : only === "tcp" ? p.net === "tcp" : p.enc));
+        b.classList.toggle("hidden", !hit); if (hit) n++;
+      }
+      g.classList.toggle("hidden", !n); shown += n;
+    }
+    none.classList.toggle("hidden", !!shown);
+  };
+  const search = h("input", { type: "search", placeholder: "جستجوی پروتکل", "aria-label": "جستجوی پروتکل", oninput: filter, onkeydown: (ev) => { if (ev.key === "Enter") ev.preventDefault(); } });
+  const groups = GROUPS.map(([g, title, sub]) => h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.pick-grid", null, Object.values(S.proto).filter((p) => p.group === g).map((p) => {
+    const [s, why] = support(p.id, link, ports);
+    return h("button.pcard", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, "data-s": s, title: why, onclick: () => {
+      e.value = p.id; e.querySelectorAll(".pcard").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
+    } }, h("span.pn", null, p.enc ? icon("lock") : null, ltr(p.name)), h("span.pm", null, netLabel(p) ? ltr(netLabel(p)) : null, h("span.dot." + s), s === "ok" ? "آماده" : s === "install" ? "نصب می‌شود" : "ناسازگار"));
+  }))));
+  add(e, [h("div.pick-bar", null, search, segmented([["all", "همه"], ["ready", "آماده"], ["tcp", "TCP"], ["enc", "رمزدار"]], only, (v) => { only = v; filter(); })), info, groups, none]);
+  draw();
   return e;
 }
 
@@ -8950,7 +9325,7 @@ function addModal() {
       show([h("label.field", null, h("span", null, "پورت‌هایی که از ایران به خارج می‌روند"), ports), h("p.hint", null, PORT_HINT)], () => {
         const p = normPorts(ports.value);
         if (p !== "all" && !PORTS_RE.test(p)) throw new Error(p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه.");
-        if (p === "all" && isForward(d.type)) throw new Error("Backhaul فهرست پورت می‌خواهد؛ «all» ندارد.");
+        if (p === "all" && isForward(d.type)) throw new Error("این پروتکل فهرست پورت می‌خواهد؛ «all» ندارد.");
         d.ports = p; step++; draw();
       });
     } else if (step === 3) {
@@ -9024,38 +9399,62 @@ function qrSvg(text) {
 }
 
 // ---------------- dashboard
+const avgSeries = (ts, k) => { const n = Math.max(0, ...ts.map((t) => t[k].length)); return Array.from({ length: n }, (_, i) => { const v = ts.map((t) => t[k][i - n + t[k].length]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; }); };
+// The browser warning of a self-signed certificate, and what the panel is doing about it.
+function certNotice(c) {
+  if (!c || c.active || !can("owner")) return [];
+  return [h("div.notice.warn", null, h("div", null, h("h3", null, "مرورگر هنوز برای این پنل هشدار امنیتی می‌دهد"),
+    h("p", null, c.busy ? "پنل در حال گرفتن گواهی معتبر است. حدود یک دقیقه بعد صفحه را ببندید و دوباره باز کنید."
+      : c.error ? ["گرفتن گواهی معتبر نشد: ", c.error] : !c.auto ? "گواهی معتبر حذف شده است و خودکار گرفته نمی‌شود." : "پنل تا چند دقیقه‌ی دیگر خودش گواهی معتبر می‌گیرد.")),
+    h("div.actions", null, h("a.btn", { href: "#/settings/security" }, "گواهی پنل")))];
+}
 const Home = {
   title: "داشبورد",
   build(root) {
-    for (const k of ["figs", "inv", "warn"]) this[k] = h("div." + (k === "figs" ? "figures" : "stack"));
-    this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card"); this.topo = h("div.mini-topo");
-    add(root, [pageHead("داشبورد", can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
-      h("div.cols.wide-left", null, h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart), h("section.card", null, h("div.card-head", null, h("h2", null, "توپولوژی"), h("a.link", { href: "#/topology" }, "نمای کامل")), this.topo)),
+    for (const k of ["cert", "warn", "inv"]) this[k] = h("div.stack");
+    this.hero = h("section.hero"); this.kpis = h("div.kpis");
+    this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card");
+    add(root, [pageHead("داشبورد", h("a.btn.wide-only", { href: "#/topology" }, icon("topology"), "توپولوژی"), can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")),
+      this.cert, this.warn, this.inv, this.hero, this.kpis,
+      h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart),
       h("div.cols.wide-left", null, this.top, this.ev)]);
     this.next = 0;
   },
   update(s) {
-    const ts = s.tunnels, on = ts.filter((t) => t.status === "online"), bad = ts.filter((t) => t.enabled && isDown(t)), weak = ts.filter((t) => look(t) === "degraded");
-    const scores = ts.filter((t) => t.enabled && t.health.score != null).map((t) => t.health.score), rx = sumSeries(ts, "rx_hist"), tx = sumSeries(ts, "tx_hist");
+    const ts = s.tunnels, used = ts.filter((t) => t.enabled), bad = used.filter(isDown), weak = ts.filter((t) => look(t) === "degraded"), wait = used.filter((t) => t.status === "checking" || t.status === "switching");
+    const scores = used.filter((t) => t.health.score != null).map((t) => t.health.score), score = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+    const rx = sumSeries(ts, "rx_hist"), tx = sumSeries(ts, "tx_hist"), rtt = avgSeries(used, "rtt_hist");
     const conns = ts.every((t) => t.conns == null) ? null : ts.reduce((a, t) => a + (t.conns || 0), 0), month = ts.reduce((a, t) => a + (t.month ? t.month.rx + t.month.tx : 0), 0);
-    const fig = (l, v, sub, cls) => h("div.fig" + (cls ? "." + cls : ""), null, h("span", null, l), h("b", null, ltr(v)), h("small", null, sub));
-    slot(this.figs, [ts.map((t) => t.status), on.length, bad.length, weak.length, scores, Math.round(last(rx) / 1e4), Math.round(last(tx) / 1e4), conns, Math.round(month / 1e7)], () => [
-      fig("سلامت شبکه", scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) + " / 100" : "—", scores.length ? "میانگین تانل‌های روشن" : "داده‌ای نیست"),
-      fig("تانل‌های سالم", on.length - weak.length + " / " + ts.filter((t) => t.enabled).length, bad.length ? fa.format(bad.length) + " قطع" : weak.length ? fa.format(weak.length) + " دارای اختلال" : ts.some((t) => t.enabled && t.status !== "online") ? "در حال بررسی یا تغییر" : "بدون قطعی", bad.length ? "bad" : weak.length ? "warn" : ""),
-      fig("نودهای متصل", ts.filter((t) => t.link.up).length + 1 + " / " + (ts.length + 1), "با همین سرور"),
-      fig("ترافیک لحظه‌ای", rate((last(rx) || 0) + (last(tx) || 0)), "دریافت و ارسال"),
-      fig("اتصال‌های فعال", conns == null ? "—" : conns.toLocaleString("en-US"), conns == null ? "کرنل این آمار را نمی‌دهد" : "تعداد اتصال، نه کاربر"),
-      fig("مصرف این ماه", bytes(month), "ماه میلادی")]);
+    const ups = used.map((t) => t.up24).filter((v) => v != null), up = ups.length ? ups.reduce((a, b) => a + b, 0) / ups.length : null;
+    // Connected is not the same as healthy: name the worst measured problem instead of claiming all is well.
+    const issue = used.filter((t) => t.health.parts.length && t.health.score < 85).sort((a, b) => a.health.score - b.health.score)[0], why = issue && issue.health.parts.slice().sort((a, b) => b.points - a.points)[0];
+    const state = bad.length ? "bad" : weak.length ? "warn" : !used.length || wait.length ? "idle" : issue ? "warn" : "ok";
+    const title = bad.length ? (bad.length === 1 ? "تانل " + tname(bad[0]) + " قطع است" : fa.format(bad.length) + " تانل قطع است")
+      : weak.length ? (weak.length === 1 ? "تانل " + tname(weak[0]) + " دارای اختلال است" : fa.format(weak.length) + " تانل دارای اختلال است")
+        : !ts.length ? "هنوز سروری وصل نیست" : !used.length ? "همه‌ی تانل‌ها متوقف‌اند" : wait.length ? "در حال بررسی تانل‌ها" : issue ? "تانل‌ها وصل‌اند، ولی باید بررسی شوند" : "همه‌چیز سالم است";
+    const shown = ts.slice().sort((a, b) => (isDown(b) - isDown(a)) || (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 3);
+    this.hero.className = "hero " + state;
+    slot(this.hero, [title, why && [why.key, why.value], score, shown.map((t) => [t.id, t.name, look(t), t.type, Math.round(t.rtt * 10), Math.round(Math.log10(10 + (last(t.rx_hist) || 0))), Math.round(Math.log10(10 + (last(t.tx_hist) || 0)))]), conns, Math.round(month / 1e7), up && up.toFixed(1), used.length], () => [
+      h("div.hero-sum", null, h("div.hero-title", null, ring(score, "huge"), h("div", null, h("h2", null, title), h("p.hint", null, score == null ? "با وصل شدن تانل، سلامت آن اینجا می‌آید." : issue && !bad.length && !weak.length ? [tname(issue), ": ", PART[why.key][0], " ", ltr(why.value + PART[why.key][1])] : "امتیاز سلامت تانل‌های روشن"))),
+        h("div.pills", null, [["آپتایم ۲۴ ساعت", pct(up)], ["اتصال‌های فعال", conns == null ? "—" : conns.toLocaleString("en-US")], ["مصرف این ماه", bytes(month)]].map(([l, v]) => h("span.pill", null, l, h("b", null, ltr(v)))))),
+      h("div.hero-map", null, shown.length ? [shown.map((t) => h("a.leg-row", { href: "#/t/" + t.id }, h("div.leg-head", null, h("b", null, tname(t)), stateTag(t), h("span.grow"), h("span.hint", null, "تاخیر ", ltr(ms(t.rtt)))), route(t))),
+        ts.length > shown.length ? h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها (", fa.format(ts.length), ")") : null]
+        : h("div.empty", null, h("p", null, "دستور اتصال را بسازید و روی سرور دیگر اجرا کنید."), can("admin") && button("افزودن سرور " + otherSide(), "primary", addModal)))]);
+    const kpi = (cls, ic, label, value, sub, series) => h("div.kpi." + cls, null, h("span.kpi-ic", null, icon(ic)), h("div", null, h("span.kpi-l", null, label), h("b", null, ltr(value)), h("small", null, sub)), series ? spark(series) : null);
+    slot(this.kpis, [rx.slice(-40), tx.slice(-40), rtt.slice(-40).map((v) => v && Math.round(v * 10)), ts.filter((t) => t.link.up).length, ts.length], () => [
+      kpi("s1", "down", "دریافت", rate(last(rx)), "همه‌ی تانل‌ها", rx), kpi("s2", "up", "ارسال", rate(last(tx)), "همه‌ی تانل‌ها", tx),
+      kpi("acc", "pulse", "تاخیر میانگین", ms(last(rtt)), "تانل‌های روشن", rtt),
+      kpi("sec", "server", "نودهای متصل", ts.filter((t) => t.link.up).length + 1 + " / " + (ts.length + 1), "با همین سرور", null)]);
+    slot(this.cert, s.server.cert || null, () => certNotice(s.server.cert)); this.cert.classList.toggle("hidden", !this.cert.childNodes.length);
     slot(this.warn, ts.map((t) => [t.status, t.diag, t.op, t.name]), () => ts.map((t) => problem(t, true)).filter(Boolean));
     this.warn.classList.toggle("hidden", !this.warn.childNodes.length);
     slot(this.inv, s.invites, () => s.invites.map(inviteCard)); this.inv.classList.toggle("hidden", !s.invites.length);
     this.leg.replaceChildren(liveLegend(last(rx), last(tx)));
     if (ts.length) liveChart(this.chart, rx, tx); else this.chart.replaceChildren(h("div.empty", null, "با وصل شدن اولین سرور، ترافیک اینجا می‌آید."));
-    slot(this.topo, ts.map((t) => [t.id, t.name, look(t), t.type, Math.round(t.rtt)]), () => topoSvg(s, true));
     const order = ts.slice().sort((a, b) => (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 6);
     slot(this.top, order.map((t) => [t.id, t.name, look(t), t.type, t.rtt, last(t.rx_hist), last(t.tx_hist), t.health.score]), () => [h("div.card-head", null, h("h2", null, "تانل‌ها"), h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها")),
       order.length ? h("div.rows", null, order.map((t) => h("a.row", { href: "#/t/" + t.id }, ring(t.health.score), h("div.row-main", null, h("b", null, tname(t)), h("span", null, stateTag(t), protoTag(t.type))),
-        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), can("admin") && button("افزودن سرور " + otherSide(), "primary", addModal))]);
+        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, "هنوز سروری وصل نشده است.")]);
     slot(this.ev, (S.events || []).slice(0, 6).map((e) => [e.id, e.end, e.title]), () => [h("div.card-head", null, h("h2", null, "آخرین رویدادها"), h("a.link", { href: "#/events" }, "همه")), (S.events || []).length ? eventList(S.events.slice(0, 6), true) : h("div.empty", null, "هنوز رویدادی ثبت نشده است.")]);
   }
 };
@@ -9183,24 +9582,29 @@ const Tunnel = {
       const pick = protoPicker(t.type, t.link, () => sync(), t.ports), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
       dial.value = t.dial;
       const domain = h("input", { dir: "ltr", value: t.domain || "", placeholder: "t.example.com", autocomplete: "off" });
-      const domF = h("label.field", null, h("span", null, "دامنه‌ی DNS (اختیاری)"), domain, h("small.hint", null, "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند."));
-      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
+      const domLabel = h("span"), domHint = h("small.hint"), domF = h("label.field", null, domLabel, domain, domHint);
+      const portHint = h("small.hint"), portF = h("label.field", null, h("span", null, "پورت تانل"), port, portHint), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
       const ok = button("اعمال روی هر دو سرور", "primary", () => confirmBox("تغییر به " + P(pick.value).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
         : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
-        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: P(pick.value).net === "dns" ? domain.value.trim() : undefined });
+        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: wantsDomain(P(pick.value)) ? domain.value.trim() : undefined });
         if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
       }));
-      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", p.net !== "dns"); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
-        port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
+      const plain = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0));
+      const sync = () => { const p = P(pick.value), sni = p.kind === "reality"; portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", !wantsDomain(p)); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
+        domLabel.textContent = tr(sni ? "سایت پوششی (SNI)" : "دامنه‌ی DNS (اختیاری)"); domain.placeholder = sni ? "www.nvidia.com" : "t.example.com";
+        domHint.textContent = tr(sni ? "اتصال دو سرور شبیه بازدید از این سایت دیده می‌شود. خالی: www.nvidia.com" : "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند.");
+        domain.value = pick.value === t.type ? t.domain || "" : "";
+        port.value = pick.value === t.type ? t.udp_port : ""; port.placeholder = plain;
+        portHint.textContent = tr(sni ? "پورت 443 طبیعی‌تر است، اگر روی سرور خارج آزاد باشد. خالی: پورت خودکار." : ""); };
       sync();
       if (t.busy || !can("operator")) ok.disabled = true;
       return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
     });
     b.route.classList.toggle("hidden", t.node_of_other || sv.role !== "iran");
     if (!b.route.contains(document.activeElement) && !b.route.querySelector(".cmd")) slot(b.route, [t.hops, t.busy, t.link.up], () => routeCard(t));
-    b.bh.classList.toggle("hidden", !isForward(t.type));
+    b.bh.classList.toggle("hidden", P(t.type).kind !== "backhaul");
     b.mtu.classList.toggle("hidden", isForward(t.type));
-    if (isForward(t.type) && !b.bh.contains(document.activeElement)) slot(b.bh, [t.type, t.tune, t.busy, t.node_of_other], () => t.node_of_other ? ro : backhaulSettings(t));
+    if (P(t.type).kind === "backhaul" && !b.bh.contains(document.activeElement)) slot(b.bh, [t.type, t.tune, t.busy, t.node_of_other], () => t.node_of_other ? ro : backhaulSettings(t));
     if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : can("admin") ? this.settings(t) : [h("h2", null, "نام و سقف ترافیک"), h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.")]);
     slot(b.mtu, [t.mtu, t.iface_mtu, t.node_of_other, t.status, t.link.version, sv.version], () => [h("h2", null, "اندازه‌ی بسته و نسخه"), h("dl.facts", null, [["MTU فعلی", ltr(t.iface_mtu || "—")], ["تنظیم", t.mtu === "auto" ? "خودکار" : "اندازه‌گیری‌شده"], ["رابط شبکه", mono(t.iface)], ["نسخه‌ی سرور مقابل", ltr(t.link.version || "—")]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
       t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online" || !can("operator"), onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
@@ -9733,7 +10137,7 @@ const Settings = {
         field("نام کاربری", u), h("div.form-row", null, field("رمز فعلی", cur), field("رمز جدید (حداقل ۱۰ حرف)", nw)))), this.twoStep(me)),
       can("owner") ? this.cert(await api("GET", "cert")) : null,
       h("section.card", null, h("div.card-head", null, h("h2", null, me.role === "owner" ? "ورودهای فعال همه‌ی کاربران" : "ورودهای فعال"), me.sessions.length > 1 ? button("خروج از بقیه‌ی دستگاه‌های من", "", (b) => act(b, async () => { await api("DELETE", "me/sessions"); await this.load(); })) : null),
-        h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["کاربر", "آی‌پی", "مرورگر", "آخرین فعالیت", ""].map((x) => h("th", null, x)))), h("tbody", null, me.sessions.map((x) => h("tr", null, h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, ltr(browser(x.agent))), h("td", null, when(x.seen)),
+        h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["کاربر", "آی‌پی", "مرورگر", "آخرین فعالیت", ""].map((x) => h("th", null, x)))), h("tbody", null, me.sessions.map((x) => h("tr", null, h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, ltr(browser(x.agent))), h("td", null, when(x.seen), x.remembered ? h("div.hint", null, "به خاطر سپرده شده") : null),
           h("td", null, x.current ? h("span.tag-ok", null, "همین دستگاه") : button("خروج", "small", (b) => act(b, async () => { await api("DELETE", "me/sessions/" + x.id); await this.load(); }))))))))),
       list ? h("section.card", null, h("h2", null, "گزارش کارها"), h("p.hint", null, "هر ورود و هر تغییری که از پنل یا API انجام شده است."), h("div.scroll.tall", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "کاربر", "آی‌پی", "کار", "نتیجه"].map((x) => h("th", null, x)))),
         h("tbody", null, list.map((x) => h("tr", null, h("td", null, when(x.t)), h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, mono(x.action)), h("td", null, x.status < 400 ? h("span.tag-ok", null, "انجام شد") : h("span.tag-bad", null, x.status === 403 ? "رد شد" : "خطا ", x.status === 403 ? null : ltr(x.status))))))))) : null];
@@ -9746,6 +10150,7 @@ const Settings = {
     const url = "https://" + c.name + ":" + location.port + location.pathname;
     add(card, [h("div.card-head", null, h("h2", null, "گواهی پنل"), h("span.tag-" + (c.active ? "ok" : "warn"), null, c.active ? "معتبر" : "خودامضا")),
       h("p", null, c.active ? ["برای ", ltr(c.name), "، تا ", when(c.ends), c.kind === "acme" ? ". خودش تمدید می‌شود." : ". تمدید خودکار ندارد."] : "مرورگر به گواهی خودامضا هشدار «Your connection is not private» می‌دهد. با گواهی رایگان Let's Encrypt این هشدار برداشته می‌شود."),
+      c.active ? null : h("p.hint", null, c.auto ? "پنل خودش برای گرفتن این گواهی تلاش می‌کند؛ با دکمه‌ی زیر همین حالا هم می‌شود." : "گرفتن خودکار خاموش است چون گواهی را حذف کرده‌اید. با گرفتن دوباره روشن می‌شود."),
       c.active && c.name !== here ? h("div.notice.ok", null, h("div", null, h("p", null, "پنل را از این به بعد با این آدرس باز کنید:"), cmdBox(url))) : c.active && !run ? h("p.hint", null, "اگر هشدار هنوز هست، صفحه را ببندید و دوباره باز کنید.") : null,
       err && !run ? h("div.notice.warn", null, h("div", null, h("h3", null, "گواهی گرفته نشد"), h("p", null, err), h("p.hint", null, "پنل مثل قبل کار می‌کند."))) : null,
       run ? h("div.pres", null, h("span.mark.run.spin"), h("span", null, c.job.step || "در حال شروع")) : saveForm(c.active ? "گرفتن دوباره" : "گرفتن گواهی", async () => { await api("POST", "cert/issue", { name: name.value.trim() }); await again(); },
@@ -9903,7 +10308,8 @@ const Tools = {
 const CORES = {
   kernel: ["کرنل لینوکس", "GPL-2.0", "https://kernel.org", "پروتکل‌های کرنل"], wireguard: ["WireGuard tools", "GPL-2.0", "https://git.zx2c4.com/wireguard-tools", "WireGuard و انواع wg"],
   openvpn: ["OpenVPN", "GPL-2.0", "https://github.com/OpenVPN/openvpn", "OpenVPN"], iodine: ["iodine", "ISC", "https://github.com/yarrick/iodine", "DNS"],
-  gost: ["GOST", "MIT", "https://github.com/go-gost/gost", "WireGuard داخل TLS، وب‌سوکت و بقیه"], backhaul: ["Backhaul", "AGPL-3.0", "https://github.com/Musixal/Backhaul", "Backhaul (هفت ترنسپورت)"]
+  gost: ["GOST", "MIT", "https://github.com/go-gost/gost", "WireGuard داخل TLS، وب‌سوکت و بقیه"], backhaul: ["Backhaul", "AGPL-3.0", "https://github.com/Musixal/Backhaul", "Backhaul (هفت ترنسپورت)"],
+  xray: ["Xray", "MPL-2.0", "https://github.com/XTLS/Xray-core", "REALITY"], udp2raw: ["udp2raw", "MIT", "https://github.com/wangyu-/udp2raw", "WireGuard + FakeTCP"]
 };
 const INTEGRITY = { verified: ["ok", "SHA-256 تأیید شد"], mismatch: ["bad", "SHA-256 نمی‌خواند"], package: ["", "از مخزن سیستم‌عامل"], kernel: ["", "بخشی از سیستم‌عامل"], none: ["", "—"] };
 
@@ -9912,7 +10318,7 @@ const Cores = {
   build(root) {
     this.list = h("section.card", null, h("p.hint", null, "در حال بررسی هسته‌ها…"));
     add(root, [pageHead("هسته‌ها", button("بررسی دوباره", "", (b) => act(b, () => this.load(), "بررسی شد"))), this.list,
-      h("p.hint", null, "این فهرست مربوط به همین سرور است. نسخه‌ی GOST و Backhaul ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و ", mono("mdtun core-install backhaul FILE"), " را بزنید."),
+      h("p.hint", null, "این فهرست مربوط به همین سرور است. نسخه‌ی GOST، Backhaul، Xray و udp2raw ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و ", mono("mdtun core-install backhaul FILE"), " را بزنید."),
       h("p.hint", null, "Backhaul Premium (UTCPMUX، UWSMUX، TCPTUN، FAKETCPTUN) سورس عمومی ندارد و پشتیبانی نمی‌شود.")]);
     this.load().catch((e) => { if (this.list) this.list.replaceChildren(h("p.hint", null, "فهرست هسته‌ها خوانده نشد: " + e.message)); });
   },
@@ -9926,7 +10332,7 @@ const Cores = {
     this.list.replaceChildren(h("div.scroll", null, h("table.cards", null, h("thead", null, h("tr", null, titles.map((x) => h("th", null, x)))),
       h("tbody", null, d.cores.map((c) => {
         const [name, license, src, use] = CORES[c.id], [cls, text] = INTEGRITY[c.integrity === "-" ? "none" : c.integrity] || INTEGRITY.none;
-        const own = c.id === "gost" || c.id === "backhaul";
+        const own = ["gost", "backhaul", "xray", "udp2raw"].includes(c.id);
         const btn = !can("admin") || c.id === "kernel" ? null : !c.installed || c.integrity === "mismatch" ? button("نصب", "small", (b) => run(b, "install", c.id, "نصب شد"))
           : own && !c.tunnels.length ? button("حذف", "small", () => confirmBox("حذف " + name, "فایل این هسته از این سرور پاک می‌شود؛ هر وقت لازم باشد دوباره نصب می‌شود.", "حذف", async () => { await api("POST", "cores", { action: "remove", core: c.id }); await this.load(); })) : null;
         return h("tr", null, h("td", null, h("b", null, ltr(name)), h("div.hint", null, use)),
@@ -10043,21 +10449,26 @@ $("login-form").addEventListener("submit", async (e) => {
   const ask = (on) => { $("lc-box").classList.toggle("hidden", !on); $("lc").required = on; if (!on) $("lc").value = ""; };
   $("login-err").textContent = ""; $("login-btn").disabled = true;
   try {
-    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value, code: $("lc").value.trim() }) });
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value, code: $("lc").value.trim(), remember: $("lr").checked }) });
     const why = r.ok ? "" : (await r.json().catch(() => ({}))).error;
     if (why === "otp") { ask(true); $("lc").focus(); $("login-btn").disabled = false; return; }
     if (why === "otp wrong") { $("lc").value = ""; $("lc").focus(); throw new Error("کد دومرحله‌ای درست نیست یا قبلاً استفاده شده است."); }
     if (!r.ok) throw new Error(r.status === 429 ? "تلاش زیاد بود؛ ۵ دقیقه صبر کنید." : "نام کاربری یا رمز عبور درست نیست.");
-    $("lp").value = ""; ask(false); await showApp();
+    // Ask the browser to keep the password too. Only some browsers can, and none on a certificate they do not trust.
+    if ($("lr").checked && window.PasswordCredential) navigator.credentials.store(new PasswordCredential({ id: $("lu").value, password: $("lp").value })).catch(() => {});
+    pref("remember", $("lr").checked ? "" : "no");
+    $("lp").value = ""; if ($("lp").type === "text") $("lp-show").click(); ask(false); await showApp();
   } catch (x) { $("login-err").textContent = x instanceof TypeError ? "ارتباط با پنل برقرار نشد." : x.message; }
   $("login-btn").disabled = false;
 });
 $("logout-btn").addEventListener("click", logout);
+$("lp-show").addEventListener("click", (e) => { const on = $("lp").type === "password"; $("lp").type = on ? "text" : "password"; e.currentTarget.textContent = on ? "پنهان" : "نمایش"; e.currentTarget.setAttribute("aria-pressed", String(on)); });
 $("theme-btn").addEventListener("click", toggleTheme);
 $("side-btn").addEventListener("click", () => { const on = $("app").classList.toggle("slim"); pref("slim", on ? "1" : ""); });
 document.documentElement.dataset.theme = pref("theme") === "light" ? "light" : "dark";
 if (pref("slim")) $("app").classList.add("slim");
 S.seen = +(pref("seen") || 0);
+$("lr").checked = pref("remember") !== "no";
 addEventListener("hashchange", () => { if (S.state || S.timer) navigate(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.timer) refresh(); });
 fetch("api/session", { credentials: "same-origin" }).then((r) => r.json()).then((j) => j.ok ? showApp() : showLogin()).catch(showLogin);

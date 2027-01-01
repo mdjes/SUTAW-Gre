@@ -1,5 +1,6 @@
 # ---------------------------------------------------------------- tunnel adapters
-# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST), dns (iodine). The P_* tables come from
+# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST), faketcp (WireGuard in udp2raw),
+# dns (iodine), and the port forwarders backhaul and reality. The P_* tables come from
 # src/protocols.json. An adapter works on the loaded tunnel (T_*), which is a real tunnel or a temporary probe.
 RUN_DIR=/run/sutaw-gre
 CARRIER_UNIT=sutaw-tunnel@.service
@@ -234,7 +235,7 @@ up_dns() {
 # --- lifecycle
 make_tunnel() {
     if is_forward "$T_TYPE"; then
-        ! up_backhaul || return 0
+        ! "up_${P_KIND[$T_TYPE]}" || return 0
         drop_tunnel "$T_IF" || :
         return 1
     fi
@@ -262,7 +263,11 @@ drop_tunnel() { # IFACE
 tunnel_outer_rules() {
     local net=${P_NET[$T_TYPE]} dir=--dport
     local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_REMOTE" -d "$PUBLIC_IP") match
-    if is_forward "$T_TYPE"; then bh_firewall; return; fi
+    case ${P_KIND[$T_TYPE]} in
+        backhaul) bh_firewall; return;;
+        reality) reality_firewall; return;;
+        faketcp) faketcp_firewall; return;;
+    esac
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
         icmp) ipt -I "$C_INPUT" 1 "${ends[@]}" -p icmp "${tag[@]}" -j ACCEPT; return;;
@@ -289,11 +294,13 @@ accept_outer() { # MATCH...
     fi
 }
 drop_outer_rules() { # IFACE
-    del_rules_matching filter "$C_INPUT" "--comment \"?(outer|acct)-$1\"? "
-    del_rules_matching mangle "$C_MSS_OUT" "--comment \"?acct-$1\"? "
+    # A counting rule has no target, so its comment can be the end of the line.
+    local end="\"?( |\$)"
+    del_rules_matching filter "$C_INPUT" "--comment \"?(outer|acct)-$1$end"
+    del_rules_matching mangle "$C_MSS_OUT" "--comment \"?acct-$1$end"
     if [[ $ROLE == iran ]]; then
-        del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1\"? "
-        del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1\"? "
+        del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1$end"
+        del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1$end"
     fi
 }
 tunnel_ok() {
@@ -326,8 +333,8 @@ type_supported() {
     fi
     case ${P_KIND[$1]} in
         openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
-        wireguard|carrier) need=wireguard;;
-        backhaul) need='';;
+        wireguard|carrier|faketcp) need=wireguard;;
+        backhaul|reality) need='';;
     esac
     case $need in
         gre|gretap|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
@@ -343,7 +350,9 @@ type_supported() {
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
-    ! is_forward "$1" || backhaul_ok || return 1
+    [[ ${P_KIND[$1]} != backhaul ]] || backhaul_ok || return 1
+    [[ ${P_KIND[$1]} != reality ]] || xray_ok || return 1
+    [[ ${P_KIND[$1]} != faketcp ]] || udp2raw_ok || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -387,10 +396,13 @@ import_cores() {
     local dir=$1 core f arch bin sha
     arch=$(machine_arch)
     [[ -d $dir ]] || return 0
-    for core in gost backhaul; do
+    for core in gost backhaul xray udp2raw; do
         f=$dir/$core-linux-$arch.xz
         [[ -f $f ]] || continue
-        if [[ $core == gost ]]; then bin=$GOST_BIN sha=${GOST_SHA[$arch]:-}; else bin=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$arch]:-}; fi
+        case $core in
+            gost) bin=$GOST_BIN sha=${GOST_SHA[$arch]:-};; backhaul) bin=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$arch]:-};;
+            xray) bin=$XRAY_BIN sha=${XRAY_SHA[$arch]:-};; udp2raw) bin=$UDP2RAW_BIN sha=${UDP2RAW_SHA[$arch]:-};;
+        esac
         [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || continue
         if "install_$core" "$f"; then ok "Installed $core from the offline bundle."; else warn "The $core file in the bundle was not accepted."; fi
     done
@@ -400,7 +412,9 @@ ensure_type() {
     local t=$1
     valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
     type_supported "$t" && return 0
-    if is_forward "$t" && [[ -z ${BACKHAUL_SHA[$(machine_arch)]:-} ]]; then die "Backhaul is not available for $(machine_arch)."; fi
+    case ${P_KIND[$t]} in
+        backhaul|reality|faketcp) [[ -n ${BACKHAUL_SHA[$(machine_arch)]:-} ]] || die "${P_NAME[$t]} is not available for $(machine_arch).";;
+    esac
     type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
     if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
         apt_install wireguard-tools && command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
@@ -414,7 +428,11 @@ ensure_type() {
         systemctl disable --now iodined.service >/dev/null 2>&1 || :
     fi
     if uses_gost "$t"; then install_gost || exit 1; fi
-    if is_forward "$t"; then install_backhaul || exit 1; fi
+    case ${P_KIND[$t]} in
+        backhaul) install_backhaul || exit 1;;
+        reality) install_xray || exit 1;;
+        faketcp) install_udp2raw || exit 1;;
+    esac
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }
 

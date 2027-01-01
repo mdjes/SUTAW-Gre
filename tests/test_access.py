@@ -1,6 +1,7 @@
 """Unit tests for accounts, roles, alerts, backups and the API helpers; no root and no network."""
 import base64
 import copy
+import os
 import ssl
 import time
 import types
@@ -55,6 +56,38 @@ class Accounts(unittest.TestCase):
         self.assertIsNone(a.session(s), "a changed account must log in again")
         with self.assertRaises(ValueError):
             a.delete_user("admin")
+
+    def test_remember_me_survives_a_restart_but_not_a_new_password(self):
+        a = self.a
+        plain = a.new_session("admin", "1.2.3.4", "x")
+        kept = a.new_session("admin", "1.2.3.4", "x", remember=True)
+        with open(h.ACCESS, encoding="utf-8") as f:
+            self.assertNotIn(kept, f.read(), "only a hash of the cookie is stored")
+        later = h.Access("admin", a.owner_hash)
+        self.assertIsNone(later.session(plain))
+        self.assertEqual(later.session(kept)["role"], "owner")
+        self.assertTrue(next(x for x in later.list_sessions("admin", False, kept) if x["current"])["remembered"])
+        # Idle for a day: fine for a remembered device; too old or a reset password: not.
+        later.sessions[h.digest(kept)]["seen"] -= 86400
+        self.assertTrue(later.session(kept))
+        later.sessions[h.digest(kept)]["created"] -= h.REMEMBER_DAYS * 86400
+        self.assertIsNone(later.session(kept))
+        self.assertIsNone(h.Access("admin", a.owner_hash).session(kept))
+        kept = later.new_session("admin", "1.2.3.4", "x", remember=True)
+        self.assertIsNone(h.Access("admin", h.hash_password(PW + "9")).session(kept))
+
+    def test_logout_and_sign_out_everywhere_forget_remembered_devices(self):
+        a = self.a
+        one, two, three = (a.new_session("admin", "1.2.3.4", "x", remember=True) for _ in range(3))
+        a.logout(one)
+        a.end_sessions("admin", keep=two)
+        b = h.Access("admin", a.owner_hash)
+        self.assertIsNone(b.session(one))
+        self.assertIsNone(b.session(three))
+        self.assertTrue(b.session(two))
+        for _ in range(h.REMEMBER_MOST + 3):
+            b.new_session("admin", "1.2.3.4", "x", remember=True)
+        self.assertEqual(len(b.data["remembered"]), h.REMEMBER_MOST)
 
     def test_tokens(self):
         t = self.a.add_token("admin", "mon", "viewer", 1)
@@ -164,6 +197,34 @@ class WebCert(unittest.TestCase):
         self.assertIsNone(h.wants_trusted(b""))
         self.assertIs(h.wants_trusted(b"GET / HTTP/1.1"), False)
         self.assertIs(h.wants_trusted(b"\x16\x03\x01\x00\x05hello"), False)
+
+    def test_the_first_certificate_is_fetched_without_being_asked(self):
+        web, asked, alerts = h.WebCert(), [], []
+        web.remove()
+        os.unlink(web.conf)
+        outcome = [ValueError("مرجع گواهی به‌موقع جواب نداد")]
+
+        def issue(name):
+            asked.append(name)
+            if outcome[0]:
+                raise outcome[0]
+            web.save(name=name, kind="acme", error=None, tries=0)
+        web.issue = issue
+        real, h.WebCert.automatic.__globals__["load_global"] = h.load_global, lambda: {"public_ip": "93.184.216.34", "role": "iran"}
+        try:
+            web.tick(lambda *a: alerts.append(a))
+            web.tick(lambda *a: alerts.append(a))
+            self.assertEqual((asked, len(alerts)), (["93.184.216.34"], 1), "one try at once, then it waits")
+            self.assertTrue(web.state()["error"])
+            web.save(tried=time.time() - 3601)
+            outcome[0] = None
+            web.tick(lambda *a: alerts.append(a))
+            self.assertEqual((len(asked), web.state()["name"], web.state()["error"]), (2, "93.184.216.34", None))
+            web.remove()
+            web.tick(lambda *a: alerts.append(a))
+            self.assertEqual(len(asked), 2, "a certificate removed on purpose stays removed")
+        finally:
+            h.WebCert.automatic.__globals__["load_global"] = real
 
     def test_relay_only_reaches_the_authority(self):
         for url in ("https://example.com/", "http://acme-v02.api.letsencrypt.org/x", "https://acme-v02.api.letsencrypt.org.evil.test/"):

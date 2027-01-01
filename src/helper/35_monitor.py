@@ -1,9 +1,9 @@
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
-FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
+FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-fake", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
                   "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns",
-                  "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
+                  "reality", "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -464,7 +464,7 @@ class Monitor:
         r = {"type": ttype, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None, "error": None}
         start = time.time()
         if is_forward(ttype) and here != "iran":
-            return dict(r, error="Backhaul فقط وقتی پنل روی سرور ایران است")
+            return dict(r, error="تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است")
         try:
             self.node_call(t, "probe_up", 75, type=ttype)
             rc, _, msg = self.panel.cli("probe-up", str(tid), ttype, timeout=75)
@@ -510,8 +510,8 @@ class Monitor:
         if load_global()["role"] != "iran" or t["ports"] == "all":
             order = [x for x in order if not is_forward(x)]
         elif not cfg["order"]:
-            # Only bh-tcp keeps forwarding UDP; dropping it is for the user to decide.
-            order = [x for x in order if not is_forward(x) or x == "bh-tcp"]
+            # Of the port forwarders, only REALITY and bh-tcp keep forwarding UDP; dropping it is for the user to decide.
+            order = [x for x in order if not is_forward(x) or x in ("reality", "bh-tcp")]
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
@@ -728,7 +728,7 @@ class Monitor:
     def apply_tune(self, t, tune):
         """New Backhaul settings on both ends; the old ones come back when the tunnel no longer answers."""
         s, tid = self.st(t["id"]), t["id"]
-        if not is_forward(t["type"]):
+        if PROTOCOLS[t["type"]]["kind"] != "backhaul":
             raise ValueError("این تنظیمات فقط برای تانل‌های Backhaul است")
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
@@ -763,6 +763,8 @@ class Monitor:
         if ttype not in TYPES:
             raise ValueError("نوع تانل درست نیست")
         if linked and rep.get("types") and ttype not in rep["types"] + (rep.get("installable") or []):
+            if newer_version(HELPER_VERSION, rep.get("version") or "0"):
+                raise ValueError("اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید")
             raise ValueError(f"سرور مقابل از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
         if ttype not in self.types_here() + self.local_installable:
             raise ValueError(f"کرنل این سرور از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
@@ -770,9 +772,9 @@ class Monitor:
             raise ValueError("شماره‌ی پورت درست نیست")
         if is_forward(ttype):
             if load_global()["role"] != "iran":
-                raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
+                raise ValueError("تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است")
             if t["ports"] == "all":
-                raise ValueError("Backhaul «همه‌ی پورت‌ها» ندارد؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید")
+                raise ValueError("تانل‌های پورت‌فوروارد «همه‌ی پورت‌ها» ندارند؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید")
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))

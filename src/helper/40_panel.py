@@ -156,7 +156,7 @@ class Panel:
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
                for k, v in sorted(self.load_invites().items() if admin else (), key=lambda kv: kv[1].get("created", 0))]
         tg = mon.settings.get()["telegram"]
-        return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
+        return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port, cert=self.web.brief(),
                                user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
                 "backhaul": BACKHAUL,
                 "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", "") if admin else "", "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
@@ -275,13 +275,13 @@ class Panel:
         job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
 
     def forward_test(self, t, job):
-        """A Backhaul tunnel has no tunnel addresses: everything is measured through its own probe port."""
+        """A port-forwarding tunnel has no tunnel addresses: everything is measured through its own probe port."""
         steps, metrics = job["steps"], {}
 
         def step(name, status, detail=""):
             steps.append({"name": name, "status": status, "detail": detail})
         info = forward_info(t["iface"])
-        step("Backhaul on this server", "ok" if info else "fail", "running" if info else "not running")
+        step(PROTOCOLS[t["type"]]["name"] + " on this server", "ok" if info else "fail", "running" if info else "not running")
         pub = ping_stats(t["peer"], count=5)
         step("Other server (public IP)", "ok" if pub["avg"] is not None else "warn",
              f"avg {pub['avg']:.1f} ms  loss {pub['loss']:.0f}%" if pub["avg"] is not None else f"{t['peer']} does not answer ping")
@@ -617,17 +617,20 @@ def run_panel():
                 if r is None:
                     return self.send_error(404)
                 if r == "/api/login":
-                    code, answer, name = panel.login(ip, self.body())
+                    self.sent = self.body()
+                    code, answer, name = panel.login(ip, self.sent)
                     if not name:
                         return self.send_json(code, answer)
-                    tok = panel.access.new_session(name, ip, self.headers.get("User-Agent", ""))
+                    remember = self.sent.get("remember") is True
+                    tok = panel.access.new_session(name, ip, self.headers.get("User-Agent", ""), remember)
                     panel.mon.store.add_audit(name, ip, "POST login", 200)
-                    return self.send_json(200, answer, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_HOURS * 3600}"})
+                    # Without "remember me" the cookie goes away when the browser is closed.
+                    age = f"; Max-Age={REMEMBER_DAYS * 86400}" if remember else ""
+                    return self.send_json(200, answer, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict{age}"})
                 if not self.authorize("POST", r):
                     return
                 if r == "/api/logout":
-                    with panel.access.lock:
-                        panel.access.sessions.pop(self.session() or "", None)
+                    panel.access.logout(self.session())
                     return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s=; Path={panel.base}; Max-Age=0"})
                 if r == "/api/restore":
                     b = self.body(2 << 20)
@@ -640,7 +643,7 @@ def run_panel():
                     return
                 ttype = b.get("type", "gre")
                 if is_forward(ttype) and load_global()["role"] != "iran":
-                    raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
+                    raise ValueError("تانل‌های پورت‌فوروارد فقط وقتی پنل روی سرور ایران است")
                 if ttype not in TYPES:
                     raise ValueError("invalid tunnel type")
                 if r == "/api/tunnels":
@@ -686,7 +689,7 @@ def run_panel():
                     return self.send_json(200, {"ok": True, "passed": bool(res.get("passed")), "summary": str(res.get("summary", ""))[:300], "lines": [str(x)[:300] for x in (res.get("lines") or [])[:40]]})
                 if r == "/api/cores":
                     action, core = b.get("action"), b.get("core")
-                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "wireguard", "openvpn", "iodine"):
+                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "xray", "udp2raw", "wireguard", "openvpn", "iodine"):
                         raise ValueError("درخواست درست نیست")
                     rc, _, msg = panel.cli("core-" + action, core, timeout=900)
                     if rc != 0:

@@ -2,6 +2,7 @@
 ACCESS = os.path.join(CONF_DIR, "access.json")
 ROLES = ("viewer", "operator", "admin", "owner")   # each role can do everything the ones before it can
 SESSION_HOURS, SESSION_IDLE = 12, 2 * 3600
+REMEMBER_DAYS, REMEMBER_MOST = 30, 10    # "remember me": how long, and how many devices per account
 SCRYPT = (2 ** 15, 8, 1)
 hash_lock = threading.Lock()    # one scrypt (32 MB) at a time, so many logins cannot use up a small server
 
@@ -47,13 +48,15 @@ class Access:
         self.sessions, self.pending, self.fails = {}, {}, {}
         self.dummy = hash_password(secrets.token_hex(8))
         d = self.data = read_json(ACCESS, {})
-        for k in ("users", "tokens", "owner"):
+        for k in ("users", "tokens", "owner", "remembered"):
             if not isinstance(d.get(k), dict):
                 d[k] = {}
         if d["owner"].get("for") != digest(hash_):
             # The password was reset on the server itself: that also turns two-step login off, for a lost phone.
             d["owner"] = {"for": digest(hash_)}
             self.save()
+        # Keys are hashes of the cookie value, so nothing on disk can be used to sign in.
+        self.sessions = {k: v for k, v in d["remembered"].items() if isinstance(v, dict) and {"user", "ip", "agent", "created", "seen", "pw"} <= set(v)}
 
     def save(self):
         os.makedirs(CONF_DIR, exist_ok=True)
@@ -183,37 +186,60 @@ class Access:
                 self.record(name).pop(k, None)
             self.save()
 
-    # --- sessions (in memory only; a panel restart signs everyone out)
-    def new_session(self, name, ip, agent):
+    # --- sessions: kept in memory, except the "remember me" ones, which survive a restart of the panel
+    def new_session(self, name, ip, agent, remember=False):
         tok, now = secrets.token_urlsafe(32), time.time()
         with self.lock:
-            self.sessions[tok] = {"user": name, "ip": ip, "agent": agent[:160], "created": now, "seen": now}
+            s = {"user": name, "ip": ip, "agent": agent[:160], "created": now, "seen": now, "pw": digest(self.account(name)["hash"])}
+            self.sessions[digest(tok)] = s
+            if remember:
+                kept = self.data["remembered"]
+                kept[digest(tok)] = s
+                for k in sorted((k for k, v in kept.items() if v["user"] == name), key=lambda k: -kept[k]["seen"])[REMEMBER_MOST:]:
+                    self.drop(k)
             self.record(name)["last"] = int(now)
             self.save()
         return tok
 
     def session(self, tok):
-        now = time.time()
+        now, key = time.time(), digest(tok or "")
         with self.lock:
-            s = self.sessions.get(tok or "")
+            s = self.sessions.get(key)
             if not s:
                 return None
-            a = self.account(s["user"])
-            if not a or now - s["created"] > SESSION_HOURS * 3600 or now - s["seen"] > SESSION_IDLE:
-                self.sessions.pop(tok, None)
+            a, kept = self.account(s["user"]), key in self.data["remembered"]
+            # A changed password, here or on the server, ends every session made with the old one.
+            if not a or digest(a["hash"]) != s["pw"] or now - s["created"] > (REMEMBER_DAYS * 86400 if kept else SESSION_HOURS * 3600) \
+                    or (not kept and now - s["seen"] > SESSION_IDLE):
+                if self.drop(key):
+                    self.save()
                 return None
             s["seen"] = now
             return {"name": s["user"], "role": a["role"], "via": "session"}
 
-    def list_sessions(self, name, everyone, current):
+    def drop(self, key):
+        """Forget one session; True when it was a remembered one and the file has to be written."""
+        self.sessions.pop(key, None)
+        return self.data["remembered"].pop(key, None) is not None
+
+    def logout(self, tok):
         with self.lock:
-            return [{"id": digest(k)[:12], "user": s["user"], "ip": s["ip"], "agent": s["agent"], "created": int(s["created"]), "seen": int(s["seen"]), "current": k == current}
+            if self.drop(digest(tok or "")):
+                self.save()
+
+    def list_sessions(self, name, everyone, current):
+        now = digest(current or "")
+        with self.lock:
+            return [{"id": k[:12], "user": s["user"], "ip": s["ip"], "agent": s["agent"], "created": int(s["created"]), "seen": int(s["seen"]),
+                     "current": k == now, "remembered": k in self.data["remembered"]}
                     for k, s in sorted(self.sessions.items(), key=lambda x: -x[1]["seen"]) if everyone or s["user"] == name]
 
     def end_sessions(self, name, sid=None, keep=None, everyone=False):
+        keep = digest(keep) if keep else None
         with self.lock:
-            for k in [k for k, s in self.sessions.items() if (everyone or s["user"] == name) and (sid is None or digest(k)[:12] == sid) and k != keep]:
-                self.sessions.pop(k)
+            kept = [self.drop(k) for k in [k for k, s in self.sessions.items() if (everyone or s["user"] == name) and (sid is None or k[:12] == sid) and k != keep]]
+            if any(kept):
+                self.save()
 
     # --- API tokens; only their hash is stored
     def add_token(self, by, name, role, days):

@@ -29,6 +29,8 @@ What "tested" means here: the type connected and carried traffic between two vir
 | WireGuard + HTTPS poll | `wg-phts` | yes | experimental | yes, Ubuntu kernel VM |
 | WireGuard + ICMP | `wg-icmp` | yes | experimental | yes, Ubuntu kernel VM |
 | DNS (iodine) | `dns` | no | experimental | yes, Ubuntu kernel VM |
+| REALITY | `reality` | yes | experimental | yes, network namespace lab with a local cover site |
+| WireGuard + FakeTCP | `wg-fake` | yes | experimental | yes, Ubuntu 26.04 kernel VM |
 | Backhaul TCP | `bh-tcp` | no | experimental | yes, Backhaul lab |
 | Backhaul TCPMUX | `bh-tcpmux` | no | experimental | yes, Backhaul lab |
 | Backhaul WebSocket | `bh-ws` | no | experimental | yes, Backhaul lab |
@@ -45,6 +47,13 @@ What "tested" means here: the type connected and carried traffic between two vir
 | Load sharing | VXLAN to two Foreign servers (lab) |
 | Address lists | VXLAN and Backhaul TCP (lab) |
 | Offline bundle | amd64 install and upgrade on hosts without internet (lab); arm64 bundle built, not run |
+
+## Features new in 6.1
+
+| Feature | Tested with |
+|---|---|
+| Remember me | unit tests and a browser against the lab panel |
+| Automatic certificate | unit tests of the trigger and retries; fetching itself was tested in 5.10 against a test certificate authority |
 
 ## Systems
 

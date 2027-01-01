@@ -208,7 +208,10 @@ tunnel_set() (
     SUTAW_QUIET=1 load_tunnel "$id"
     while (( $# )); do
         case $1 in
-            --type) valid_type "${2:-}" || die "Invalid tunnel type (one of: $TYPES)"; T_TYPE=$2 swap=1; shift 2;;
+            --type) valid_type "${2:-}" || die "Invalid tunnel type (one of: $TYPES)"
+                    # The domain means something else for DNS (delegated zone) and REALITY (the site it imitates).
+                    [[ ${P_KIND[$T_TYPE]} == "${P_KIND[$2]}" || ! ${P_KIND[$T_TYPE]} =~ ^(dns|reality)$ && ! ${P_KIND[$2]} =~ ^(dns|reality)$ ]] || T_DOMAIN=''
+                    T_TYPE=$2 swap=1; shift 2;;
             --udp-port) [[ -z ${2:-} ]] || valid_port "$2" || die 'Invalid UDP port.'; T_PORT=${2:-} swap=1; shift 2;;
             --mtu) valid_mtu "${2:-}" || die 'Invalid MTU (576-9000 or auto).'; T_MTU=$2 swap=1; shift 2;;
             --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
@@ -243,10 +246,11 @@ tunnel_set() (
     conf=$TUN_DIR/$id.conf old=$(mktemp)
     cp "$conf" "$old"
     save_tunnel "$conf"
+    local new=$T_TYPE
     if (( swap )) && ! tunnel_swap "$id"; then
         install -m 0600 "$old" "$conf"; rm -f "$old"
         tunnel_swap "$id" || warn 'The previous tunnel could not be restored either.'
-        die "Could not create the $T_TYPE tunnel; the previous settings were restored."
+        die "Could not create the $new tunnel; the previous settings were restored."
     fi
     rm -f "$old"
     exec 9>&-   # a swap above still holds the runtime lock, which the steps below take themselves
@@ -260,12 +264,12 @@ tunnel_set() (
 share_check() {
     [[ -n $T_SHARE ]] || return 0
     local m other
-    ! is_forward "$T_TYPE" || die 'Backhaul tunnels cannot share their ports.'
+    ! is_forward "$T_TYPE" || die 'Port-forwarding tunnels cannot share their ports.'
     for m in $T_SHARE; do
         other=${m%%:*}
         [[ $other == "$id" ]] && continue
         valid_id "$other" && [[ -f $TUN_DIR/$other.conf ]] || die "No tunnel $other on this server."
-        ( SUTAW_QUIET=1 load_tunnel "$other"; ! is_forward "$T_TYPE" ) || die "Tunnel $other is a Backhaul tunnel and cannot take shared ports."
+        ( SUTAW_QUIET=1 load_tunnel "$other"; ! is_forward "$T_TYPE" ) || die "Tunnel $other forwards ports itself and cannot take shared ports."
     done
 }
 tunnel_rebuild() (

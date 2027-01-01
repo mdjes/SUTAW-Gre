@@ -1,7 +1,7 @@
 // ---------------- shared parts
 const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
 const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
-const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["stealth", "استتار", "ترافیک شبیه چیز دیگری دیده می‌شود"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
 const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP", icmp: "ICMP", dns: "DNS 53" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
@@ -31,11 +31,21 @@ const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخ�
 const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
   : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
-const isForward = (id) => P(id).kind === "backhaul";
+const isForward = (id) => ["backhaul", "reality"].includes(P(id).kind);
+// One direction of the wire. The dashes run faster the more traffic there is.
+function lane(cls, bits) {
+  const i = h("i.lane." + cls);
+  i.style.setProperty("--dur", Math.max(0.45, Math.min(2.8, 3 - Math.log10(Math.max(10, bits || 0)) / 3)).toFixed(2) + "s");
+  return i;
+}
+// The two servers and the tunnel between them, drawn with Iran on the left.
 function route(t) {
   let iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
   if (isForward(t.type)) { iran = "پورت‌ها"; out = "127.0.0.1"; }   // no tunnel addresses: the ports are forwarded directly
-  return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
+  const toOut = last(isIran() ? t.tx_hist : t.rx_hist), toIran = last(isIran() ? t.rx_hist : t.tx_hist);
+  const end = (name, addr) => h("div.end", null, h("span.node-ic", null, icon("server")), h("span", null, h("b", null, name), mono(addr)));
+  return h("div.route." + look(t), null, end("ایران", iran), h("div.wire", null, h("div.flow", { "aria-hidden": "true" }, lane("up", toOut), lane("down.back", toIran)),
+    h("span.via", null, P(t.type).enc ? icon("lock") : null, ltr(P(t.type).name))), end("خارج", out));
 }
 // Start the full test of one tunnel and show how it ended, without leaving the list.
 function testButton(t) {
@@ -45,9 +55,10 @@ function testButton(t) {
   return h("span.testline", null, b, run ? h("span.mark.run.spin") : v ? h("a.tag-" + v[0], { href: "#/t/" + t.id + "/diag", title: when(x.at) }, v[1]) : null);
 }
 function spark(a, cls) {
-  const v = a.slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);
-  return svg("svg", { class: "spark " + (cls || ""), viewBox: "0 0 100 24", preserveAspectRatio: "none", "aria-hidden": "true" },
-    svg("path", { d: v.map((y, i) => (i ? "L" : "M") + (i / n * 100).toFixed(1) + " " + (22 - y / max * 20).toFixed(1)).join("") || "M0 22h100" }));
+  const v = a.filter((x) => x != null).slice(-40), max = Math.max(1, ...v), n = Math.max(1, v.length - 1);
+  const d = v.map((y, i) => (i ? "L" : "M") + (i / n * 100).toFixed(1) + " " + (30 - y / max * 26).toFixed(1)).join("") || "M0 30h100";
+  return svg("svg", { class: "spark " + (cls || ""), viewBox: "0 0 100 32", preserveAspectRatio: "none", "aria-hidden": "true" },
+    svg("path", { class: "area", d: d + "L100 32L0 32Z" }), svg("path", { class: "edge", d }));
 }
 function problem(t, compact) {
   const acts = [];
@@ -66,8 +77,12 @@ function liveChart(box, rx, tx) {
   const root = svg("svg", { height: H, viewBox: `0 0 ${w} ${H}`, role: "img", "aria-label": "سرعت لحظه‌ای" });
   axis(root, w, H, pad, max, rate);
   const X = (i, len) => pad.l + (i + n - len) / (n - 1) * (w - pad.l - 4), Y = (v) => H - pad.b - v / max * (H - pad.t - pad.b);
-  for (const [a, c] of [[rx, "var(--s1)"], [tx, "var(--s2)"]])
-    if (a.length) root.append(svg("path", { d: a.map((v, i) => (i ? "L" : "M") + X(i, a.length).toFixed(1) + " " + Y(v).toFixed(1)).join(""), fill: "none", stroke: c, "stroke-width": 2, "stroke-linejoin": "round" }));
+  for (const [a, c] of [[rx, "var(--s1)"], [tx, "var(--s2)"]]) {
+    if (!a.length) continue;
+    const d = a.map((v, i) => (i ? "L" : "M") + X(i, a.length).toFixed(1) + " " + Y(v).toFixed(1)).join("");
+    root.append(svg("path", { d: d + `L${X(a.length - 1, a.length).toFixed(1)} ${H - pad.b}L${X(0, a.length).toFixed(1)} ${H - pad.b}Z`, fill: c, "fill-opacity": 0.12 }),
+      svg("path", { d, fill: "none", stroke: c, "stroke-width": 2, "stroke-linejoin": "round" }));
+  }
   const hit = svg("rect", { class: "hit flat", x: pad.l, y: 0, width: Math.max(0, w - pad.l), height: H });
   let at = 0;
   hit.addEventListener("pointermove", (e) => { const b = hit.getBoundingClientRect(); at = Math.round((e.clientX - b.left) / b.width * (n - 1)); }, true);
@@ -90,30 +105,45 @@ function support(id, link, ports) {
   if (isForward(id) && ports === "all") return ["no", "فهرست پورت می‌خواهد؛ «همه‌ی پورت‌ها» ندارد"];
   if (sv.types && !here && !later) return ["no", "کرنل این سرور پشتیبانی نمی‌کند"];
   if (link && link.up && link.types) {
-    if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", "سرور مقابل پشتیبانی نمی‌کند"];
+    if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", link.version && link.version !== sv.version ? "اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید" : "سرور مقابل پشتیبانی نمی‌کند"];
     if (!link.types.includes(id)) return ["install", "روی سرور مقابل خودکار نصب می‌شود"];
   }
   return sv.types && !here ? ["install", "نیازهایش خودکار نصب می‌شود"] : ["ok", "آماده"];
 }
+const wantsDomain = (p) => p.net === "dns" || p.kind === "reality";
 const carries = (p) => p.kind !== "backhaul" || p.via === "tcp" ? "هر دو" : p.via === "udp" ? "فقط UDP" : "فقط TCP";
 function protoPicker(value, link, onpick, ports) {
-  const e = h("div.picker"), info = h("div.proto-info");
+  const e = h("div.picker"), info = h("div.proto-info"), none = h("p.hint.hidden", null, "پروتکلی با این جستجو پیدا نشد.");
+  let only = "all";
   e.value = value;
   const draw = () => {
     const p = P(e.value), s = support(e.value, link, ports);
     info.replaceChildren(); add(info, [h("h3", null, ltr(p.name), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null), h("p", null, p.fit), h("p.hint", null, p.limit),
-      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" || p.kind === "reality" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => h("div", null, h("dt", null, a), h("dd", null, b))))]);
   };
-  for (const [g, title, sub] of GROUPS) {
-    const list = Object.values(S.proto).filter((p) => p.group === g);
-    e.append(h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.chips", null, list.map((p) => {
-      const s = support(p.id, link, ports)[0];
-      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link, ports)[1], onclick: () => {
-        e.value = p.id; e.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
-      } }, p.enc ? icon("lock") : null, ltr(p.name));
-    }))));
-  }
-  draw(); e.append(info);
+  const filter = () => {
+    const q = search.value.trim().toLowerCase();
+    let shown = 0;
+    for (const g of groups) {
+      let n = 0;
+      for (const b of g.querySelectorAll(".pcard")) {
+        const p = P(b.dataset.id);
+        const hit = (!q || [p.name, p.id, netLabel(p), p.fit].join(" ").toLowerCase().includes(q)) && (only === "all" || (only === "ready" ? b.dataset.s === "ok" : only === "tcp" ? p.net === "tcp" : p.enc));
+        b.classList.toggle("hidden", !hit); if (hit) n++;
+      }
+      g.classList.toggle("hidden", !n); shown += n;
+    }
+    none.classList.toggle("hidden", !!shown);
+  };
+  const search = h("input", { type: "search", placeholder: "جستجوی پروتکل", "aria-label": "جستجوی پروتکل", oninput: filter, onkeydown: (ev) => { if (ev.key === "Enter") ev.preventDefault(); } });
+  const groups = GROUPS.map(([g, title, sub]) => h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.pick-grid", null, Object.values(S.proto).filter((p) => p.group === g).map((p) => {
+    const [s, why] = support(p.id, link, ports);
+    return h("button.pcard", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, "data-s": s, title: why, onclick: () => {
+      e.value = p.id; e.querySelectorAll(".pcard").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
+    } }, h("span.pn", null, p.enc ? icon("lock") : null, ltr(p.name)), h("span.pm", null, netLabel(p) ? ltr(netLabel(p)) : null, h("span.dot." + s), s === "ok" ? "آماده" : s === "install" ? "نصب می‌شود" : "ناسازگار"));
+  }))));
+  add(e, [h("div.pick-bar", null, search, segmented([["all", "همه"], ["ready", "آماده"], ["tcp", "TCP"], ["enc", "رمزدار"]], only, (v) => { only = v; filter(); })), info, groups, none]);
+  draw();
   return e;
 }
 
@@ -149,7 +179,7 @@ function addModal() {
       show([h("label.field", null, h("span", null, "پورت‌هایی که از ایران به خارج می‌روند"), ports), h("p.hint", null, PORT_HINT)], () => {
         const p = normPorts(ports.value);
         if (p !== "all" && !PORTS_RE.test(p)) throw new Error(p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه.");
-        if (p === "all" && isForward(d.type)) throw new Error("Backhaul فهرست پورت می‌خواهد؛ «all» ندارد.");
+        if (p === "all" && isForward(d.type)) throw new Error("این پروتکل فهرست پورت می‌خواهد؛ «all» ندارد.");
         d.ports = p; step++; draw();
       });
     } else if (step === 3) {
