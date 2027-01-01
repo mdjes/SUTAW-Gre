@@ -89,7 +89,7 @@ deploy() (
     set -Eeuo pipefail
     root; deps
     # Plain (non-local) variables: this runs in a subshell, and the EXIT trap must still see them.
-    candidate=$1 stage=${2:-} backup='' path='' old_active=0 old_enabled=0 old_timer=0 committed=0 stopped=0 id=''
+    candidate=$1 stage=${2:-} backup='' path='' old_active=0 old_enabled=0 old_timer=0 committed=0 stopped=0 live=0 id=''
 
     validate_core "$candidate" || die 'Invalid candidate script.'
     mkdir -p "$STATE" "$(dirname "$INSTALL_PATH")" /run/lock "$LIB_DIR"
@@ -118,16 +118,21 @@ deploy() (
         if (( committed == 0 && stopped == 1 )); then
             set +e
             warn 'Deployment failed; restoring previous files and service.'
-            systemctl stop "$TIMER" "$HEALTH_SERVICE" "$SERVICE" 2>/dev/null
-            # Stop with the NEW stop logic first so new-style runtime is cleaned before the old version restarts.
-            "$INSTALL_PATH" stop-runtime >/dev/null 2>&1
+            systemctl stop "$TIMER" "$HEALTH_SERVICE" 2>/dev/null
+            if (( live == 0 )); then
+                systemctl stop "$SERVICE" 2>/dev/null
+                # Stop with the NEW stop logic first so new-style runtime is cleaned before the old version restarts.
+                "$INSTALL_PATH" stop-runtime >/dev/null 2>&1
+            fi
             for p in "${paths[@]}"; do
                 if [[ -f $backup/$(basename "$p") ]]; then cp -a "$backup/$(basename "$p")" "$p"; else rm -f "$p"; fi
             done
             rm -rf "$CONF_DIR"; if [[ -d $backup/conf.d ]]; then cp -a "$backup/conf.d" "$CONF_DIR"; fi
             systemctl daemon-reload
             (( old_enabled )) && systemctl enable "$SERVICE" >/dev/null 2>&1
-            if (( old_active )); then systemctl reset-failed "$SERVICE"; systemctl start "$SERVICE" || warn 'Old service failed to restart; inspect: journalctl -u sutaw-gre'; fi
+            if (( live )); then
+                "$INSTALL_PATH" reconcile >/dev/null 2>&1 || systemctl restart "$SERVICE" || warn 'Old service failed to restart; inspect: journalctl -u sutaw-gre'
+            elif (( old_active )); then systemctl reset-failed "$SERVICE"; systemctl start "$SERVICE" || warn 'Old service failed to restart; inspect: journalctl -u sutaw-gre'; fi
             (( old_timer )) && systemctl enable --now "$TIMER" >/dev/null 2>&1
             warn "Backup retained: $backup"
         elif (( committed == 1 )); then
@@ -135,15 +140,19 @@ deploy() (
         fi
         exit "$rc"
     }
+    # Only tunnel settings change (same script, same server settings): the service keeps running and only the
+    # changed tunnels are rebuilt.
+    if [[ -n $stage ]] && (( old_active )) && [[ -f $STATE/active && -d $STATE/links ]] && cmp -s "$backup/candidate" "$INSTALL_PATH" &&
+        { [[ ! -f $stage/sutaw-gre.conf ]] || cmp -s "$stage/sutaw-gre.conf" "$CONFIG"; }; then live=1; fi
     trap rollback_deploy EXIT
     stopped=1
     systemctl stop "$TIMER" "$HEALTH_SERVICE" 2>/dev/null || :
-    if (( old_active )); then systemctl stop "$SERVICE" || :; fi
+    if (( old_active && ! live )); then systemctl stop "$SERVICE" || :; fi
     install -m 0755 "$backup/candidate" "$INSTALL_PATH.new"
     mv -f "$INSTALL_PATH.new" "$INSTALL_PATH"
     ln -sfn "$INSTALL_PATH" "$SHORTCUT"
     # Clean any runtime the stop above did not (v2/v3 runtime left up by an in-place file swap).
-    "$INSTALL_PATH" stop-runtime >/dev/null
+    (( live )) || "$INSTALL_PATH" stop-runtime >/dev/null
     bash "$INSTALL_PATH" emit-helper > "$HELPER.new"
     helper_changed=0
     cmp -s "$HELPER.new" "$HELPER" || helper_changed=1
@@ -167,14 +176,15 @@ deploy() (
     systemctl daemon-reload
     systemctl reset-failed "$SERVICE" 2>/dev/null || :
     systemctl enable "$SERVICE" >/dev/null 2>&1
-    systemctl start "$SERVICE"
+    if (( live )); then "$INSTALL_PATH" reconcile; else systemctl start "$SERVICE"; fi
     systemctl enable --now "$TIMER" >/dev/null 2>&1
     if [[ -f $UNIT_DIR/$AGENT_SERVICE ]]; then systemctl enable --now "$AGENT_SERVICE" >/dev/null 2>&1 || warn 'Agent failed to start.'
     else systemctl disable --now "$AGENT_SERVICE" >/dev/null 2>&1 || :; fi
     committed=1
     # Running panel/agent keep the old code until restarted. --no-block: this deploy may be their own child.
     if (( helper_changed )); then systemctl --no-block try-restart "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :; fi
-    ok 'Deployment complete; tunnels started and health timer enabled.'
+    if (( live )); then ok 'Saved. Only the changed tunnels were restarted.'
+    else ok 'Deployment complete; tunnels started and health timer enabled.'; fi
 )
 check_config() {
     root; load_config

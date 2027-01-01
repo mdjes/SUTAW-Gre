@@ -12,6 +12,7 @@ class Panel:
         self.replies, self.calls = {}, {}  # answers by Idempotency-Key, and recent calls per API token
         self.lock = threading.Lock()
         self.cli_lock = threading.Lock()
+        self.install_lock = threading.Lock()
         self.invite_lock = threading.Lock()  # one code must never register two servers
         self.tests = {}
         self.cert = os.path.join(CONF_DIR, "panel.crt")
@@ -81,8 +82,18 @@ class Panel:
             self.hash = a.owner_hash = new
 
     # --- CLI
+    # Installing can take many minutes (downloads, apt), so it waits in a line of its own and never holds up a
+    # failover or any other change. Commands that only read need no line; the script has its own locks for the rest.
+    INSTALLS = ("type-install", "core-install", "carrier-install")
+    READS = ("cores-json", "tunnel-config", "acl-preview")
+
+    def cli_line(self, command):
+        if command in self.INSTALLS:
+            return self.install_lock
+        return threading.Lock() if command in self.READS else self.cli_lock
+
     def cli(self, *args, timeout=240):
-        with self.cli_lock:
+        with self.cli_line(args[0]):
             r = subprocess.run([CLI] + list(args), capture_output=True, text=True, timeout=timeout,
                                env=dict(os.environ, TERM="dumb"))
         clean = re.sub(r"\x1b\[[0-9;]*m", "", (r.stdout + "\n" + r.stderr)).strip()

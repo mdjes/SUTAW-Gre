@@ -82,4 +82,8 @@ self_install() {
     fi
     return 0
 }
-ipt() { iptables -w 10 "$@"; }
+# While RULE_BATCH names a directory, rules are only recorded there and then written in one step.
+RULE_BATCH=''
+ipt() {
+    if [[ -n $RULE_BATCH ]]; then rule_record "$@"; else iptables -w 10 "$@"; fi
+}

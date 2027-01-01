@@ -1,3 +1,65 @@
+# ---------------------------------------------------------------- rules in one step
+# iptables-restore swaps the contents of the SUTAW chains in a single commit per table, so a change to one tunnel
+# never leaves the others without their rules, not even for a moment.
+batch_start() { RULE_BATCH=$(mktemp -d); }
+batch_end() { rm -rf "$RULE_BATCH"; RULE_BATCH=''; }
+rule_record() { # [-t TABLE] -N CHAIN | -A ... | -I ...
+    local t=filter
+    [[ $1 != -t ]] || { t=$2; shift 2; }
+    case $1 in
+        -N) printf ':%s - [0:0]\n' "$2" >> "$RULE_BATCH/$t.chains";;
+        -A|-I) printf '%s\n' "$*" >> "$RULE_BATCH/$t.rules";;
+        *) iptables -w 10 -t "$t" "$@";;
+    esac
+}
+# A listed chain is emptied and refilled. JUMPS (optional) are extra lines for the built-in chains.
+batch_load() { # TABLE [JUMPS]
+    {
+        printf '*%s\n' "$1"
+        [[ ! -f $RULE_BATCH/$1.chains ]] || sort -u "$RULE_BATCH/$1.chains"
+        [[ ! -f $RULE_BATCH/$1.rules ]] || cat "$RULE_BATCH/$1.rules"
+        [[ -z ${2:-} ]] || printf '%s' "$2"
+        printf 'COMMIT\n'
+    } | iptables-restore -w 10 --noflush
+}
+# Writes every table. The jumps into the SUTAW chains are put back on top, in a fixed order; destination NAT last.
+rules_commit() {
+    local table t p c n jumps
+    for table in filter mangle nat; do
+        jumps=''
+        while read -r t p c; do
+            [[ $t == "$table" ]] || continue
+            if [[ $ROLE == foreign ]] && iran_only_chain "$c"; then continue; fi
+            n=$(iptables -w 10 -t "$t" -S "$p" | grep -cx -- "-A $p -j $c" || :)
+            while (( n-- > 0 )); do jumps+="-D $p -j $c"$'\n'; done
+            jumps+="-I $p 1 -j $c"$'\n'
+        done < <(chain_specs)
+        batch_load "$table" "$jumps" || return 1
+    done
+}
+# Rules of a running protocol test or live test stay: they were put on top, so they go back on top.
+keep_test_rules() {
+    local t p c line
+    local -a words
+    while read -r t p c; do
+        while read -r line; do
+            read -ra words <<< "${line#-A "$c" }"
+            ipt -t "$t" -I "$c" 1 "${words[@]}"
+        done < <(iptables -w 10 -t "$t" -S "$c" 2>/dev/null |
+            grep -E -- '-[io] sgpr[0-9]+ |--comment "?(outer|acct)-sgpr[0-9]+|--comment "?sutaw-test' | tac || :)
+    done < <(chain_specs)
+}
+# Chains of tunnels that no longer share ports or restrict addresses: nothing jumps to them any more.
+chains_prune() {
+    local spec t base c rules
+    for spec in "nat $C_LB" "mangle $C_ACL"; do
+        read -r t base <<< "$spec"
+        rules=$(iptables -w 10 -t "$t" -S)
+        for c in $(awk -v p="$base" '$1=="-N" && $2!=p && index($2,p)==1 {print $2}' <<< "$rules"); do
+            grep -q -- "-j $c\$" <<< "$rules" || { iptables -w 10 -t "$t" -F "$c" && iptables -w 10 -t "$t" -X "$c"; } || :
+        done
+    done
+}
 # ---------------------------------------------------------------- runtime
 lock_runtime() {
     mkdir -p /run/lock "$STATE"
@@ -24,6 +86,7 @@ owned_ifaces() {
 # (the v2->v3 upgrade bug: old runtime stayed up and blocked the new install).
 cleanup_runtime() {
     local t p c i rc=0
+    [[ -z $RULE_BATCH ]] || batch_end
     remove_chain nat PREROUTING "$C_NAT_PRE" || rc=1
     pool_clear
     remove_chain mangle PREROUTING "$C_MANGLE" || rc=1
@@ -37,8 +100,8 @@ cleanup_runtime() {
     done
     for i in "$RUN_DIR"/carriers/*/; do [[ ! -d $i ]] || stop_carrier "$(basename "$i")"; done
     if (( rc == 0 )); then
-        rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu" "$STATE"/forward-*
-        rm -rf "$STATE/tunnels"
+        rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu" "$STATE"/forward-* "$STATE"/retry-*
+        rm -rf "$STATE/tunnels" "$STATE/links"
     fi
     return "$rc"
 }
@@ -76,33 +139,128 @@ del_rules_matching() { # TABLE CHAIN PATTERN
         ipt -t "$1" -D "${words[@]}"
     done < <(ipt -t "$1" -S "$2" 2>/dev/null | grep -E -- "$3" || :)
 }
-# Rebuild one tunnel's interface (new type, MTU or a repair) without touching the other tunnels.
+# Everything the interface (or program) of the loaded tunnel is built from. Ports matter here only to the types
+# that forward them themselves; for the others they are firewall rules, which change without a reconnect.
+link_signature() {
+    {
+        printf '%s\n' "$T_TYPE" "$T_PEER_IP" "$T_REMOTE" "$T_LOCAL_TUN" "$T_PEER_TUN" "$T_PORT" "$T_MTU" "$T_DIAL" \
+            "$T_DOMAIN" "$T_TUNE" "$T_AGENT_TOKEN" "$T_TARGET"
+        ! is_forward "$T_TYPE" || printf '%s\n' "$T_PORTS"
+    } | sha256sum | cut -d' ' -f1
+}
+# Creates the interface, or starts the program, of the loaded tunnel.
+link_up() {
+    mkdir -p "$STATE/tunnels" "$STATE/links"
+    if ! tunnel_preflight || ! make_tunnel; then
+        warn "Tunnel $T_ID: could not create the ${P_NAME[$T_TYPE]} tunnel."
+        printf 'error\n' > "$STATE/tunnels/$T_ID"
+        return 1
+    fi
+    if is_forward "$T_TYPE"; then
+        touch "$STATE/forward-$T_ID"
+        log "Tunnel $T_ID ($T_NAME): $T_TYPE port forwarding with $T_REMOTE on port $T_UDP | ports: $T_PORTS"
+    else
+        log "Tunnel $T_ID ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP${T_VIA:+ via $T_VIA} | MTU $TUN_MTU | ports: $T_PORTS"
+    fi
+    link_signature > "$STATE/links/$T_ID"
+    printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$T_ID"
+}
+link_down() { # ID
+    probe_clean "$1"
+    drop_tunnel "$TUN_PREFIX$1" || warn "Tunnel $1: its interface could not be removed."
+    rm -f "$STATE/links/$1" "$STATE/forward-$1"
+}
+# Every SUTAW rule, written again from the tunnels that are running. No interface or program is touched.
+rules_write() {
+    local t p c id mtu rc=0
+    local -a order=() shared=()
+    batch_start
+    while read -r t p c; do
+        if [[ $ROLE == foreign ]] && iran_only_chain "$c"; then continue; fi
+        ipt -t "$t" -N "$c"
+    done < <(chain_specs)
+    ipt -A "$C_INPUT" -i "$WAN_IF" -d "$PUBLIC_IP" -p icmp --icmp-type fragmentation-needed -j ACCEPT
+    if [[ $ROLE == iran ]]; then
+        iran_exclusions
+        ipt -t mangle -A "$C_MANGLE" -i "$WAN_IF" -d "$PUBLIC_IP" -p icmp -m conntrack --ctstate RELATED --ctorigdst "$PUBLIC_IP" -j MARK --set-xmark "$MARK/$MASK"
+    fi
+    # Port-specific tunnels first; the single "all ports" tunnel (if any) is the catch-all.
+    for id in $(tunnel_ids); do load_tunnel "$id"; [[ $T_PORTS == all ]] || order+=("$id"); done
+    for id in $(tunnel_ids); do load_tunnel "$id"; if [[ $T_PORTS == all ]]; then order+=("$id"); fi; done
+    for id in ${order[@]+"${order[@]}"}; do
+        load_tunnel "$id"
+        [[ $T_ENABLED == yes ]] || continue
+        if [[ $ROLE == iran && -n $T_SHARE ]] && ! is_forward "$T_TYPE"; then shared+=("$id"); fi
+        [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]] || continue
+        if is_forward "$T_TYPE"; then tunnel_outer_rules; continue; fi
+        mtu=$(cat "/sys/class/net/$T_IF/mtu" 2>/dev/null) || continue
+        TUN_MTU=$mtu MSS=$((mtu-40))
+        tunnel_outer_rules
+        tunnel_input_rules
+        tunnel_mss_rules
+        [[ $ROLE != iran ]] || tunnel_iran_rules
+    done
+    # Shared ports last: every member tunnel exists now. They keep working when their own tunnel could not start.
+    # pool_fill records who receives each group; a group that was switched off leaves no record behind.
+    rm -f "${STATE:?}"/pool-*
+    for id in ${shared[@]+"${shared[@]}"}; do
+        load_tunnel "$id"; tunnel_preflight >/dev/null 2>&1 || :
+        pool_rules; pool_fill || warn "Tunnel $id: could not share its ports."
+    done
+    if [[ $ROLE == iran ]]; then
+        acl_rules
+        # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
+        ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
+        ipt -A "$C_FORWARD" -o "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
+        ipt -A "$C_FORWARD" -i "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
+    fi
+    keep_test_rules
+    rules_commit || rc=1
+    batch_end
+    (( rc )) || chains_prune
+    return "$rc"
+}
+routing_ensure() {
+    [[ $ROLE == iran ]] || return 0
+    ip -4 route replace unreachable default metric 42760 table "$TABLE"
+    ip -4 rule show priority "$PRIORITY" | grep -q "lookup $TABLE" || ip -4 rule add priority "$PRIORITY" fwmark "$MARK/$MASK" table "$TABLE"
+    [[ $(sysctl -n net.ipv4.ip_forward) == 1 ]] || sysctl -w net.ipv4.ip_forward=1 >/dev/null
+}
+# Brings what is running in line with the saved settings. A tunnel whose link did not change keeps running.
+reconcile() {
+    root; deps; load_config; lock_runtime; preflight_global
+    [[ -f $STATE/active ]] || die 'The service is not running.'
+    mkdir -p "$STATE/tunnels" "$STATE/links"
+    routing_ensure
+    local id
+    # Removed, paused and changed tunnels first, so that their addresses and ports are free for the new ones.
+    for id in $({ ls "$STATE/tunnels" "$STATE/links"; owned_ifaces | sed -n "s/^$TUN_PREFIX//p"; } 2>/dev/null | grep -Ex '[0-9]+' | sort -un); do
+        if [[ ! -f $TUN_DIR/$id.conf ]]; then
+            link_down "$id"; rm -f "$STATE/tunnels/$id" "$STATE/health/$id" "$STATE/retry-$id"
+            continue
+        fi
+        load_tunnel "$id"
+        if [[ $T_ENABLED != yes ]]; then link_down "$id"; continue; fi
+        [[ $(cat "$STATE/links/$id" 2>/dev/null) == "$(link_signature)" ]] && tunnel_ok || link_down "$id"
+    done
+    for id in $(tunnel_ids); do
+        load_tunnel "$id"
+        if [[ $T_ENABLED != yes ]]; then printf 'disabled\n' > "$STATE/tunnels/$id"; continue; fi
+        [[ -f $STATE/links/$id ]] || link_up || :
+    done
+    rules_write || die 'Could not write the firewall rules.'
+}
+# Rebuild one tunnel (new type, MTU, direction or a repair) without touching the other tunnels.
 tunnel_swap() {
-    local id=$1
+    local id=$1 rc=0
     lock_runtime
     load_tunnel "$id"
     [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
-    # Port forwarding and interface tunnels use different rules, and only a full start rebuilds all of them.
-    if is_forward "$T_TYPE" || [[ -f $STATE/forward-$id || -n $T_SHARE ]]; then
-        exec 9>&-
-        systemctl restart "$SERVICE" || return 1
-        [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]]
-        return
-    fi
     preflight_global
-    probe_clean "$id"
-    drop_tunnel "$T_IF" || :
-    drop_outer_rules "$T_IF"
-    del_rules_matching mangle "$C_MSS_FWD" "-[io] $T_IF "
-    del_rules_matching mangle "$C_MSS_OUT" "-o $T_IF "
-    if ! tunnel_preflight || ! make_tunnel; then
-        printf 'error\n' > "$STATE/tunnels/$id"
-        return 1
-    fi
-    tunnel_outer_rules
-    tunnel_mss_rules
-    if [[ $ROLE == iran ]]; then ip -4 route replace "$T_DEST/32" dev "$T_IF" table "$TABLE"; fi
-    printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
+    link_down "$id"
+    link_up || rc=1
+    rules_write || rc=1
+    return "$rc"
 }
 # Iran node of a Foreign master created by v4.1+: also reachable through its in-tunnel agent.
 tunnel_agent_managed() { [[ $ROLE == iran && -n $T_AGENT_TOKEN && $T_LOCAL_TUN == "$MOTHER_NET".* ]]; }
@@ -174,62 +332,16 @@ apply() {
     cleanup_runtime || die 'Cannot clean previous runtime.'
     [[ $ROLE == iran ]] && check_iran_reserved
     trap 'rc=$?; trap - EXIT; if (( rc != 0 )); then warn "Apply failed; cleaning runtime"; cleanup_runtime || warn "Cleanup incomplete"; fi; exit "$rc"' EXIT
-    mkdir -p "$STATE/tunnels"; touch "$STATE/active"
-    local t p c id up=0 order=()
-    while read -r t p c; do
-        if [[ $ROLE == foreign ]] && iran_only_chain "$c"; then continue; fi
-        ipt -t "$t" -N "$c"
-    done < <(chain_specs)
-    if [[ $ROLE == iran ]]; then
-        ip -4 route add unreachable default metric 42760 table "$TABLE"
-        ip -4 rule add priority "$PRIORITY" fwmark "$MARK/$MASK" table "$TABLE"
-        [[ $(sysctl -n net.ipv4.ip_forward) == 1 ]] || sysctl -w net.ipv4.ip_forward=1 >/dev/null
-        ipt -A "$C_INPUT" -i "$WAN_IF" -d "$PUBLIC_IP" -p icmp --icmp-type fragmentation-needed -j ACCEPT
-        iran_exclusions
-        ipt -t mangle -A "$C_MANGLE" -i "$WAN_IF" -d "$PUBLIC_IP" -p icmp -m conntrack --ctstate RELATED --ctorigdst "$PUBLIC_IP" -j MARK --set-xmark "$MARK/$MASK"
-    else
-        ipt -A "$C_INPUT" -i "$WAN_IF" -d "$PUBLIC_IP" -p icmp --icmp-type fragmentation-needed -j ACCEPT
-    fi
-    # Port-specific tunnels first; the single "all ports" tunnel (if any) is the catch-all.
-    for id in $(tunnel_ids); do load_tunnel "$id"; [[ $T_PORTS == all ]] || order+=("$id"); done
-    for id in $(tunnel_ids); do load_tunnel "$id"; [[ $T_PORTS == all ]] && order+=("$id"); done
-    local shared=()
-    for id in "${order[@]}"; do
+    mkdir -p "$STATE/tunnels" "$STATE/links"; touch "$STATE/active"
+    routing_ensure
+    local id up=0
+    for id in $(tunnel_ids); do
         load_tunnel "$id"
         if [[ $T_ENABLED != yes ]]; then printf 'disabled\n' > "$STATE/tunnels/$id"; continue; fi
-        if [[ $ROLE == iran && -n $T_SHARE ]] && ! is_forward "$T_TYPE"; then shared+=("$id"); fi
-        if ! tunnel_preflight; then printf 'error\n' > "$STATE/tunnels/$id"; continue; fi
-        if ! make_tunnel; then
-            warn "Tunnel $id: could not create a $T_TYPE interface."
-            printf 'error\n' > "$STATE/tunnels/$id"; continue
-        fi
-        tunnel_outer_rules
-        if is_forward "$T_TYPE"; then
-            touch "$STATE/forward-$id"
-            log "Tunnel $id ($T_NAME): $T_TYPE port forwarding with $T_REMOTE on port $T_UDP | ports: $T_PORTS"
-        else
-            tunnel_input_rules
-            tunnel_mss_rules
-            [[ $ROLE != iran ]] || tunnel_iran_rules
-            log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP${T_VIA:+ via $T_VIA} | MTU $TUN_MTU | ports: $T_PORTS"
-        fi
-        printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
-        up=$((up+1))
+        if link_up; then up=$((up+1)); fi
     done
-    # Shared ports last: every member tunnel exists now. They keep working when their own tunnel could not start.
-    for id in "${shared[@]}"; do load_tunnel "$id"; tunnel_preflight >/dev/null 2>&1 || :; pool_rules; pool_fill || warn "Tunnel $id: could not share its ports."; done
-    [[ $ROLE != iran ]] || acl_apply
-    # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
-    [[ $ROLE == iran ]] && ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
-    [[ $ROLE == iran ]] && ipt -A "$C_FORWARD" -o "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
-    [[ $ROLE == iran ]] && ipt -A "$C_FORWARD" -i "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
-    while read -r t p c; do
-        if [[ $ROLE == foreign ]] && iran_only_chain "$c"; then continue; fi
-        [[ $c == "$C_NAT_PRE" ]] && continue
-        ipt -t "$t" -I "$p" 1 -j "$c"
-    done < <(chain_specs)
-    # Destination NAT goes live last, when routes and return rules already exist.
-    [[ $ROLE == iran ]] && ipt -t nat -I PREROUTING 1 -j "$C_NAT_PRE"
+    # The rules, and with them destination NAT, go live when routes and interfaces already exist.
+    rules_write || die 'Could not write the firewall rules.'
     trap - EXIT
     ok "SUTAW-Gre $VERSION active ($ROLE, $up tunnel(s) up)."
 }
@@ -274,6 +386,14 @@ probe_tunnel() {
     [[ $rtt != - ]] && state=reachable
     PROBE="$state $rtt $loss $(date +%s)"
 }
+# A tunnel that cannot start is tried again after 1, 2, 4 ... minutes, then every half hour.
+retry_due() { local next=0; read -r next _ 2>/dev/null < "$STATE/retry-$1" || :; (( $(date +%s) >= ${next:-0} )); }
+retry_later() { # ID
+    local delay=0
+    read -r _ delay 2>/dev/null < "$STATE/retry-$1" || :
+    delay=$(( ${delay:-0} ? delay * 2 : 60 )); (( delay <= 1800 )) || delay=1800
+    printf '%s %s\n' "$(( $(date +%s) + delay ))" "$delay" > "$STATE/retry-$1"
+}
 health() {
     root; deps
     if ! systemctl is-active --quiet "$SERVICE"; then
@@ -287,8 +407,8 @@ health() {
     local id old rc=0
     local_health || rc=$?
     if (( rc == 1 )); then
-        warn 'Firewall or routing rules are damaged; restarting the service once.'
-        systemctl try-restart "$SERVICE"
+        warn 'Firewall or routing rules are damaged; writing them again.'
+        { [[ -f $STATE/active ]] && "$INSTALL_PATH" reconcile; } || systemctl try-restart "$SERVICE"
         return 0
     fi
     # Repair a single broken tunnel, or one that could not start at boot, without interrupting the others.
@@ -296,18 +416,15 @@ health() {
         load_tunnel "$id"
         [[ $T_ENABLED == yes ]] || continue
         if [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) != up* ]]; then
-            # It has no forwarding rules yet, so this needs a full start; tried once, and only when the peer is routable now.
-            if [[ ! -f $STATE/retried-$id ]] && ( preflight_global && tunnel_preflight && type_supported "$T_TYPE" ) >/dev/null 2>&1; then
-                touch "$STATE/retried-$id"
-                warn "Tunnel $id can start now; restarting the service once."
-                systemctl try-restart "$SERVICE"
-                return 0
+            if retry_due "$id" && ( preflight_global && tunnel_preflight && type_supported "$T_TYPE" ) >/dev/null 2>&1; then
+                warn "Tunnel $id is not running; starting it again."
+                "$INSTALL_PATH" tunnel-rebuild "$id" || retry_later "$id"
             fi
         elif ! tunnel_ok; then
             # A crashing Backhaul process is restarted by systemd; this only covers one that was stopped.
             warn "Tunnel $id is damaged; rebuilding it."
             "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
-        else rm -f "$STATE/retried-$id"; fi
+        else rm -f "$STATE/retry-$id"; fi
         # A test tunnel left behind by an interrupted test.
         if [[ -n $(find "/sys/class/net/$PROBE_PREFIX$id/" -maxdepth 0 -mmin +5 2>/dev/null) ]]; then "$INSTALL_PATH" probe-down "$id" || :; fi
     done

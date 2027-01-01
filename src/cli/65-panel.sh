@@ -25,8 +25,8 @@ panel_install() (
     mkdir -p "$LIB_DIR"; bash "$(source_file)" emit-helper > "$HELPER"; chmod 644 "$HELPER"
     write_panel_unit
     systemctl daemon-reload
-    # Restart tunnels so an "all ports" tunnel stops forwarding the panel port.
-    if systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
+    # New rules, so that an "all ports" tunnel stops forwarding the panel port.
+    if systemctl is-active --quiet "$SERVICE"; then "$INSTALL_PATH" reconcile || systemctl restart "$SERVICE"; fi
     systemctl enable --now "$PANEL_SERVICE" >/dev/null 2>&1
     sleep 1
     systemctl is-active --quiet "$PANEL_SERVICE" || die 'Panel failed to start; see: journalctl -u sutaw-gre-panel'
@@ -73,6 +73,6 @@ panel_remove() {
     systemctl disable --now "$PANEL_SERVICE" 2>/dev/null || :
     rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$STATE/panel-first-password" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"; rm -rf "$CONF_DIR/web"
     systemctl daemon-reload
-    if systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
+    if systemctl is-active --quiet "$SERVICE"; then "$INSTALL_PATH" reconcile || systemctl restart "$SERVICE"; fi
     ok 'Web panel removed.'
 }

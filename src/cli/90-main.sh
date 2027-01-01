@@ -1,6 +1,6 @@
 main() {
     case ${1:-menu} in
-        menu) menu;; apply) apply;; stop-runtime) stop_runtime;; health) health;; status) status;;
+        menu) menu;; apply) apply;; reconcile) reconcile;; stop-runtime) stop_runtime;; health) health;; status) status;;
         check-config) check_config;; mtu-test) probe_mtu "${2:-}";;
         deps) install_deps;; install-iran) self_install; setup_iran;; install-foreign) self_install; setup_foreign;;
         join) self_install; join_cmd "${2:-}";;

@@ -364,7 +364,7 @@ types_json() {
     printf '{"ready":[%s],"installable":[%s]}\n' "${ready%,}" "${later%,}"
 }
 apt_install() {
-    local -a get=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y --no-install-recommends "$@")
+    local -a get=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$@")
     log "Installing $*..."
     timeout 180 "${get[@]}" >/dev/null 2>&1 || { timeout 120 apt-get update && timeout 180 "${get[@]}"; } >/dev/null 2>&1
 }

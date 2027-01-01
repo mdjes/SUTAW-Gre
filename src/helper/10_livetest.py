@@ -72,7 +72,7 @@ class TestServer:
     def add_rules(self, port):
         for proto in ("tcp", "udp"):
             rule = ["-i", self.t["iface"], "-s", self.t["peer_tun"], "-d", self.t["local_tun"], "-p", proto,
-                    "--dport", str(port), "-j", "ACCEPT"]
+                    "--dport", str(port), "-m", "comment", "--comment", "sutaw-test", "-j", "ACCEPT"]
             r = subprocess.run(["iptables", "-w", "10", "-I", C_INPUT, "1"] + rule, capture_output=True, text=True)
             if r.returncode != 0:
                 self.del_rules()

@@ -44,11 +44,9 @@ acl_clear() {
         ipt -t mangle -F "$c" 2>/dev/null && ipt -t mangle -X "$c" 2>/dev/null || :
     done
 }
-# Rewrites every rule from the tunnel files. The C_ACL chain itself exists while the service runs.
-acl_apply() {
+# The rules of every tunnel, from the tunnel files (recorded for rules_write or acl_apply).
+acl_rules() {
     local id any=0 p proto ex
-    ipt -t mangle -F "$C_ACL" 2>/dev/null || return 0
-    acl_clear
     for id in $(tunnel_ids); do
         ( SUTAW_QUIET=1 load_tunnel "$id"; [[ $T_ENABLED == yes && -n $T_ALLOW$T_BLOCK ]] ) && any=1
     done
@@ -76,6 +74,18 @@ acl_apply() {
             ) || warn "Tunnel $id: could not restrict its ports."
         done
     done
+}
+# Writes the address lists again in one step. The C_ACL chain itself exists while the service runs.
+acl_apply() {
+    local rc=0
+    iptables -w 10 -t mangle -S "$C_ACL" >/dev/null 2>&1 || return 0
+    batch_start
+    ipt -t mangle -N "$C_ACL"
+    acl_rules
+    batch_load mangle || rc=1
+    batch_end
+    (( rc )) || chains_prune
+    return "$rc"
 }
 # What saving these lists would add, without changing anything.
 acl_preview() (
