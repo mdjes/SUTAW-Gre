@@ -350,7 +350,7 @@ type_supported() {
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
-    [[ ${P_KIND[$1]} != backhaul ]] || backhaul_ok || return 1
+    [[ ${P_KIND[$1]} != backhaul ]] || backhaul_program "$1" >/dev/null || return 1
     [[ ${P_KIND[$1]} != reality ]] || xray_ok || return 1
     [[ ${P_KIND[$1]} != faketcp ]] || udp2raw_ok || return 1
     ! uses_gost "$1" || gost_ok

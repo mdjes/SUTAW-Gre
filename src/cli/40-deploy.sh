@@ -144,6 +144,7 @@ deploy() (
     # changed tunnels are rebuilt.
     if [[ -n $stage ]] && (( old_active )) && [[ -f $STATE/active && -d $STATE/links ]] && cmp -s "$backup/candidate" "$INSTALL_PATH" &&
         { [[ ! -f $stage/sutaw-gre.conf ]] || cmp -s "$stage/sutaw-gre.conf" "$CONFIG"; }; then live=1; fi
+    if [[ -f $CONFIG && $live == 0 ]]; then bash "$backup/candidate" cores-refresh || :; fi
     trap rollback_deploy EXIT
     stopped=1
     systemctl stop "$TIMER" "$HEALTH_SERVICE" 2>/dev/null || :

@@ -1,0 +1,88 @@
+diff --git a/config/config.go b/config/config.go
+index 197b00a..2dc6364 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -66,6 +66,7 @@ type ClientConfig struct {
+ 	DialTimeout      int           `toml:"dial_timeout"`
+ 	AggressivePool   bool          `toml:"aggressive_pool"`
+ 	EdgeIP           string        `toml:"edge_ip"`
++	TLSPin           string        `toml:"tls_pin"`
+ 	SkipOptz         bool          `toml:"skip_optz"`
+ 	MSS              int           `toml:"mss"`
+ 	SO_RCVBUF        int           `toml:"so_rcvbuf"`
+diff --git a/internal/client/client.go b/internal/client/client.go
+index ae67ee4..284ff26 100644
+--- a/internal/client/client.go
++++ b/internal/client/client.go
+@@ -9,9 +9,11 @@ import (
+ 	"github.com/musix/backhaul/config"
+ 
+ 	"github.com/musix/backhaul/internal/client/transport"
++	"github.com/musix/backhaul/internal/utils/network"
+ 
+ 	"net/http"
+ 	_ "net/http/pprof"
++	"strings"
+ 
+ 	"github.com/sirupsen/logrus"
+ )
+@@ -44,6 +46,7 @@ func (c *Client) Start() {
+ 		}()
+ 	}
+ 
++	network.TLSPin = strings.ToLower(c.config.TLSPin)
+ 	c.logger.Infof("client with remote address %s started successfully", c.config.RemoteAddr)
+ 
+ 	switch c.config.Transport {
+diff --git a/internal/utils/network/ws_dialer.go b/internal/utils/network/ws_dialer.go
+index 9a3dbdf..629729d 100644
+--- a/internal/utils/network/ws_dialer.go
++++ b/internal/utils/network/ws_dialer.go
+@@ -2,7 +2,10 @@ package network
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"crypto/tls"
++	"encoding/hex"
++	"errors"
+ 	"fmt"
+ 	"math/rand"
+ 	"net"
+@@ -14,6 +17,20 @@ import (
+ 	"github.com/musix/backhaul/config"
+ )
+ 
++// TLSPin is the SHA-256 (hex) of the server's public key (DER SubjectPublicKeyInfo); set once at start.
++var TLSPin string
++
++func verifyPin(cs tls.ConnectionState) error {
++	if len(cs.PeerCertificates) == 0 {
++		return errors.New("tls_pin: the server sent no certificate")
++	}
++	sum := sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo)
++	if hex.EncodeToString(sum[:]) != TLSPin {
++		return errors.New("tls_pin: the server's certificate is not the expected one; connection refused")
++	}
++	return nil
++}
++
+ func WebSocketDialer(ctx context.Context, addr string, edgeIP string, path string, timeout time.Duration, keepalive time.Duration, nodelay bool, token string, mode config.TransportType, retry int, SO_RCVBUF int, SO_SNDBUF int) (*websocket.Conn, error) {
+ 	var tunnelWSConn *websocket.Conn
+ 	var err error
+@@ -132,9 +149,13 @@ func attemptDialWebSocket(ctx context.Context, addr string, edgeIP string, path
+ 	case config.WSS, config.WSSMUX:
+ 		wsURL = fmt.Sprintf("wss://%s%s", addr, path)
+ 
+-		// Create a TLS configuration that allows insecure connections
++		// The server's certificate is self-signed, so no authority can vouch for it. With tls_pin set the
++		// connection is accepted only if the server holds the expected key; without it nothing is checked.
+ 		tlsConfig := &tls.Config{
+-			InsecureSkipVerify: true, // Skip server certificate verification
++			InsecureSkipVerify: true, // replaced by VerifyConnection below
++		}
++		if TLSPin != "" {
++			tlsConfig.VerifyConnection = verifyPin
+ 		}
+ 
+ 		dialer = websocket.Dialer{

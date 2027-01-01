@@ -8,7 +8,7 @@ main() {
         tunnel-add-managed) shift; tunnel_add_managed "$@";;
         has-agent) has_agent;; ensure-tokens) ensure_tokens;; type-supported) root; type_supported "${2:-}";; types-json) root; types_json;; types) show_types;;
         type-install) root; ensure_type "${2:-}";; carrier-install) root; install_gost "${2:-}"; ok 'GOST is ready.';;
-        core-install) root; core_install "${2:-}" "${3:-}";; core-remove) root; core_remove "${2:-}";; cores-json) root; cores_json;;
+        core-install) root; core_install "${2:-}" "${3:-}";; core-remove) root; core_remove "${2:-}";; cores-refresh) root; cores_refresh;; cores-json) root; cores_json;;
         tunnel-config) root; SUTAW_QUIET=1 load_config; tunnel_config "${2:-}";;
         acl-preview) acl_preview "${2:-}" "${3:-}" "${4:-}";; pool-refresh) pool_refresh;; relay-add) relay_add "${2:-}";; relay-apply) relay_apply;; relay-stop) root; relay_clear;; relay-check) relay_check;;
         relay-remove) relay_remove "${2:-}";; relay-list) relay_list;; via) via_cmd "${2:-}" "${3:-}";;
