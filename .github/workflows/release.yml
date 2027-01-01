@@ -66,3 +66,17 @@ jobs:
         run: |
           printf '%s\n' 'Backhaul (https://github.com/Musixal/Backhaul, AGPL-3.0), built unchanged from upstream source by tools/build-backhaul.sh; that source is attached. SUTAW Tunnel downloads these files for the Backhaul tunnel types and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Backhaul builds" --notes-file notes.md out/*
+  offline:
+    needs: [panel, carriers, backhaul]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Attach the offline bundles to this version
+        run: |
+          v=$(bash sutaw-gre.sh version)
+          if gh release view "v$v" --json assets --jq '.assets[].name' | grep -q offline; then echo "already attached"; exit 0; fi
+          backhaul=$(grep -oP '^BACKHAUL_VERSION=\K[0-9.]+' src/cli/27-backhaul.sh)
+          gh release download carriers-1 --pattern 'gost-linux-*.xz' --dir cores
+          gh release download "backhaul-$backhaul" --pattern 'backhaul-linux-*.xz' --dir cores
+          tools/build-offline.sh cores bundle
+          gh release upload "v$v" bundle/*

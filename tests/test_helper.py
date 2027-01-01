@@ -26,7 +26,7 @@ spec = importlib.util.spec_from_file_location("helper_under_test", path)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 
-TUNNEL = {"id": 1, "name": "fin", "peer": "45.0.2.2", "local_tun": "10.200.7.1", "peer_tun": "10.200.7.2", "ports": "3090 2080:443", "enabled": True,
+TUNNEL = {"id": 1, "via": "", "name": "fin", "peer": "45.0.2.2", "local_tun": "10.200.7.1", "peer_tun": "10.200.7.2", "ports": "3090 2080:443", "enabled": True,
           "iface": "sgre1", "agent_token": "a" * 64, "ctrl": "", "type": "gre", "udp_port": "", "mtu": "auto", "created": 0}
 
 
@@ -198,7 +198,7 @@ class ProtocolTests(unittest.TestCase):
         r = self.shell("ROLE=iran T_AGENT_TOKEN=$(printf 'ab%.0s' {1..32})\n"
                        "mktemp() { echo no-temp-files >&2; return 1; }\n"
                        "ip() { :; }; wg() { echo \"$*\"; cat; }\n"
-                       "T_IF=sgre1 T_PEER_IP=203.0.113.9 T_UDP=21001; up_wireguard")
+                       "T_IF=sgre1 T_PEER_IP=203.0.113.9 T_REMOTE=203.0.113.9 T_UDP=21001; up_wireguard")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith("setconf sgre1 /proc/self/fd/0\n"), r.stdout)
         for line in ("[Interface]", "ListenPort=21001", "[Peer]", "Endpoint=203.0.113.9:21001", "AllowedIPs=0.0.0.0/0"):
@@ -270,7 +270,7 @@ class EngineTests(unittest.TestCase):
 
 
 class BackhaulTests(unittest.TestCase):
-    ENV = ("ROLE=iran PUBLIC_IP=203.0.113.1 T_PEER_IP=203.0.113.2 T_UDP=21001 T_BHP=27001 T_BHE=28001 T_IF=sgre1 T_PROBE='' "
+    ENV = ("ROLE=iran PUBLIC_IP=203.0.113.1 T_PEER_IP=203.0.113.2 T_REMOTE=203.0.113.2 T_UDP=21001 T_BHP=27001 T_BHE=28001 T_IF=sgre1 T_PROBE='' "
            "T_PORTS='3090 2080:443 3000-3002' T_AGENT_TOKEN=$(printf 'ab%.0s' {1..32})\n")
 
     def shell(self, script):

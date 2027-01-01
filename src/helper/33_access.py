@@ -267,10 +267,10 @@ RULES = [(m, re.compile(p), role) for m, p, role in (
     ("GET", r"/api/(state|me|protocols|events|history|metrics|health|openapi\.json|server|nodes|cores|tunnels(/.*)?)", "viewer"),
     ("GET", r"/api/(alerts|invites)", "admin"),
     ("GET", r"/api/(audit|users|tokens|backups|backup)(/.*)?", "owner"),
-    ("POST", r"/api/tunnels/\d+/(test|benchmark|benchmark_stop|mtu|type|tune|enable)", "operator"),
-    ("POST", r"/api/service/restart", "operator"),
+    ("POST", r"/api/tunnels/\d+/(test|benchmark|benchmark_stop|mtu|type|tune|via|enable)", "operator"),
+    ("POST", r"/api/(service/restart|nettool)", "operator"),
     ("POST", r"/api/update/check", "operator"),
-    ("POST", r"/api/(cores|tunnels(/\d+/(ports|settings|update))?|invites|telegram(/test)?|update|alerts(/.*)?)", "admin"),
+    ("POST", r"/api/(cores|tunnels(/\d+/(ports|settings|update|share|acl))?|invites|telegram(/test)?|update|alerts(/.*)?)", "admin"),
     ("DELETE", r"/api/(tunnels/\d+|invites/\w+|alerts/.*)", "admin"),
 )]
 

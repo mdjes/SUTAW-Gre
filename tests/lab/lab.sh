@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Two-server lab in network namespaces: iran (45.0.1.2) -- router -- foreign (45.0.2.2), plus an internet user (45.0.3.2).
-# lab.sh up | down | on <host> <command...> | block <gre|ipip|udp|tcp|UDP_PORT> <both|to-foreign|to-iran> | unblock | netem ...
+# Server lab in network namespaces: iran (45.0.1.2) -- router -- foreign (45.0.2.2), plus an internet user (45.0.3.2),
+# a third server to relay through (45.0.4.2) and a second Foreign server (45.0.5.2).
+# lab.sh up | down | on <host> <command...> | block <all|gre|ipip|udp|tcp|UDP_PORT> <both|to-foreign|to-iran> | unblock | netem ...
 # Needs a kernel with the tunnel modules (any Ubuntu server, or a VM).
 set -euo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd); ROOT=${LAB_ROOT:-/tmp/sutaw-lab}; HOSTS="iran foreign user"
-net() { case $1 in iran) echo 1;; foreign) echo 2;; user) echo 3;; esac; }
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=${LAB_ROOT:-/tmp/sutaw-lab}; HOSTS="iran foreign user relay foreign2"
+net() { case $1 in iran) echo 1;; foreign) echo 2;; user) echo 3;; relay) echo 4;; foreign2) echo 5;; esac; }
 case ${1:-} in
 up)
     "$0" down 2>/dev/null || :
@@ -30,7 +31,7 @@ on)
     h=$2; shift 2
     exec nsenter -t "$(cat "$ROOT/$h/run/holder")" -m -n env PATH="$HERE/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin" TMPDIR="$ROOT/$h/tmp" "$@";;
 block)
-    case $2 in gre) m=(-p 47);; ipip) m=(-p 4);; udp|tcp) m=(-p "$2");; *) m=(-p udp --dport "$2");; esac
+    case $2 in all) m=();; gre) m=(-p 47);; ipip) m=(-p 4);; udp|tcp) m=(-p "$2");; *) m=(-p udp --dport "$2");; esac
     [[ $3 == to-iran ]] || ip netns exec lab-router iptables -A FORWARD -i r-iran -o r-foreign "${m[@]}" -j DROP
     [[ $3 == to-foreign ]] || ip netns exec lab-router iptables -A FORWARD -i r-foreign -o r-iran "${m[@]}" -j DROP;;
 netem) # delay/loss/rate on the path between the servers, e.g. netem delay 40ms loss 1% rate 200mbit

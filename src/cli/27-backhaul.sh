@@ -88,7 +88,7 @@ bh_config() { # TOKEN CERT_DIR
     [[ $ROLE == iran ]] && side=server
     printf '[%s]\n' "$side"
     if [[ $side == server ]]; then printf 'bind_addr = "%s:%s"\n' "$PUBLIC_IP" "$T_UDP"
-    else printf 'remote_addr = "%s:%s"\n' "$T_PEER_IP" "$T_UDP"; fi
+    else printf 'remote_addr = "%s:%s"\n' "$T_REMOTE" "$T_UDP"; fi
     printf 'transport = "%s"\ntoken = "%s"\n' "$via" "$1"
     bh_settings "$side" "$via"
     # Backhaul would otherwise raise kernel buffers by itself, open a web page on every address and count traffic.
@@ -137,7 +137,7 @@ up_backhaul() {
 }
 bh_firewall() {
     local net=${P_NET[$T_TYPE]} proto lp tp dir=--dport out=--sport
-    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP")
+    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_REMOTE" -d "$PUBLIC_IP")
     local -a protos=("$net")
     [[ $net != udp ]] || protos=(tcp udp)
     if [[ $ROLE != iran ]]; then dir=--sport out=--dport; fi
@@ -154,11 +154,11 @@ bh_firewall() {
     # Rules without a target only count; the panel reads them as this tunnel's traffic. They must come first.
     for proto in "${protos[@]}"; do
         ipt -I "$C_INPUT" 1 "${ends[@]}" -p "$proto" "$dir" "$T_UDP" -m comment --comment "acct-$T_IF"
-        ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_PEER_IP" -p "$proto" "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
+        ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_REMOTE" -p "$proto" "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
     done
 }
 # Up and, on the Foreign end, connected to Iran.
-bh_connected() { [[ -n $(ss -Htn state established "dst $T_PEER_IP and dport = :$T_UDP" 2>/dev/null) ]]; }
+bh_connected() { [[ -n $(ss -Htn state established "dst $T_REMOTE and dport = :$T_UDP" 2>/dev/null) ]]; }
 
 # The config this end runs with, token hidden (the panel's export and preview).
 tunnel_config() {

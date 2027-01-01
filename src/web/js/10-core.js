@@ -1,6 +1,6 @@
 // ---------------- helpers
 const $ = (id) => document.getElementById(id);
-const fa = new Intl.NumberFormat("fa-IR");
+const fa = new Intl.NumberFormat(LOCALE);
 const S = { state: null, timer: null, view: "", proto: {}, seen: 0 };
 
 // h("div.card", {onclick}, child, "text") - text is always inserted as text, never as HTML.
@@ -107,9 +107,9 @@ function dur(s) {
   if (s < 86400) return fa.format(Math.floor(s / 3600)) + " ساعت" + (s % 3600 >= 60 ? " و " + fa.format(Math.floor(s % 3600 / 60)) + " دقیقه" : "");
   return fa.format(Math.floor(s / 86400)) + " روز";
 }
-const fmtTime = new Intl.DateTimeFormat("fa-IR", { hour: "2-digit", minute: "2-digit" });
-const fmtDay = new Intl.DateTimeFormat("fa-IR", { day: "numeric", month: "long" });
-const fmtShort = new Intl.DateTimeFormat("fa-IR", { day: "numeric", month: "numeric" });
+const fmtTime = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
+const fmtDay = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "long" });
+const fmtShort = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "numeric" });
 const when = (t) => { const d = new Date(t * 1000); return d.toDateString() === new Date().toDateString() ? "امروز " + fmtTime.format(d) : fmtDay.format(d) + "، " + fmtTime.format(d); };
 const newer = (a, b) => { const x = String(a || 0).split("."), y = String(b || 0).split("."); for (let i = 0; i < 3; i++) if (+(x[i] || 0) !== +(y[i] || 0)) return +(x[i] || 0) > +(y[i] || 0); return false; };
 const last = (a) => (a && a.length ? a[a.length - 1] : null);

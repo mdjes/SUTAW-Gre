@@ -4,7 +4,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="5.12.0"
+VERSION="6.0.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -75,6 +75,7 @@ self_install() {
         mkdir -p "$(dirname "$INSTALL_PATH")"
         install -m 0755 "$src" "$INSTALL_PATH.new" && mv -f "$INSTALL_PATH.new" "$INSTALL_PATH"
     fi
+    [[ -z $src || $src == "$INSTALL_PATH" ]] || import_cores "$(dirname "$src")/cores"
     if [[ -f $INSTALL_PATH && ( ! -L $SHORTCUT || $(readlink "$SHORTCUT") != "$INSTALL_PATH" ) ]]; then
         mkdir -p "$(dirname "$SHORTCUT")"
         ln -sfn "$INSTALL_PATH" "$SHORTCUT"

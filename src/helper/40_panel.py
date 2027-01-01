@@ -143,7 +143,7 @@ class Panel:
                 op=s["op"] if s["op"] and (not s["op"]["done"] or time.time() - s["op"]["at"] < 90) else None,
                 strip=s.get("strip") or [], up24=s.get("up24"), up7=s.get("up7"), month=s.get("month"), port=udp_port(t),
                 iface_mtu=read_int(f"/sys/class/net/{t['iface']}/mtu"), services=mon.services(t),
-                managed=mon.managed(t), node_of_other=bool(t["ctrl"]),
+                managed=mon.managed(t), node_of_other=bool(t["ctrl"]), hops=mon.hops(t), share_active=pool_active(t),
                 join=self.join_command_for(t) if admin and g["role"] == "iran" and mon.managed(t) else None  # holds the tunnel key
                ,
                 link={"up": link, "hostname": rep.get("hostname") or legacy.get("hostname"), "version": rep.get("version") or legacy.get("version"),
@@ -170,6 +170,18 @@ class Panel:
         raw = "|".join(["k", load_global()["public_ip"], t["peer"], t["local_tun"], t["peer_tun"], t["ports"], t["mtu"], t["type"],
                         t["udp_port"] or "-", t["agent_token"] or "-", str(self.port), self.fp])
         return self.join_command("SGJ-" + b64e(raw))
+
+    def relay_commands(self, t, hops):
+        """One command per relay. Each knows only its neighbour towards Iran and towards the Foreign server."""
+        chain = [load_global()["public_ip"]] + hops + [t["peer"]]
+        default = udp_port(dict(t, udp_port=""))
+        # The second port is the one protocol tests use next to the running tunnel.
+        ports = f"{udp_port(t)},{default + 3000}"
+        out = []
+        for i, relay in enumerate(hops, 1):
+            raw = "|".join(["v", chain[i - 1], chain[i + 1], ports, str(self.port), "yes" if t["type"] == "dns" else "no"])
+            out.append({"server": relay, "command": f"curl -fsSL -o sutaw-gre.sh {UPDATE_URL} && sudo bash sutaw-gre.sh relay-add SGV-{b64e(raw)}"})
+        return out
 
     # --- live test, always started and shown in the panel
     def start_test(self, t):
@@ -655,6 +667,23 @@ def run_panel():
                     if not t:
                         return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
                     return self.tunnel_action(t, m.group(2), b)
+                if r == "/api/nettool":
+                    port = b.get("port") or 0
+                    if not isinstance(port, int):
+                        raise ValueError("شماره‌ی پورت درست نیست")
+                    if not b.get("tunnel"):
+                        return self.send_json(200, dict(run_nettool(str(b.get("tool", "")), b.get("host"), port), ok=True))
+                    t = get_tunnel(int(b["tunnel"]))
+                    if not t:
+                        return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
+                    tool_host(b.get("host"))
+                    try:
+                        res = panel.mon.node_call(t, "nettool", timeout=45, tool=str(b.get("tool", "")), host=str(b.get("host", "")).strip(), port=port)
+                    except RuntimeError as e:
+                        if str(e) == "unknown command":
+                            raise ValueError("اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید")
+                        raise
+                    return self.send_json(200, {"ok": True, "passed": bool(res.get("passed")), "summary": str(res.get("summary", ""))[:300], "lines": [str(x)[:300] for x in (res.get("lines") or [])[:40]]})
                 if r == "/api/cores":
                     action, core = b.get("action"), b.get("core")
                     if action not in ("install", "remove") or core not in ("gost", "backhaul", "wireguard", "openvpn", "iodine"):
@@ -816,6 +845,44 @@ def run_panel():
                 linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"), domain)
                 return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
                                             panel.join_command_for(get_tunnel(tid))})
+            elif action == "share":
+                if load_global()["role"] != "iran":
+                    raise ValueError("توزیع بار روی سرور ایران تنظیم می‌شود")
+                members, mode = b.get("members"), b.get("mode")
+                ids = {x["id"] for x in load_tunnels()}
+                if mode not in ("rr", "source", "standby") or not isinstance(members, list) or len(members) > 15 or not all(
+                        isinstance(m, dict) and m.get("id") in ids and isinstance(m.get("weight", 1), int) and 1 <= m.get("weight", 1) <= 10 for m in members):
+                    raise ValueError("تنظیم توزیع بار درست نیست")
+                share = " ".join(str(m["id"]) if m.get("weight", 1) == 1 else f"{m['id']}:{m['weight']}" for m in members)
+                if not any(m["id"] != tid for m in members):
+                    share = ""
+                rc, _, msg = panel.cli("tunnel-set", str(tid), "--share", share or "none", "--lb", mode)
+                if rc == 0:
+                    mon.store.event(t, "share", "info", "توزیع بار تنظیم شد" if share else "توزیع بار خاموش شد", share)
+            elif action == "acl":
+                if load_global()["role"] != "iran":
+                    raise ValueError("محدودیت آی‌پی روی سرور ایران تنظیم می‌شود")
+                allow, block = clean_cidrs(b.get("allow")), clean_cidrs(b.get("block"))
+                if b.get("preview"):
+                    rc, out, msg = panel.cli("acl-preview", str(tid), allow, block)
+                    if rc != 0:
+                        raise ValueError(last_error(msg))
+                    return self.send_json(200, {"ok": True, "rules": out.splitlines()[:300]})
+                rc, _, msg = panel.cli("tunnel-set", str(tid), "--allow", allow or "none", "--block", block or "none")
+                if rc == 0:
+                    mon.store.event(t, "acl", "info", "محدودیت آی‌پی پورت‌ها تغییر کرد", f"allow: {len(allow.split())}, block: {len(block.split())}")
+            elif action == "via":
+                if load_global()["role"] != "iran":
+                    raise ValueError("رله فقط وقتی پنل روی سرور ایران است")
+                hops = b.get("hops")
+                if not (isinstance(hops, list) and len(hops) <= 3 and all(isinstance(x, str) and valid_ip(x) for x in hops) and len(set(hops)) == len(hops)) \
+                        or any(x in (load_global()["public_ip"], t["peer"]) for x in hops):
+                    raise ValueError("آدرس رله درست نیست: IPv4 یک سرور سوم، حداکثر سه رله پشت هم")
+                if b.get("preview"):
+                    return self.send_json(200, {"ok": True, "commands": panel.relay_commands(t, hops)})
+                linked = mon.apply_via(t, hops)
+                manual = None if linked else f"sudo mdtun via {load_global()['public_ip']} {hops[-1] if hops else 'none'}"
+                return self.send_json(200, {"ok": True, "linked": linked, "command": manual})
             elif action == "tune":
                 tune = str(b.get("tune", ""))
                 if len(tune) > 400 or not re.fullmatch(r"([a-z_]+=[a-z0-9]+(,[a-z_]+=[a-z0-9]+)*)?", tune):
@@ -1041,6 +1108,32 @@ def last_error(msg):
 SYS_KEYS = ("hostname", "version", "cpus", "kernel", "arch", "os", "uptime", "load", "mem_total", "mem_used", "disk", "conntrack", "conntrack_max", "cpu")
 
 
+def clean_cidrs(value):
+    """A list of IPv4 addresses and ranges from the browser, as the space separated form the CLI takes."""
+    if value is None:
+        return ""
+    if not isinstance(value, list) or len(value) > 64 or not all(isinstance(x, str) for x in value):
+        raise ValueError("حداکثر ۶۴ آدرس در هر فهرست")
+    res = []
+    for item in value:
+        m = re.fullmatch(r"([0-9.]+)(?:/([0-9]{1,2}))?", item.strip())
+        if not m or not valid_ip(m.group(1)) or not 1 <= int(m.group(2) or 32) <= 32:
+            raise ValueError("آدرس درست نیست: " + item[:40])
+        res.append(item.strip())
+    return " ".join(res)
+
+
+def pool_active(t):
+    """The tunnels that get new connections of a shared tunnel right now."""
+    if not t.get("share"):
+        return []
+    try:
+        with open(os.path.join(STATE, f"pool-{t['id']}")) as f:
+            return [int(x) for x in f.read().split() if x.isdigit()]
+    except OSError:
+        return []
+
+
 def clean_report(b):
     """Keep only the expected fields and types of a node report; it is shown in the panel."""
     def text(v, n=80):
@@ -1064,7 +1157,7 @@ def clean_report(b):
         job = {"state": "running" if job.get("state") == "running" else "done", "errors": {k: text(v, 300) for k, v in err.items() if k in TYPES}}
     return {"installable": [x for x in TYPES if x in (b.get("installable") or [])], "job": job,
             "sys": {k: text(v, 120) if isinstance(v, str) else v for k, v in sysinfo.items() if k in SYS_KEYS and isinstance(v, (str, int, float))},
-            "version": text(b.get("version"), 20), "hostname": text(b.get("hostname")), "types": [x for x in TYPES if x in (b.get("types") or [])],
+            "version": text(b.get("version"), 20), "hostname": text(b.get("hostname")), "via": text(b.get("via"), 20), "types": [x for x in TYPES if x in (b.get("types") or [])],
             "type": b.get("type") if b.get("type") in TYPES else None, "iface": bool(b.get("iface")), "error": text(b.get("error"), 300),
             "counters": {k: c.get(k) if isinstance(c.get(k), int) else None for k in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")},
             "listen": {k: [p for p in (lst.get(k) or [])[:3000] if isinstance(p, int)] for k in ("tcp", "udp")} if lst else None,

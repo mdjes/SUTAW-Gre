@@ -73,7 +73,7 @@ stage_new_tunnel() {
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
     T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
-    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE=''
+    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE='' T_VIA='' T_SHARE='' T_LB='' T_ALLOW='' T_BLOCK=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
     validate_stage || die 'Tunnel rejected.'
@@ -135,7 +135,7 @@ tunnel_add_managed() (
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
     T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
-    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE=''
+    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE='' T_VIA='' T_SHARE='' T_LB='' T_ALLOW='' T_BLOCK=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Tunnel rejected.'
     deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -202,7 +202,7 @@ tunnel_add() (
 # Changes one tunnel in place; if the new setup cannot be created the old one is put back.
 tunnel_set() (
     root; deps; SUTAW_QUIET=1 load_config
-    local id=${1:-} check=0 swap=0 conf old
+    local id=${1:-} check=0 swap=0 share=0 conf old
     valid_id "$id" && [[ -f $TUN_DIR/$id.conf ]] || die 'Unknown tunnel id.'
     shift
     SUTAW_QUIET=1 load_tunnel "$id"
@@ -215,6 +215,18 @@ tunnel_set() (
             --dial) valid_dial "${2:-}" || die 'Invalid direction (iran or foreign).'; T_DIAL=${2:-} swap=1; shift 2;;
             --domain) valid_domain "${2:-}" || die 'Invalid domain name.'; T_DOMAIN=${2:-} swap=1; shift 2;;
             --tune) valid_tune "${2:-}" || die 'Invalid Backhaul settings.'; T_TUNE=${2:-} swap=1; shift 2;;
+            --via) [[ ${2:-} == none ]] || valid_ip "${2:-}" || die 'Invalid relay address (an IPv4, or none).'
+                   [[ $2 != "$PUBLIC_IP" && $2 != "$T_PEER_IP" ]] || die 'The relay must be a third server.'
+                   T_VIA=${2/#none/} T_REMOTE=${T_VIA:-$T_PEER_IP} swap=1; shift 2;;
+            --share) [[ $ROLE == iran ]] || die 'Ports are shared on the Iran server.'
+                     [[ ${2:-} == none ]] && T_SHARE='' || { valid_share "${2:-}" && [[ -n $2 ]] || die 'Use: --share "2 3:2" (tunnel ids, optional weight) or none.'; T_SHARE=$2; }
+                     share=1; shift 2;;
+            --lb) valid_lb "${2:-}" || die 'Use rr, source or standby.'; T_LB=${2:-} share=1; shift 2;;
+            --allow|--block) [[ $ROLE == iran ]] || die 'Ports are restricted on the Iran server.'
+                     local list=''
+                     [[ ${2:-} == none ]] || { valid_cidrs "${2:-}" && [[ -n $2 ]] || die 'Use IPv4 addresses or ranges like 5.6.7.0/24 (at most 64), or none.'; list=$2; }
+                     if [[ $1 == --allow ]]; then T_ALLOW=$list; else T_BLOCK=$list; fi
+                     shift 2;;
             --ctrl) valid_ctrl "${2:-}" || die 'Invalid control address.'; T_CTRL=$2; shift 2;;
             --check) check=1; shift;;
             *) die "Unknown option $1";;
@@ -226,6 +238,7 @@ tunnel_set() (
         bh_ports >/dev/null || die "${P_NAME[$T_TYPE]} needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\". Set the ports first."
         (( ! swap )) || bh_check_ports
     fi
+    if (( share )); then share_check; fi
     (( check )) && exit 0
     conf=$TUN_DIR/$id.conf old=$(mktemp)
     cp "$conf" "$old"
@@ -236,8 +249,25 @@ tunnel_set() (
         die "Could not create the $T_TYPE tunnel; the previous settings were restored."
     fi
     rm -f "$old"
+    exec 9>&-   # a swap above still holds the runtime lock, which the steps below take themselves
+    # The rules of shared ports span several tunnels, so all of them are rebuilt.
+    if (( share )) && systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
+    # Address lists apply at once, without restarting any tunnel.
+    if [[ $ROLE == iran ]]; then ( lock_runtime; preflight_global; [[ ! -f $STATE/active ]] || acl_apply ) || warn 'The address lists could not be applied; restart the service.'; fi
     ok "Tunnel $id updated."
 )
+# Every tunnel named in SHARE must exist here and be able to carry the ports.
+share_check() {
+    [[ -n $T_SHARE ]] || return 0
+    local m other
+    ! is_forward "$T_TYPE" || die 'Backhaul tunnels cannot share their ports.'
+    for m in $T_SHARE; do
+        other=${m%%:*}
+        [[ $other == "$id" ]] && continue
+        valid_id "$other" && [[ -f $TUN_DIR/$other.conf ]] || die "No tunnel $other on this server."
+        ( SUTAW_QUIET=1 load_tunnel "$other"; ! is_forward "$T_TYPE" ) || die "Tunnel $other is a Backhaul tunnel and cannot take shared ports."
+    done
+}
 tunnel_rebuild() (
     root; deps; SUTAW_QUIET=1 load_config
     valid_id "${1:-}" && [[ -f $TUN_DIR/$1.conf ]] || die 'Unknown tunnel id.'
@@ -293,6 +323,15 @@ tunnel_del() (
     (( yes )) || confirm "Remove tunnel $id ($T_NAME -> $T_PEER_IP)?" || exit 0
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     printf '%s\n' "$id" > "$STAGE/remove"
+    # A new tunnel may later get this id, so it leaves every group now.
+    local other m keep
+    for other in $(tunnel_ids); do
+        [[ $other != "$id" ]] || continue
+        SUTAW_QUIET=1 load_tunnel "$other"
+        keep=''
+        for m in $T_SHARE; do [[ ${m%%:*} == "$id" ]] || keep+="${keep:+ }$m"; done
+        [[ $keep == "$T_SHARE" ]] || { T_SHARE=$keep; save_tunnel "$STAGE/tunnels/$other.conf"; }
+    done
     deploy "$INSTALL_PATH" "$STAGE"
     ok "Tunnel $id removed."
 )

@@ -7,7 +7,7 @@ const CHECKS = [
 const checkName = (n) => { for (const [re, t] of CHECKS) if (re.test(n)) return n.replace(re, t); return n; };
 const num = (l, v, u) => v == null ? null : h("div", null, h("span.hint", null, l), h("div", null, h("b", null, ltr(v + (u ? " " + u : "")))));
 
-const TABS = [["", "نمای کلی"], ["config", "پیکربندی"], ["ports", "پورت‌ها"], ["monitor", "مانیتورینگ"], ["failover", "پشتیبان"], ["diag", "عیب‌یابی"], ["log", "رویدادها"]];
+const TABS = [["", "نمای کلی"], ["config", "پیکربندی"], ["ports", "پورت‌ها"], ["monitor", "مانیتورینگ"], ["failover", "مسیر پشتیبان"], ["diag", "عیب‌یابی"], ["log", "رویدادها"]];
 
 const Tunnel = {
   title: "تانل",
@@ -56,7 +56,7 @@ const Tunnel = {
   },
 
   // --- configuration
-  build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("mtu"))), this.box("bh")]); },
+  build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("route"), this.box("mtu"))), this.box("bh")]); },
   update_config(t) {
     const b = this.boxes, sv = S.state.server, ro = [h("h2", null, "پیکربندی"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
     slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.domain, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
@@ -77,6 +77,8 @@ const Tunnel = {
       if (t.busy || !can("operator")) ok.disabled = true;
       return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
     });
+    b.route.classList.toggle("hidden", t.node_of_other || sv.role !== "iran");
+    if (!b.route.contains(document.activeElement) && !b.route.querySelector(".cmd")) slot(b.route, [t.hops, t.busy, t.link.up], () => routeCard(t));
     b.bh.classList.toggle("hidden", !isForward(t.type));
     b.mtu.classList.toggle("hidden", isForward(t.type));
     if (isForward(t.type) && !b.bh.contains(document.activeElement)) slot(b.bh, [t.type, t.tune, t.busy, t.node_of_other], () => t.node_of_other ? ro : backhaulSettings(t));
@@ -101,8 +103,14 @@ const Tunnel = {
   },
 
   // --- ports
-  build_ports() { add(this.body, [this.box("ports")]); },
+  build_ports() { add(this.body, [this.box("ports"), this.box("share"), this.box("acl")]); },
   update_ports(t) {
+    const b = this.boxes.share, hide = t.node_of_other || S.state.server.role !== "iran" || isForward(t.type);
+    b.classList.toggle("hidden", hide);
+    if (!hide && !b.contains(document.activeElement)) slot(b, [t.share, t.lb, t.share_active, S.state.tunnels.map((x) => [x.id, x.name, x.type])], () => shareCard(t));
+    const acl = this.boxes.acl, noAcl = t.node_of_other || S.state.server.role !== "iran";
+    acl.classList.toggle("hidden", noAcl);
+    if (!noAcl && !acl.contains(document.activeElement)) slot(acl, [t.allow, t.block], () => aclCard(t));
     slot(this.boxes.ports, [t.ports, t.services, t.node_of_other, t.link.up], () => {
       const map = Object.fromEntries((t.services || []).map((x) => [x.iran, x]));
       const rows = t.ports === "all" ? [["همه‌ی پورت‌ها", "همان پورت", null]] : t.ports.split(" ").map((p) => [p.split(":")[0], p.split(":")[1] || p, map[parseInt(p, 10)]]);
