@@ -19,6 +19,18 @@ class Panel:
             self.fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
         self.mon = Monitor(self)
         self.backups = Backups(self)
+        self.web = WebCert(self.acme_by_node)
+
+    def acme_by_node(self, method, url, body):
+        """The certificate authority is not reachable from here: let a linked Foreign node pass the (signed) request on."""
+        for t in load_tunnels():
+            if self.mon.links.fresh(t["id"]):
+                try:
+                    r = self.mon.links.call(t["id"], "acme", 30, method=method, url=url, body=body.decode() if body else None)
+                    return r["code"], r["headers"], base64.b64decode(r["data"])
+                except (RuntimeError, KeyError, ValueError):
+                    continue
+        return None
 
     # --- auth
     def rate_limited(self, ip):
@@ -449,6 +461,8 @@ def run_panel():
                 return self.send_json(200, {"users": a.users()})
             if r == "/api/tokens":
                 return self.send_json(200, {"tokens": a.tokens()})
+            if r == "/api/cert":
+                return self.send_json(200, panel.web.show())
             if r == "/api/audit":
                 return self.send_json(200, {"audit": panel.mon.store.audit(300)})
             if r == "/api/alerts":
@@ -692,6 +706,16 @@ def run_panel():
             elif r == "/api/backups":
                 out.update(panel.backups.make("manual"))
                 out["ok"] = True
+            elif r == "/api/cert/issue":
+                panel.web.start(str(b.get("name", ""))[:253])
+            elif r == "/api/cert/custom":
+                chain = str(b.get("cert", "")).strip().encode() + b"\n"
+                names = re.findall(r"(?:DNS|IP Address):([^,\s]+)", openssl("x509", "-noout", "-ext", "subjectAltName", data=chain).decode())
+                if not names:
+                    raise ValueError("گواهی نام دامنه یا آی‌پی ندارد")
+                panel.web.install(chain, str(b.get("key", "")).strip().encode() + b"\n", names[0], "custom")
+            elif r == "/api/cert/remove":
+                panel.web.remove()
             elif r == "/api/backups/config":
                 panel.backups.save_config(b)
             else:
@@ -914,7 +938,7 @@ def run_panel():
         def finish_request(self, request, client_address):
             request.settimeout(15)
             try:
-                tls = ctx.wrap_socket(request, server_side=True)
+                tls = ((peek_hello(request) and panel.web.context()) or ctx).wrap_socket(request, server_side=True)
             except (OSError, ssl.SSLError):
                 return
             try:

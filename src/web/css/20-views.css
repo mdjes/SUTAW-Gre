@@ -131,6 +131,8 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 .events.small li{padding:7px 0}.events.small h3{font-weight:550;font-size:13.5px}
 
 .form-row{align-items:start}
+textarea{width:100%;padding:9px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--text);font:12px/1.5 ui-monospace,Consolas,monospace;resize:vertical}
+details summary{cursor:pointer;color:var(--muted)}details[open] summary{margin-bottom:12px}
 .form-row.three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .pgroup{padding:14px 18px 4px;border-bottom:1px solid var(--line)}.pgroup:last-child{border:0}
 .prow{display:grid;grid-template-columns:38px minmax(150px,210px) minmax(0,1fr) 112px;align-items:center;gap:16px;min-height:62px;padding:8px 0;border-top:1px solid var(--line)}.pgroup .pick-title{padding-bottom:8px}

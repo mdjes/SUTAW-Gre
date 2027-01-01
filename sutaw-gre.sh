@@ -1766,12 +1766,22 @@ panel_info() {
     parse_kv "$PANEL_CONF" P_ PORT USER HASH BASE
     local fp
     fp=$(openssl x509 -in "$CONF_DIR/panel.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
-    printf '\n  %sURL:%s      https://%s:%s/%s/\n' "$B" "$N" "$PUBLIC_IP" "$P_PORT" "$P_BASE"
+    local name=''
+    if openssl x509 -in "$CONF_DIR/web/cert.pem" -noout -checkend 0 >/dev/null 2>&1; then name=$(cat "$CONF_DIR/web/name" 2>/dev/null); fi
+    printf '\n  %sURL:%s      https://%s:%s/%s/\n' "$B" "$N" "${name:-$PUBLIC_IP}" "$P_PORT" "$P_BASE"
     printf '  %sUser:%s     %s\n' "$B" "$N" "$P_USER"
     if [[ -z ${PANEL_PASS:-} && -f $STATE/panel-first-password ]]; then PANEL_PASS=$(cat "$STATE/panel-first-password"); fi
     if [[ -n ${PANEL_PASS:-} ]]; then printf '  %sPassword:%s %s%s%s  (shown again with: mdtun -> 3; new one: mdtun -> 4)\n' "$B" "$N" "$G" "$PANEL_PASS" "$N"; fi
+    if [[ -n $name ]]; then printf '  %sTLS:%s      trusted certificate for %s\n\n' "$B" "$N" "$name"; return 0; fi
     printf '  %sTLS:%s      self-signed, SHA-256 %s\n' "$B" "$N" "$fp"
-    printf '  %sYour browser will warn about the self-signed certificate; this is expected.%s\n\n' "$D" "$N"
+    printf '  %sYour browser will warn about the self-signed certificate. To remove the warning: mdtun -> 18%s\n\n' "$D" "$N"
+}
+# Trusted certificate from Let's Encrypt, for the public IP or a domain that points to it. Needs port 80 or 443 for a few seconds.
+panel_cert() {
+    root; [[ -f $PANEL_CONF ]] || die 'Panel not installed.'
+    warn "The address is sent to Let's Encrypt and appears in public certificate logs; the secret panel path does not."
+    python3 -I "$HELPER" webcert "${1:-}" || die 'No certificate was installed; the panel keeps working as before.'
+    ok 'Trusted certificate installed; it renews itself while the panel runs.'; panel_info
 }
 panel_passwd() {
     root; [[ -f $PANEL_CONF ]] || die 'Panel not installed.'
@@ -1787,7 +1797,7 @@ panel_passwd() {
 panel_remove() {
     root
     systemctl disable --now "$PANEL_SERVICE" 2>/dev/null || :
-    rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$STATE/panel-first-password" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"
+    rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$STATE/panel-first-password" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"; rm -rf "$CONF_DIR/web"
     systemctl daemon-reload
     if systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
     ok 'Web panel removed.'
@@ -1856,7 +1866,7 @@ menu() {
    2) Install Foreign server (mother panel / join)
   ${B}Web panel${N}
    3) Show panel address, user and password
-   4) Reset panel password
+   4) Reset panel password            18) Remove the browser certificate warning
   ${B}Tunnels${N}
    5) List tunnels / join commands
    6) Add Foreign server (Iran only)
@@ -1876,6 +1886,7 @@ EOF
         1) setup_iran;; 2) setup_foreign;;
         3) if [[ -f $PANEL_CONF ]]; then panel_info; else panel_install; fi;;
         4) panel_passwd;;
+        18) SUTAW_QUIET=1 load_config; ask p 'Domain that points to this server (empty: use the IP)' ''; panel_cert "$p";;
         5) root; SUTAW_QUIET=1 load_config; list_tunnels; [[ $ROLE == iran ]] && show_join_codes;;
         6) tunnel_add;; 7) tunnel_del;;
         8) SUTAW_QUIET=1 load_config; id=$(pick_tunnel ''); ask p 'New ports (e.g. 2050 2080:443, or all)' ''; tunnel_set_ports "$id" "$p";;
@@ -1904,7 +1915,7 @@ Usage: sutaw-gre.sh [command]
   tunnels | codes [id]         list tunnels / print join commands
   test [id | <code>]           live test: on Iran prints a code, on Foreign paste it
   status | mtu-test [id]
-  panel-install | panel-info | panel-passwd | panel-remove
+  panel-install | panel-info | panel-passwd | panel-cert [domain] | panel-remove
   start | stop | restart | deps | update | upgrade-local | remove | version
 EOF
 }
@@ -2863,6 +2874,9 @@ class Node:
         if cmd == "update":
             spawn_cli("update", "--yes")
             return {}
+        if cmd == "acme":
+            code, head, data = acme_http("HEAD" if req.get("method") == "HEAD" else "POST" if req.get("body") else "GET", str(req.get("url", "")), str(req["body"]).encode() if req.get("body") else None)
+            return {"code": code, "headers": head, "data": base64.b64encode(data).decode()}
         if cmd == "telegram":
             return {"sent": telegram_send(str(req.get("token", "")), str(req.get("chat", "")), str(req.get("text", ""))[:3500])}
         if cmd == "test_start" and role == "iran":
@@ -4841,6 +4855,7 @@ class Monitor:
                     self.store.prune(now)
                 self.alerts.check([t for t in load_tunnels() if t["enabled"]], self.server_info)
                 self.panel.backups.tick()
+                self.pool.submit(self.panel.web.tick, lambda title, text="": self.alerts.add("cert", title, text))
                 if tick % 240 == 1 and subprocess.run(["openssl", "x509", "-in", self.panel.cert, "-noout", "-checkend", str(21 * 86400)], capture_output=True).returncode == 1:
                     self.alerts.add("cert", "گواهی پنل کمتر از ۲۱ روز دیگر منقضی می‌شود")
                 v = self.latest["version"]
@@ -5076,6 +5091,367 @@ def check_backup(b):
                 raise ValueError("فایل پشتیبان خراب است")
 
 
+# ------------------------------------------------------------------ trusted certificate of the panel (ACME, RFC 8555 and 8738)
+# Nodes pin the self-signed certificate made at install time, so that one always stays. Browsers get the trusted one:
+# they send ALPN or a server name in the TLS hello, and nodes send neither.
+ACME_URL = os.environ.get("SUTAW_ACME", "https://acme-v02.api.letsencrypt.org/directory")
+WEB_DIR = os.path.join(CONF_DIR, "web")
+
+
+def openssl(*args, data=None):
+    r = subprocess.run(["openssl", *args], input=data, capture_output=True, timeout=60)
+    if r.returncode:
+        raise ValueError("openssl: " + (r.stderr.decode(errors="replace").strip().splitlines() or ["failed"])[-1][:200])
+    return r.stdout
+
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def is_ip(name):
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
+
+def write_private(path, data):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.replace(path + ".new", path)
+
+
+def wants_trusted(hello):
+    """True for a ClientHello with ALPN or a server name; None while it is incomplete."""
+    if len(hello) < 5:
+        return None
+    if hello[0] != 22:
+        return False
+    if len(hello) < 5 + int.from_bytes(hello[3:5], "big"):
+        return None
+    try:
+        p = 5 + 4 + 2 + 32
+        p += 1 + hello[p]
+        p += 2 + int.from_bytes(hello[p:p + 2], "big")
+        p += 1 + hello[p]
+        end = p + 2 + int.from_bytes(hello[p:p + 2], "big")
+        p += 2
+        while p + 4 <= min(end, len(hello)):
+            kind, size = int.from_bytes(hello[p:p + 2], "big"), int.from_bytes(hello[p + 2:p + 4], "big")
+            if kind in (0, 16):
+                return True
+            p += 4 + size
+    except IndexError:
+        pass
+    return False
+
+
+def peek_hello(sock, wait=5):
+    end = time.time() + wait
+    while time.time() < end:
+        got = sock.recv(18000, socket.MSG_PEEK)
+        r = wants_trusted(got) if got else False
+        if r is not None:
+            return r
+        time.sleep(0.02)
+    return False
+
+
+def acme_http(method, url, body=None):
+    """One request to the certificate authority: (status, headers, body). Also runs on a node for a panel that cannot reach it."""
+    if url != ACME_URL and urllib.parse.urlsplit(url)[:2] != urllib.parse.urlsplit(ACME_URL)[:2]:
+        raise ValueError("not an address of the certificate authority")
+    req = urllib.request.Request(url, body, {"User-Agent": "sutaw-tunnel/" + HELPER_VERSION, **({"Content-Type": "application/jose+json"} if body else {})}, method=method)
+    ctx = ssl.create_default_context(cafile=os.environ.get("SUTAW_ACME_CA"))
+    try:
+        r = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ctx)).open(req, timeout=20)
+    except urllib.error.HTTPError as e:
+        r = e
+    with r:
+        return r.status, {k.lower(): v for k, v in r.headers.items() if k.lower() in ("replay-nonce", "location", "retry-after")}, r.read(200000)
+
+
+class Acme:
+    def __init__(self, send):
+        self.send, self.nonce, self.kid = send, None, None
+        self.key = os.path.join(WEB_DIR, "account.key")
+        if not os.path.exists(self.key):
+            write_private(self.key, openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"))
+        pub = openssl("pkey", "-in", self.key, "-pubout", "-outform", "DER")[-64:]
+        self.jwk = {"crv": "P-256", "kty": "EC", "x": b64u(pub[:32]), "y": b64u(pub[32:])}
+        self.thumb = b64u(hashlib.sha256(json.dumps(self.jwk, sort_keys=True, separators=(",", ":")).encode()).digest())
+        self.dir = json.loads(self.send("GET", ACME_URL)[2])
+
+    def sign(self, data):
+        der = openssl("dgst", "-sha256", "-sign", self.key, data=data)   # SEQUENCE of two INTEGERs
+        n = 4 + der[3]
+        return b"".join(int.from_bytes(x, "big").to_bytes(32, "big") for x in (der[4:n], der[n + 2:n + 2 + der[n + 1]]))
+
+    def post(self, url, obj, raw=False):
+        for attempt in range(6):
+            if not self.nonce:
+                self.nonce = self.send("HEAD", self.dir["newNonce"])[1]["replay-nonce"]
+            head = {"alg": "ES256", "nonce": self.nonce, "url": url, **({"kid": self.kid} if self.kid else {"jwk": self.jwk})}
+            p, b = b64u(json.dumps(head).encode()), b64u(json.dumps(obj).encode()) if obj is not None else ""
+            code, h, data = self.send("POST", url, json.dumps({"protected": p, "payload": b, "signature": b64u(self.sign(f"{p}.{b}".encode()))}).encode())
+            self.nonce = h.get("replay-nonce")
+            if code < 400:
+                return h, data if raw else json.loads(data or b"{}")
+            try:
+                err = json.loads(data)
+            except ValueError:
+                err = {}
+            if err.get("type", "").endswith(":badNonce") and attempt < 5:
+                continue
+            raise ValueError("مرجع گواهی درخواست را رد کرد: " + str(err.get("detail") or code)[:300])
+
+    def wait(self, url, until, secs=90):
+        end = time.time() + secs
+        while True:
+            o = self.post(url, None)[1]
+            if o.get("status") in until:
+                return o
+            if o.get("status") == "invalid":
+                err = next((c["error"] for c in o.get("challenges", []) if c.get("error")), o.get("error") or {})
+                raise ValueError("مرجع گواهی نتوانست از بیرون به این سرور برسد: " + str(err.get("detail") or "")[:300])
+            if time.time() > end:
+                raise ValueError("مرجع گواهی به‌موقع جواب نداد")
+            time.sleep(2)
+
+    def issue(self, name, method, step):
+        """(chain, key) in PEM for one IP address or domain."""
+        ip = is_ip(name)
+        self.kid = self.post(self.dir["newAccount"], {"termsOfServiceAgreed": True})[0]["location"]
+        profiles = self.dir.get("meta", {}).get("profiles") or {}
+        if ip and "shortlived" not in profiles:
+            raise ValueError("این مرجع برای آی‌پی گواهی نمی‌دهد")
+        h, order = self.post(self.dir["newOrder"], {"identifiers": [{"type": "ip" if ip else "dns", "value": name}], **({"profile": "shortlived"} if ip else {})})
+        url = h["location"]
+        for a in order["authorizations"]:
+            auth = self.post(a, None)[1]
+            if auth["status"] == "valid":
+                continue
+            ch = next((c for c in auth["challenges"] if c["type"] == method), None)
+            if not ch:
+                raise ValueError("این مرجع روش بررسی لازم را ندارد")
+            step("مرجع گواهی در حال بررسی این سرور از بیرون است")
+            with Answer(method, name, ch["token"], ch["token"] + "." + self.thumb):
+                self.post(ch["url"], {})
+                self.wait(a, ("valid",))
+        step("در حال گرفتن گواهی")
+        with tempfile.TemporaryDirectory() as d:
+            key = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+            write_private(d + "/k", key)
+            csr = openssl("req", "-new", "-key", d + "/k", "-subj", "/", "-addext", f"subjectAltName={'IP' if ip else 'DNS'}:{name}", "-outform", "DER")
+        self.post(order["finalize"], {"csr": b64u(csr)})
+        order = self.wait(url, ("valid",))
+        return self.post(order["certificate"], None, raw=True)[1], key
+
+
+class Answer:
+    """Proves control of this server for as long as the block runs: a file on port 80 or a TLS answer on port 443."""
+
+    def __init__(self, method, name, token, proof):
+        self.port = 80 if method == "http-01" else 443
+        ctx = None
+        if method == "http-01":
+            class H(BaseHTTPRequestHandler):
+                timeout = 10
+
+                def do_GET(self):
+                    good = self.path == "/.well-known/acme-challenge/" + token
+                    self.send_response(200 if good else 404)
+                    self.end_headers()
+                    self.wfile.write(proof.encode() if good else b"")
+
+                def log_message(self, *a):
+                    pass
+        else:
+            class H(BaseHTTPRequestHandler):
+                timeout = 10
+
+                def handle(self):
+                    pass
+            with tempfile.TemporaryDirectory() as d:
+                openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-subj", "/CN=acme", "-keyout", d + "/k", "-out", d + "/c",
+                        "-addext", f"subjectAltName={'IP' if is_ip(name) else 'DNS'}:{name}", "-addext", "1.3.6.1.5.5.7.1.31=critical,DER:0420" + hashlib.sha256(proof.encode()).hexdigest())
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(d + "/c", d + "/k")
+                ctx.set_alpn_protocols(["acme-tls/1"])
+
+        class S(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def finish_request(self, request, addr):
+                request.settimeout(10)
+                try:
+                    H(ctx.wrap_socket(request, server_side=True) if ctx else request, addr, self)
+                except OSError:
+                    pass
+        self.srv = S(("0.0.0.0", self.port), H)
+
+    def __enter__(self):
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def __exit__(self, *a):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def port_free(port):
+    """Nothing listens on the port and no tunnel forwards it."""
+    if load_global()["role"] == "iran":
+        for t in load_tunnels():
+            if t["enabled"] and (t["ports"] == "all" or any(int(x.split(":")[0].split("-")[0]) <= port <= int(x.split(":")[0].split("-")[-1]) for x in t["ports"].split())):
+                return False
+    try:
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("0.0.0.0", port))
+        return True
+    except OSError:
+        return False
+
+
+class WebCert:
+    def __init__(self, relay=None):
+        self.relay, self.job, self.ctx, self.stamp, self.lock = relay, None, None, None, threading.Lock()
+        self.crt, self.key, self.conf = (os.path.join(WEB_DIR, x) for x in ("cert.pem", "key.pem", "web.json"))
+
+    def state(self):
+        try:
+            with open(self.conf) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def save(self, **kw):
+        write_private(self.conf, json.dumps(dict(self.state(), **kw)).encode())
+
+    def context(self):
+        """TLS context with the trusted certificate, or None when there is none or it has expired."""
+        try:
+            stamp = os.stat(self.crt).st_mtime_ns
+        except OSError:
+            self.ctx = None
+            return None
+        with self.lock:
+            if stamp != self.stamp:
+                self.stamp, self.ctx = stamp, None
+                try:
+                    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    c.minimum_version = ssl.TLSVersion.TLSv1_2
+                    c.load_cert_chain(self.crt, self.key)
+                    c.set_alpn_protocols(["http/1.1"])
+                    self.ctx, self.ends = c, self.dates()[1]
+                except (OSError, ValueError) as e:
+                    print("trusted certificate not usable:", e, flush=True)
+            return self.ctx if self.ctx and self.ends > time.time() else None
+
+    def dates(self, path=None):
+        out = openssl("x509", "-in", path or self.crt, "-noout", "-dates").decode()
+        return [int(ssl.cert_time_to_seconds(x.partition("=")[2].strip())) for x in out.splitlines()[:2]]
+
+    def show(self):
+        s, j = self.state(), self.job
+        out = {"active": bool(self.context()), "name": s.get("name"), "kind": s.get("kind"), "error": s.get("error"), "job": dict(j) if j else None, "ip": load_global()["public_ip"]}
+        if out["active"]:
+            out["ends"] = self.ends
+        return out
+
+    def send(self, method, url, body=None):
+        try:
+            return acme_http(method, url, body)
+        except OSError as e:
+            r = self.relay and self.relay(method, url, body)
+            if r:
+                return r
+            raise ValueError(f"این سرور به مرجع گواهی (Let's Encrypt) نمی‌رسد: {e}") from None
+
+    def issue(self, name):
+        """Get a certificate now; raises ValueError with a reason the user can act on."""
+        name = (name or "").strip().lower().rstrip(".") or load_global()["public_ip"]
+        if is_ip(name):
+            if name != load_global()["public_ip"] or not (ipaddress.ip_address(name).is_global or os.environ.get("SUTAW_LAB")):
+                raise ValueError("گواهی آی‌پی فقط برای آی‌پی عمومی همین سرور گرفته می‌شود")
+        elif not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", name):
+            raise ValueError("نام دامنه درست نیست")
+        method = "http-01" if port_free(80) else "tls-alpn-01" if port_free(443) else None
+        if not method:
+            raise ValueError("برای گرفتن گواهی، پورت 80 یا 443 این سرور باید چند ثانیه آزاد باشد. الان هر دو دست تانل یا برنامه‌ی دیگری است")
+        step = lambda text: self.job is not None and self.job.update(step=text)  # noqa: E731
+        try:
+            step("در حال تماس با Let's Encrypt")
+            chain, key = Acme(self.send).issue(name, method, step)
+            self.install(chain, key, name, "acme")
+        except (KeyError, IndexError, json.JSONDecodeError) as e:
+            raise ValueError(f"جواب مرجع گواهی قابل فهم نبود: {e!r}") from None
+        except OSError as e:
+            raise ValueError(str(e)) from None
+
+    def install(self, chain, key, name, kind):
+        with tempfile.TemporaryDirectory() as d:
+            write_private(d + "/c", chain)
+            write_private(d + "/k", key)
+            try:
+                ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(d + "/c", d + "/k", password=lambda: "")
+            except (OSError, ValueError):
+                raise ValueError("گواهی و کلید خوانا نیستند یا به هم نمی‌خورند") from None
+            if self.dates(d + "/c")[1] < time.time():
+                raise ValueError("این گواهی منقضی شده است")
+        # Key first: a reader that sees the new certificate must find its key.
+        write_private(self.key, key)
+        write_private(self.crt, chain)
+        write_private(os.path.join(WEB_DIR, "name"), name.encode())
+        self.save(name=name, kind=kind, error=None, tried=int(time.time()))
+        if kind == "custom":
+            self.job = None
+
+    def start(self, name):
+        with self.lock:
+            if self.job and self.job["state"] == "running":
+                raise ValueError("گرفتن گواهی در حال انجام است")
+            self.job = {"state": "running", "step": "", "error": None}
+
+        def go():
+            try:
+                self.issue(name)
+                self.job.update(state="done")
+            except Exception as e:
+                self.job.update(state="done", error=str(e))
+        threading.Thread(target=go, daemon=True).start()
+
+    def remove(self):
+        for f in (self.crt, self.key, self.conf, os.path.join(WEB_DIR, "name")):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+        self.job = None
+
+    def tick(self, alert):
+        """Renew when a third of the lifetime is left; a failed try is repeated after 4 hours."""
+        s = self.state()
+        if not s.get("name"):
+            return
+        a, b = self.dates()
+        left = b - time.time()
+        if s["kind"] != "acme":
+            if left < 14 * 86400:
+                alert(f"گواهی {s['name']} {'منقضی شده است' if left < 0 else 'کمتر از ۱۴ روز دیگر منقضی می‌شود'}")
+        elif left < (b - a) / 3 and time.time() - s.get("tried", 0) > 4 * 3600 and not (self.job and self.job["state"] == "running"):
+            self.save(tried=int(time.time()))
+            try:
+                self.issue(s["name"])
+            except ValueError as e:
+                self.save(error=str(e))
+                alert(f"تمدید گواهی {s['name']} نشد", str(e))
+
+
 # ------------------------------------------------------------------ REST API v1 (same handlers as the panel, under /api/v1/)
 TOKEN_RATE = 120    # requests per minute and token
 ERROR_CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict", 429: "rate_limited", 500: "internal", 504: "timeout"}
@@ -5187,6 +5563,18 @@ class Panel:
             self.fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
         self.mon = Monitor(self)
         self.backups = Backups(self)
+        self.web = WebCert(self.acme_by_node)
+
+    def acme_by_node(self, method, url, body):
+        """The certificate authority is not reachable from here: let a linked Foreign node pass the (signed) request on."""
+        for t in load_tunnels():
+            if self.mon.links.fresh(t["id"]):
+                try:
+                    r = self.mon.links.call(t["id"], "acme", 30, method=method, url=url, body=body.decode() if body else None)
+                    return r["code"], r["headers"], base64.b64decode(r["data"])
+                except (RuntimeError, KeyError, ValueError):
+                    continue
+        return None
 
     # --- auth
     def rate_limited(self, ip):
@@ -5617,6 +6005,8 @@ def run_panel():
                 return self.send_json(200, {"users": a.users()})
             if r == "/api/tokens":
                 return self.send_json(200, {"tokens": a.tokens()})
+            if r == "/api/cert":
+                return self.send_json(200, panel.web.show())
             if r == "/api/audit":
                 return self.send_json(200, {"audit": panel.mon.store.audit(300)})
             if r == "/api/alerts":
@@ -5860,6 +6250,16 @@ def run_panel():
             elif r == "/api/backups":
                 out.update(panel.backups.make("manual"))
                 out["ok"] = True
+            elif r == "/api/cert/issue":
+                panel.web.start(str(b.get("name", ""))[:253])
+            elif r == "/api/cert/custom":
+                chain = str(b.get("cert", "")).strip().encode() + b"\n"
+                names = re.findall(r"(?:DNS|IP Address):([^,\s]+)", openssl("x509", "-noout", "-ext", "subjectAltName", data=chain).decode())
+                if not names:
+                    raise ValueError("گواهی نام دامنه یا آی‌پی ندارد")
+                panel.web.install(chain, str(b.get("key", "")).strip().encode() + b"\n", names[0], "custom")
+            elif r == "/api/cert/remove":
+                panel.web.remove()
             elif r == "/api/backups/config":
                 panel.backups.save_config(b)
             else:
@@ -6082,7 +6482,7 @@ def run_panel():
         def finish_request(self, request, client_address):
             request.settimeout(15)
             try:
-                tls = ctx.wrap_socket(request, server_side=True)
+                tls = ((peek_hello(request) and panel.web.context()) or ctx).wrap_socket(request, server_side=True)
             except (OSError, ssl.SSLError):
                 return
             try:
@@ -6513,6 +6913,8 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 .events.small li{padding:7px 0}.events.small h3{font-weight:550;font-size:13.5px}
 
 .form-row{align-items:start}
+textarea{width:100%;padding:9px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--text);font:12px/1.5 ui-monospace,Consolas,monospace;resize:vertical}
+details summary{cursor:pointer;color:var(--muted)}details[open] summary{margin-bottom:12px}
 .form-row.three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .pgroup{padding:14px 18px 4px;border-bottom:1px solid var(--line)}.pgroup:last-child{border:0}
 .prow{display:grid;grid-template-columns:38px minmax(150px,210px) minmax(0,1fr) 112px;align-items:center;gap:16px;min-height:62px;padding:8px 0;border-top:1px solid var(--line)}.pgroup .pick-title{padding-bottom:8px}
@@ -7613,11 +8015,30 @@ const Settings = {
     const u = h("input", { dir: "ltr", value: me.user, autocomplete: "username", disabled: me.role !== "owner" }), cur = h("input", { type: "password", dir: "ltr", autocomplete: "current-password", required: true }), nw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", minlength: "10", required: true });
     return [h("div.cols", null, h("section.card", null, h("h2", null, "رمز ورود"), saveForm("تغییر رمز", async () => { await api("POST", "account", { user: u.value.trim(), current: cur.value, new: nw.value }); toast("رمز عوض شد؛ دوباره وارد شوید"); showLogin(); },
         field("نام کاربری", u), h("div.form-row", null, field("رمز فعلی", cur), field("رمز جدید (حداقل ۱۰ حرف)", nw)))), this.twoStep(me)),
+      can("owner") ? this.cert(await api("GET", "cert")) : null,
       h("section.card", null, h("div.card-head", null, h("h2", null, me.role === "owner" ? "ورودهای فعال همه‌ی کاربران" : "ورودهای فعال"), me.sessions.length > 1 ? button("خروج از بقیه‌ی دستگاه‌های من", "", (b) => act(b, async () => { await api("DELETE", "me/sessions"); await this.load(); })) : null),
         h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["کاربر", "آی‌پی", "مرورگر", "آخرین فعالیت", ""].map((x) => h("th", null, x)))), h("tbody", null, me.sessions.map((x) => h("tr", null, h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, ltr(browser(x.agent))), h("td", null, when(x.seen)),
           h("td", null, x.current ? h("span.tag-ok", null, "همین دستگاه") : button("خروج", "small", (b) => act(b, async () => { await api("DELETE", "me/sessions/" + x.id); await this.load(); }))))))))),
       list ? h("section.card", null, h("h2", null, "گزارش کارها"), h("p.hint", null, "هر ورود و هر تغییری که از پنل یا API انجام شده است."), h("div.scroll.tall", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "کاربر", "آی‌پی", "کار", "نتیجه"].map((x) => h("th", null, x)))),
         h("tbody", null, list.map((x) => h("tr", null, h("td", null, when(x.t)), h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, mono(x.action)), h("td", null, x.status < 400 ? h("span.tag-ok", null, "انجام شد") : h("span.tag-bad", null, x.status === 403 ? "رد شد" : "خطا ", x.status === 403 ? null : ltr(x.status))))))))) : null];
+  },
+  // The browser warning goes away with a certificate that browsers trust.
+  cert(c) {
+    const card = h("section.card"), run = c.job && c.job.state === "running", err = (c.job && c.job.error) || c.error, here = location.hostname;
+    const name = h("input", { dir: "ltr", value: c.kind === "acme" && c.name !== c.ip ? c.name : "", placeholder: c.ip, autocomplete: "off" }), crt = h("textarea", { dir: "ltr", rows: "4", required: true, placeholder: "-----BEGIN CERTIFICATE-----" }), key = h("textarea", { dir: "ltr", rows: "4", required: true, placeholder: "-----BEGIN PRIVATE KEY-----" });
+    const again = async (res) => { const n = this.cert(res || await api("GET", "cert")); card.replaceWith(n); };
+    const url = "https://" + c.name + ":" + location.port + location.pathname;
+    add(card, [h("div.card-head", null, h("h2", null, "گواهی پنل"), h("span.tag-" + (c.active ? "ok" : "warn"), null, c.active ? "معتبر" : "خودامضا")),
+      h("p", null, c.active ? ["برای ", ltr(c.name), "، تا ", when(c.ends), c.kind === "acme" ? ". خودش تمدید می‌شود." : ". تمدید خودکار ندارد."] : "مرورگر به گواهی خودامضا هشدار «Your connection is not private» می‌دهد. با گواهی رایگان Let's Encrypt این هشدار برداشته می‌شود."),
+      c.active && c.name !== here ? h("div.notice.ok", null, h("div", null, h("p", null, "پنل را از این به بعد با این آدرس باز کنید:"), cmdBox(url))) : c.active && !run ? h("p.hint", null, "اگر هشدار هنوز هست، صفحه را ببندید و دوباره باز کنید.") : null,
+      err && !run ? h("div.notice.warn", null, h("div", null, h("h3", null, "گواهی گرفته نشد"), h("p", null, err), h("p.hint", null, "پنل مثل قبل کار می‌کند."))) : null,
+      run ? h("div.pres", null, h("span.mark.run.spin"), h("span", null, c.job.step || "در حال شروع")) : saveForm(c.active ? "گرفتن دوباره" : "گرفتن گواهی", async () => { await api("POST", "cert/issue", { name: name.value.trim() }); await again(); },
+        field("دامنه (اختیاری)", name, "خالی بماند، گواهی برای آی‌پی همین سرور گرفته می‌شود. دامنه باید به همین آی‌پی وصل باشد."),
+        h("p.hint", null, "پورت ", ltr("80"), " یا ", ltr("443"), " این سرور باید چند ثانیه از اینترنت در دسترس و آزاد باشد. آدرس سرور در فهرست عمومی گواهی‌ها ثبت می‌شود؛ مسیر مخفی پنل نه.")),
+      run ? null : h("details", null, h("summary", null, "گواهی خودم را دارم"), saveForm("نصب گواهی", async () => { await api("POST", "cert/custom", { cert: crt.value, key: key.value }); toast("گواهی نصب شد"); await again(); }, field("گواهی کامل (fullchain)", crt), field("کلید خصوصی", key)),
+        c.active ? h("div.actions", null, button("برگشت به گواهی خودامضا", "", (b) => act(b, async () => { await api("POST", "cert/remove", {}); await again(); }))) : null)]);
+    if (run) setTimeout(() => { if (this.root && card.isConnected) again().catch(() => {}); }, 1500);
+    return card;
   },
   twoStep(me) {
     const card = h("section.card"), pw = h("input", { type: "password", dir: "ltr", autocomplete: "current-password", required: true });
@@ -8885,6 +9306,12 @@ def main(argv):
     if cmd == "agent":
         run_agent()
         return
+    if cmd == "webcert":
+        try:
+            WebCert().issue(argv[2] if len(argv) > 2 else "")
+        except ValueError as e:
+            die(str(e))
+        return
     if cmd == "panel":
         run_panel()
         return
@@ -8912,7 +9339,7 @@ main() {
         tunnels) root; SUTAW_QUIET=1 load_config; list_tunnels;; codes) show_join_codes "${2:-}";;
         join-code) root; SUTAW_QUIET=1 load_config; join_code_for "${2:-}"; echo;;
         test) live_test "${2:-}";;
-        panel-install) panel_install "${2:-}";; panel-info) panel_info;; panel-passwd) panel_passwd;; panel-remove) panel_remove;;
+        panel-install) panel_install "${2:-}";; panel-info) panel_info;; panel-passwd) panel_passwd;; panel-cert) panel_cert "${2:-}";; panel-remove) panel_remove;;
         emit-helper) helper_src;;
         upgrade-local) upgrade_local;; update) update_core "${2:-}";; remove) remove_all "${2:-}";;
         start|stop|restart) root; systemctl "$1" "$SERVICE";;

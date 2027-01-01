@@ -82,11 +82,30 @@ const Settings = {
     const u = h("input", { dir: "ltr", value: me.user, autocomplete: "username", disabled: me.role !== "owner" }), cur = h("input", { type: "password", dir: "ltr", autocomplete: "current-password", required: true }), nw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", minlength: "10", required: true });
     return [h("div.cols", null, h("section.card", null, h("h2", null, "رمز ورود"), saveForm("تغییر رمز", async () => { await api("POST", "account", { user: u.value.trim(), current: cur.value, new: nw.value }); toast("رمز عوض شد؛ دوباره وارد شوید"); showLogin(); },
         field("نام کاربری", u), h("div.form-row", null, field("رمز فعلی", cur), field("رمز جدید (حداقل ۱۰ حرف)", nw)))), this.twoStep(me)),
+      can("owner") ? this.cert(await api("GET", "cert")) : null,
       h("section.card", null, h("div.card-head", null, h("h2", null, me.role === "owner" ? "ورودهای فعال همه‌ی کاربران" : "ورودهای فعال"), me.sessions.length > 1 ? button("خروج از بقیه‌ی دستگاه‌های من", "", (b) => act(b, async () => { await api("DELETE", "me/sessions"); await this.load(); })) : null),
         h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["کاربر", "آی‌پی", "مرورگر", "آخرین فعالیت", ""].map((x) => h("th", null, x)))), h("tbody", null, me.sessions.map((x) => h("tr", null, h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, ltr(browser(x.agent))), h("td", null, when(x.seen)),
           h("td", null, x.current ? h("span.tag-ok", null, "همین دستگاه") : button("خروج", "small", (b) => act(b, async () => { await api("DELETE", "me/sessions/" + x.id); await this.load(); }))))))))),
       list ? h("section.card", null, h("h2", null, "گزارش کارها"), h("p.hint", null, "هر ورود و هر تغییری که از پنل یا API انجام شده است."), h("div.scroll.tall", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "کاربر", "آی‌پی", "کار", "نتیجه"].map((x) => h("th", null, x)))),
         h("tbody", null, list.map((x) => h("tr", null, h("td", null, when(x.t)), h("td", null, ltr(x.user)), h("td", null, mono(x.ip)), h("td", null, mono(x.action)), h("td", null, x.status < 400 ? h("span.tag-ok", null, "انجام شد") : h("span.tag-bad", null, x.status === 403 ? "رد شد" : "خطا ", x.status === 403 ? null : ltr(x.status))))))))) : null];
+  },
+  // The browser warning goes away with a certificate that browsers trust.
+  cert(c) {
+    const card = h("section.card"), run = c.job && c.job.state === "running", err = (c.job && c.job.error) || c.error, here = location.hostname;
+    const name = h("input", { dir: "ltr", value: c.kind === "acme" && c.name !== c.ip ? c.name : "", placeholder: c.ip, autocomplete: "off" }), crt = h("textarea", { dir: "ltr", rows: "4", required: true, placeholder: "-----BEGIN CERTIFICATE-----" }), key = h("textarea", { dir: "ltr", rows: "4", required: true, placeholder: "-----BEGIN PRIVATE KEY-----" });
+    const again = async (res) => { const n = this.cert(res || await api("GET", "cert")); card.replaceWith(n); };
+    const url = "https://" + c.name + ":" + location.port + location.pathname;
+    add(card, [h("div.card-head", null, h("h2", null, "گواهی پنل"), h("span.tag-" + (c.active ? "ok" : "warn"), null, c.active ? "معتبر" : "خودامضا")),
+      h("p", null, c.active ? ["برای ", ltr(c.name), "، تا ", when(c.ends), c.kind === "acme" ? ". خودش تمدید می‌شود." : ". تمدید خودکار ندارد."] : "مرورگر به گواهی خودامضا هشدار «Your connection is not private» می‌دهد. با گواهی رایگان Let's Encrypt این هشدار برداشته می‌شود."),
+      c.active && c.name !== here ? h("div.notice.ok", null, h("div", null, h("p", null, "پنل را از این به بعد با این آدرس باز کنید:"), cmdBox(url))) : c.active && !run ? h("p.hint", null, "اگر هشدار هنوز هست، صفحه را ببندید و دوباره باز کنید.") : null,
+      err && !run ? h("div.notice.warn", null, h("div", null, h("h3", null, "گواهی گرفته نشد"), h("p", null, err), h("p.hint", null, "پنل مثل قبل کار می‌کند."))) : null,
+      run ? h("div.pres", null, h("span.mark.run.spin"), h("span", null, c.job.step || "در حال شروع")) : saveForm(c.active ? "گرفتن دوباره" : "گرفتن گواهی", async () => { await api("POST", "cert/issue", { name: name.value.trim() }); await again(); },
+        field("دامنه (اختیاری)", name, "خالی بماند، گواهی برای آی‌پی همین سرور گرفته می‌شود. دامنه باید به همین آی‌پی وصل باشد."),
+        h("p.hint", null, "پورت ", ltr("80"), " یا ", ltr("443"), " این سرور باید چند ثانیه از اینترنت در دسترس و آزاد باشد. آدرس سرور در فهرست عمومی گواهی‌ها ثبت می‌شود؛ مسیر مخفی پنل نه.")),
+      run ? null : h("details", null, h("summary", null, "گواهی خودم را دارم"), saveForm("نصب گواهی", async () => { await api("POST", "cert/custom", { cert: crt.value, key: key.value }); toast("گواهی نصب شد"); await again(); }, field("گواهی کامل (fullchain)", crt), field("کلید خصوصی", key)),
+        c.active ? h("div.actions", null, button("برگشت به گواهی خودامضا", "", (b) => act(b, async () => { await api("POST", "cert/remove", {}); await again(); }))) : null)]);
+    if (run) setTimeout(() => { if (this.root && card.isConnected) again().catch(() => {}); }, 1500);
+    return card;
   },
   twoStep(me) {
     const card = h("section.card"), pw = h("input", { type: "password", dir: "ltr", autocomplete: "current-password", required: true });

@@ -14,7 +14,7 @@ main() {
         tunnels) root; SUTAW_QUIET=1 load_config; list_tunnels;; codes) show_join_codes "${2:-}";;
         join-code) root; SUTAW_QUIET=1 load_config; join_code_for "${2:-}"; echo;;
         test) live_test "${2:-}";;
-        panel-install) panel_install "${2:-}";; panel-info) panel_info;; panel-passwd) panel_passwd;; panel-remove) panel_remove;;
+        panel-install) panel_install "${2:-}";; panel-info) panel_info;; panel-passwd) panel_passwd;; panel-cert) panel_cert "${2:-}";; panel-remove) panel_remove;;
         emit-helper) helper_src;;
         upgrade-local) upgrade_local;; update) update_core "${2:-}";; remove) remove_all "${2:-}";;
         start|stop|restart) root; systemctl "$1" "$SERVICE";;

@@ -32,6 +32,12 @@ def main(argv):
     if cmd == "agent":
         run_agent()
         return
+    if cmd == "webcert":
+        try:
+            WebCert().issue(argv[2] if len(argv) > 2 else "")
+        except ValueError as e:
+            die(str(e))
+        return
     if cmd == "panel":
         run_panel()
         return

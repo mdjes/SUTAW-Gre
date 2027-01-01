@@ -40,12 +40,22 @@ panel_info() {
     parse_kv "$PANEL_CONF" P_ PORT USER HASH BASE
     local fp
     fp=$(openssl x509 -in "$CONF_DIR/panel.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
-    printf '\n  %sURL:%s      https://%s:%s/%s/\n' "$B" "$N" "$PUBLIC_IP" "$P_PORT" "$P_BASE"
+    local name=''
+    if openssl x509 -in "$CONF_DIR/web/cert.pem" -noout -checkend 0 >/dev/null 2>&1; then name=$(cat "$CONF_DIR/web/name" 2>/dev/null); fi
+    printf '\n  %sURL:%s      https://%s:%s/%s/\n' "$B" "$N" "${name:-$PUBLIC_IP}" "$P_PORT" "$P_BASE"
     printf '  %sUser:%s     %s\n' "$B" "$N" "$P_USER"
     if [[ -z ${PANEL_PASS:-} && -f $STATE/panel-first-password ]]; then PANEL_PASS=$(cat "$STATE/panel-first-password"); fi
     if [[ -n ${PANEL_PASS:-} ]]; then printf '  %sPassword:%s %s%s%s  (shown again with: mdtun -> 3; new one: mdtun -> 4)\n' "$B" "$N" "$G" "$PANEL_PASS" "$N"; fi
+    if [[ -n $name ]]; then printf '  %sTLS:%s      trusted certificate for %s\n\n' "$B" "$N" "$name"; return 0; fi
     printf '  %sTLS:%s      self-signed, SHA-256 %s\n' "$B" "$N" "$fp"
-    printf '  %sYour browser will warn about the self-signed certificate; this is expected.%s\n\n' "$D" "$N"
+    printf '  %sYour browser will warn about the self-signed certificate. To remove the warning: mdtun -> 18%s\n\n' "$D" "$N"
+}
+# Trusted certificate from Let's Encrypt, for the public IP or a domain that points to it. Needs port 80 or 443 for a few seconds.
+panel_cert() {
+    root; [[ -f $PANEL_CONF ]] || die 'Panel not installed.'
+    warn "The address is sent to Let's Encrypt and appears in public certificate logs; the secret panel path does not."
+    python3 -I "$HELPER" webcert "${1:-}" || die 'No certificate was installed; the panel keeps working as before.'
+    ok 'Trusted certificate installed; it renews itself while the panel runs.'; panel_info
 }
 panel_passwd() {
     root; [[ -f $PANEL_CONF ]] || die 'Panel not installed.'
@@ -61,7 +71,7 @@ panel_passwd() {
 panel_remove() {
     root
     systemctl disable --now "$PANEL_SERVICE" 2>/dev/null || :
-    rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$STATE/panel-first-password" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"
+    rm -f "$UNIT_DIR/$PANEL_SERVICE" "$PANEL_CONF" "$STATE/panel-first-password" "$CONF_DIR/panel.key" "$CONF_DIR/panel.crt" "$CONF_DIR/invites.json"; rm -rf "$CONF_DIR/web"
     systemctl daemon-reload
     if systemctl is-active --quiet "$SERVICE"; then systemctl restart "$SERVICE"; fi
     ok 'Web panel removed.'

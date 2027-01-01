@@ -884,6 +884,7 @@ class Monitor:
                     self.store.prune(now)
                 self.alerts.check([t for t in load_tunnels() if t["enabled"]], self.server_info)
                 self.panel.backups.tick()
+                self.pool.submit(self.panel.web.tick, lambda title, text="": self.alerts.add("cert", title, text))
                 if tick % 240 == 1 and subprocess.run(["openssl", "x509", "-in", self.panel.cert, "-noout", "-checkend", str(21 * 86400)], capture_output=True).returncode == 1:
                     self.alerts.add("cert", "گواهی پنل کمتر از ۲۱ روز دیگر منقضی می‌شود")
                 v = self.latest["version"]

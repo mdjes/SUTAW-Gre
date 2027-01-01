@@ -1,6 +1,7 @@
 """Unit tests for accounts, roles, alerts, backups and the API helpers; no root and no network."""
 import base64
 import copy
+import ssl
 import time
 import types
 import unittest
@@ -138,6 +139,36 @@ class BackupFiles(unittest.TestCase):
         head = h.s3_sign("PUT", "https://examplebucket.s3.amazonaws.com/test%24file.text", "us-east-1", "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
                          b"Welcome to Amazon S3.", time.strptime("20130524", "%Y%m%d"), {"date": "Fri, 24 May 2013 00:00:00 GMT", "x-amz-storage-class": "REDUCED_REDUNDANCY"})
         self.assertTrue(head["authorization"].endswith("Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"))
+
+
+class WebCert(unittest.TestCase):
+    def hello(self, alpn=None, name=None):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        if alpn:
+            ctx.set_alpn_protocols(alpn)
+        out = ssl.MemoryBIO()
+        with self.assertRaises(ssl.SSLWantReadError):
+            ctx.wrap_bio(ssl.MemoryBIO(), out, server_hostname=name).do_handshake()
+        return out.read()
+
+    def test_nodes_keep_the_pinned_certificate(self):
+        self.assertIs(h.wants_trusted(self.hello()), False)
+        self.assertIs(h.wants_trusted(self.hello(name="1.2.3.4")), False)
+        self.assertIs(h.wants_trusted(self.hello(alpn=["h2", "http/1.1"])), True)
+        self.assertIs(h.wants_trusted(self.hello(name="panel.example.com")), True)
+
+    def test_odd_hellos(self):
+        full = self.hello(alpn=["h2"])
+        self.assertIsNone(h.wants_trusted(full[:200]))
+        self.assertIsNone(h.wants_trusted(b""))
+        self.assertIs(h.wants_trusted(b"GET / HTTP/1.1"), False)
+        self.assertIs(h.wants_trusted(b"\x16\x03\x01\x00\x05hello"), False)
+
+    def test_relay_only_reaches_the_authority(self):
+        for url in ("https://example.com/", "http://acme-v02.api.letsencrypt.org/x", "https://acme-v02.api.letsencrypt.org.evil.test/"):
+            with self.assertRaises(ValueError):
+                h.acme_http("GET", url)
 
 
 class Api(unittest.TestCase):

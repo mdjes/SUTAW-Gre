@@ -200,6 +200,9 @@ class Node:
         if cmd == "update":
             spawn_cli("update", "--yes")
             return {}
+        if cmd == "acme":
+            code, head, data = acme_http("HEAD" if req.get("method") == "HEAD" else "POST" if req.get("body") else "GET", str(req.get("url", "")), str(req["body"]).encode() if req.get("body") else None)
+            return {"code": code, "headers": head, "data": base64.b64encode(data).decode()}
         if cmd == "telegram":
             return {"sent": telegram_send(str(req.get("token", "")), str(req.get("chat", "")), str(req.get("text", ""))[:3500])}
         if cmd == "test_start" and role == "iran":
