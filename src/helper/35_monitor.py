@@ -1,7 +1,7 @@
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
-FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-fake", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
+FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-fake", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp", "wg-hy2", "wg-hy2-obfs",
                   "wg-h2", "wg-grpc", "wg-tcp", "wg-rathole", "wg-frp", "wg-ws", "wg-frp-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns",
                   "reality", "bp-stealth", "bp-wssmux", "bp-kcp", "bp-quic", "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected

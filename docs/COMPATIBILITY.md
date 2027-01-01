@@ -22,6 +22,8 @@ What "tested" means here: the type connected and carried traffic between two vir
 | WireGuard + FRP | `wg-frp` | yes | experimental | yes, Ubuntu 26.04 kernel VM |
 | WireGuard + FRP WebSocket | `wg-frp-ws` | yes | experimental | yes, Ubuntu 26.04 kernel VM |
 | WireGuard + Rathole | `wg-rathole` | yes | experimental | yes, Ubuntu 26.04 kernel VM |
+| WireGuard + Hysteria 2 | `wg-hy2` | yes | experimental | yes, Ubuntu 26.04 kernel VM |
+| WireGuard + Hysteria 2 Salamander | `wg-hy2-obfs` | yes | experimental | yes, Ubuntu 26.04 kernel VM |
 | WireGuard + TCP | `wg-tcp` | yes | experimental | yes, Ubuntu kernel VM |
 | WireGuard + WebSocket | `wg-ws` | yes | experimental | yes, Ubuntu kernel VM |
 | WireGuard + HTTP/2 | `wg-h2` | yes | experimental | yes, Ubuntu kernel VM |
@@ -74,4 +76,4 @@ Not tested: high load, capacity, long-running stability on real servers.
 
 ## Not supported
 
-Backhaul Premium (UTCPMUX, UWSMUX, TCPTUN, FAKETCPTUN: closed source), IPsec, SoftEther, FRP and Rathole as port forwarders (they only carry WireGuard), BackPack transports other than the four above, Hysteria 2, TUIC, VPP, DPDK, XDP.
+Backhaul Premium (UTCPMUX, UWSMUX, TCPTUN, FAKETCPTUN: closed source), IPsec, SoftEther, FRP, Rathole and Hysteria 2 as port forwarders (they only carry WireGuard), BackPack transports other than the four above, TUIC, VPP, DPDK, XDP.
