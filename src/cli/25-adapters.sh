@@ -333,7 +333,7 @@ type_supported() {
     fi
     case ${P_KIND[$1]} in
         openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
-        wireguard|carrier|faketcp) need=wireguard;;
+        wireguard|carrier|faketcp|frp|rathole) need=wireguard;;
         backhaul|backpack|reality) need='';;
     esac
     case $need in
@@ -354,6 +354,8 @@ type_supported() {
     [[ ${P_KIND[$1]} != backpack ]] || backpack_ok || return 1
     [[ ${P_KIND[$1]} != reality ]] || xray_ok || return 1
     [[ ${P_KIND[$1]} != faketcp ]] || udp2raw_ok || return 1
+    [[ ${P_KIND[$1]} != frp ]] || frp_ok || return 1
+    [[ ${P_KIND[$1]} != rathole ]] || rathole_ok || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -397,13 +399,15 @@ import_cores() {
     local dir=$1 core f arch bin sha
     arch=$(machine_arch)
     [[ -d $dir ]] || return 0
-    for core in gost backhaul backpack xray udp2raw; do
+    for core in gost backhaul backpack xray udp2raw frps frpc rathole; do
         f=$dir/$core-linux-$arch.xz
         [[ -f $f ]] || continue
         case $core in
             gost) bin=$GOST_BIN sha=${GOST_SHA[$arch]:-};; backhaul) bin=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$arch]:-};;
             backpack) bin=$BACKPACK_BIN sha=${BACKPACK_SHA[$arch]:-};;
             xray) bin=$XRAY_BIN sha=${XRAY_SHA[$arch]:-};; udp2raw) bin=$UDP2RAW_BIN sha=${UDP2RAW_SHA[$arch]:-};;
+            frps) bin=$FRPS_BIN sha=${FRPS_SHA[$arch]:-};; frpc) bin=$FRPC_BIN sha=${FRPC_SHA[$arch]:-};;
+            rathole) bin=$RATHOLE_BIN sha=${RATHOLE_SHA[$arch]:-};;
         esac
         [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || continue
         if "install_$core" "$f"; then ok "Installed $core from the offline bundle."; else warn "The $core file in the bundle was not accepted."; fi
@@ -415,7 +419,7 @@ ensure_type() {
     valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
     type_supported "$t" && return 0
     case ${P_KIND[$t]} in
-        backhaul|backpack|reality|faketcp) [[ -n ${BACKHAUL_SHA[$(machine_arch)]:-} ]] || die "${P_NAME[$t]} is not available for $(machine_arch).";;
+        backhaul|backpack|reality|faketcp|frp|rathole) [[ -n ${BACKHAUL_SHA[$(machine_arch)]:-} ]] || die "${P_NAME[$t]} is not available for $(machine_arch).";;
     esac
     type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
     if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
@@ -435,6 +439,8 @@ ensure_type() {
         backpack) install_backpack || exit 1;;
         reality) install_xray || exit 1;;
         faketcp) install_udp2raw || exit 1;;
+        frp) install_frp || exit 1;;
+        rathole) install_rathole || exit 1;;
     esac
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }

@@ -2,7 +2,7 @@
 # Every tunnel type on two servers: switch both ends, ping, send $MB (20) MB, and run it as a probe next to another type.
 # shellcheck disable=SC2048
 # types.sh [type...]   (PROBE_ONLY=1 skips the first part) Needs: lab.sh up, and a GOST binary in $GOST for the wg-* carrier types
-# (a udp2raw binary in $UDP2RAW for wg-fake). The forwarding types have their own tests: backhaul.sh and reality.sh.
+# (a udp2raw binary in $UDP2RAW for wg-fake; $FRPS and $FRPC for wg-frp*; $RATHOLE for wg-rathole). The forwarding types have their own tests: backhaul.sh and reality.sh.
 set -uo pipefail
 L=$(dirname "$0")/lab.sh; CLI=/usr/local/sbin/sutaw-gre.sh; SRC=$(cd "$(dirname "$0")/../.." && pwd)/sutaw-gre.sh
 TOKEN=$(printf 'ab%.0s' {1..32}); bad=0
@@ -12,6 +12,7 @@ for h in iran foreign; do
         printf \"ID='1'\nNAME='lab'\nPEER_IP='$peer'\nLOCAL_TUN='10.200.1.$a'\nPEER_TUN='10.200.1.$b'\nPORTS='3090'\nENABLED='yes'\nAGENT_TOKEN='$TOKEN'\nTYPE='gre'\n\" > /etc/sutaw-gre/tunnels/1.conf
         [[ -z '${GOST:-}' ]] || install -m 755 '${GOST:-}' /usr/local/lib/sutaw-gre/gost
         [[ -z '${UDP2RAW:-}' ]] || install -m 755 '${UDP2RAW:-}' /usr/local/lib/sutaw-gre/udp2raw
+        for f in '${FRPS:-}' '${FRPC:-}' '${RATHOLE:-}'; do [[ -z \$f ]] || install -m 755 \$f /usr/local/lib/sutaw-gre/; done
         bash $SRC upgrade-local" > /tmp/lab-deploy-$h.log 2>&1 || { cat /tmp/lab-deploy-$h.log; exit 1; }
 done
 "$L" on iran $CLI types

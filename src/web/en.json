@@ -213,7 +213,7 @@
 "این فایل رمزدار است؛ رمز آن را وارد کنید": "This file is encrypted; enter its password",
 "این فایل پشتیبان SUTAW نیست": "This is not a SUTAW backup file",
 "این فایل پشتیبان نیست": "This file is not a backup",
-"این فهرست مربوط به همین سرور است. نسخه‌ی GOST، Backhaul، BackPack، Xray و udp2raw ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و": "This list is for this server only. The GOST, Backhaul, BackPack, Xray and udp2raw versions are fixed and only a file with the same SHA-256 is accepted. Installing without GitHub access: copy the file to the server and run",
+"این فهرست مربوط به همین سرور است. نسخه‌ی GOST، Backhaul، BackPack، Xray، udp2raw، FRP و rathole ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و": "This list is for this server only. The GOST, Backhaul, BackPack, Xray, udp2raw, FRP and rathole versions are fixed and only a file with the same SHA-256 is accepted. Installing without GitHub access: copy the file to the server and run",
 "این ماه": "This month",
 "این ماه، به تفکیک تانل": "This month, by tunnel",
 "این مرجع برای آی‌پی گواهی نمی‌دهد": "This authority does not issue certificates for IPs",
@@ -1266,5 +1266,11 @@
 "پایان": "End",
 "مدت": "Duration",
 "مسیر": "Path",
-"نوع تانل": "Tunnel type"
+"نوع تانل": "Tunnel type",
+"FRP و Rathole": "FRP and Rathole",
+"WireGuard که یک تانل معکوس آن را حمل می‌کند": "WireGuard carried by a reverse tunnel",
+"WireGuard داخل اتصال TLS ابزار FRP؛ برای مسیرهایی که UDP بسته است.": "WireGuard inside FRP's TLS connection; for paths where UDP is blocked.",
+"FRP با ظاهر وب‌سوکت؛ وقتی فقط ترافیک وب عبور می‌کند.": "FRP that looks like a WebSocket; for when only web traffic gets through.",
+"آدرس وب‌سوکت آن مخصوص FRP و قابل شناسایی است.": "Its WebSocket address is specific to FRP and can be recognised.",
+"WireGuard داخل Rathole با رمز Noise؛ سبک و بدون دست‌دادن TLS که شناسایی شود.": "WireGuard inside Rathole with Noise encryption; light, with no TLS handshake to recognise."
 }

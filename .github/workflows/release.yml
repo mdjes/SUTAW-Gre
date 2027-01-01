@@ -1,6 +1,6 @@
 # Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once each: the Xray and udp2raw
 # builds, the GOST builds
-# that the wg-* carried types download, and the Backhaul and BackPack builds that the bh-* and bp-* types download.
+# that the wg-* carried types download, the Backhaul and BackPack builds that the bh-* and bp-* types download, and the FRP and rathole builds.
 name: Release
 on:
   push:
@@ -131,8 +131,49 @@ jobs:
         run: |
           printf '%s\n' 'udp2raw (https://github.com/wangyu-/udp2raw, MIT license), built by tools/build-udp2raw.sh; the source as built is attached. SUTAW Tunnel downloads these files for the WireGuard + FakeTCP type and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "udp2raw builds" --notes-file notes.md out/*
+  frp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^FRP_VERSION=\K[0-9.]+' src/cli/29-reverse.sh)
+          echo "tag=frp-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "frp-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build FRP from the pinned source and compare with the checksums in src/cli/29-reverse.sh
+        run: tools/build-frp.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'FRP (https://github.com/fatedier/frp, Apache-2.0), built unchanged from upstream source by tools/build-frp.sh; its license is attached. SUTAW Tunnel downloads these files for the WireGuard + FRP types and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "FRP builds" --notes-file notes.md out/*
+  rathole:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^RATHOLE_VERSION=\S+ RATHOLE_COMMIT=\K[0-9a-f]{7}' src/cli/29-reverse.sh)
+          echo "tag=rathole-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "rathole-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build rathole from the pinned source and compare with the checksums in src/cli/29-reverse.sh
+        run: tools/build-rathole.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'rathole (https://github.com/rapiz1/rathole, Apache-2.0), built unchanged from upstream source by tools/build-rathole.sh; its license is attached. SUTAW Tunnel downloads these files for the WireGuard + Rathole type and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "rathole builds" --notes-file notes.md out/*
   offline:
-    needs: [panel, carriers, backhaul, backpack, xray, udp2raw]
+    needs: [panel, carriers, backhaul, backpack, xray, udp2raw, frp, rathole]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -146,5 +187,8 @@ jobs:
           gh release download "backpack-$(grep -oP '^BACKPACK_VERSION=\K[0-9.]+' src/cli/29-backpack.sh)" --pattern 'backpack-linux-*.xz' --dir cores
           gh release download "xray-$(grep -oP '^XRAY_VERSION=\K[0-9.]+' src/cli/28-reality.sh)" --pattern 'xray-linux-*.xz' --dir cores
           gh release download "udp2raw-$(grep -oP '^UDP2RAW_COMMIT=\K[0-9a-f]{7}' src/cli/26-faketcp.sh)" --pattern 'udp2raw-linux-*.xz' --dir cores
+          frp=frp-$(grep -oP '^FRP_VERSION=\K[0-9.]+' src/cli/29-reverse.sh)
+          gh release download "$frp" --pattern 'frp?-linux-*.xz' --dir cores
+          gh release download "rathole-$(grep -oP '^RATHOLE_VERSION=\S+ RATHOLE_COMMIT=\K[0-9a-f]{7}' src/cli/29-reverse.sh)" --pattern 'rathole-linux-*.xz' --dir cores
           tools/build-offline.sh cores bundle
           gh release upload "v$v" bundle/*
