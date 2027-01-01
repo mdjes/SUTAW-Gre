@@ -273,7 +273,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
 
     def test_registry_is_complete(self):
-        self.assertEqual(len(h.TYPES), 38)
+        self.assertEqual(len(h.TYPES), 41)
         self.assertEqual(sum(p["group"] == "emergency" for p in h.PROTOCOLS.values()), 10)
         for p in h.PROTOCOLS.values():
             for key in ("id", "name", "kind", "net", "overhead", "enc", "group", "level", "fit", "limit"):

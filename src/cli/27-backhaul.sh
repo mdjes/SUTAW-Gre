@@ -203,6 +203,8 @@ tunnel_config() {
         backhaul) bh_config '[hidden]' "$RUN_DIR/carriers/$T_IF";;
         backpack) bp_config '[hidden]' "$RUN_DIR/carriers/$T_IF";;
         reality) reality_config hide;;
+        frp) frp_config '[hidden]' "$RUN_DIR/carriers/$T_IF";;
+        rathole) rathole_config '[hidden]' '[hidden]' "$(wg_pub "$(rathole_private)")";;
         *) die "${P_NAME[$T_TYPE]} has no config file to show.";;
     esac
 }
@@ -212,13 +214,14 @@ core_of() { # TYPE
     case ${P_KIND[$1]} in
         kernel) echo kernel;; wireguard) echo wireguard;; openvpn) echo openvpn;; dns) echo iodine;;
         carrier) echo gost;; backhaul) echo backhaul;; backpack) echo backpack;; reality) echo xray;; faketcp) echo udp2raw;;
+        frp) echo frp;; rathole) echo rathole;;
     esac
 }
 core_users() { # CORE: ids of enabled tunnels that need it
     local id
     for id in $(tunnel_ids); do
         SUTAW_QUIET=1 load_tunnel "$id"
-        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == @(gost|udp2raw) ) ]] && printf '%s ' "$id"
+        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == @(gost|udp2raw|frp|rathole) ) ]] && printf '%s ' "$id"
     done
     return 0
 }
@@ -274,6 +277,19 @@ cores_json() {
     read -r ok v integ < <(pinned_state "$UDP2RAW_BIN" "${UDP2RAW_SHA[$(machine_arch)]:-}")
     [[ $v != pinned ]] || v=${UDP2RAW_COMMIT:0:7}
     printf ,; core_row udp2raw "$ok" "$v" "$integ" "$UDP2RAW_BIN"
+    # FRP is installed as two programs; the row is only as good as the weaker of the two.
+    local ok2 integ2 arch
+    arch=$(machine_arch)
+    read -r ok v integ < <(pinned_state "$FRPS_BIN" "${FRPS_SHA[$arch]:-}")
+    read -r ok2 _ integ2 < <(pinned_state "$FRPC_BIN" "${FRPC_SHA[$arch]:-}")
+    [[ $ok2 == true ]] || ok=false
+    [[ $integ2 == verified && $integ == verified ]] || integ=mismatch
+    [[ $ok == true ]] || integ=-
+    v=-; [[ $integ != verified ]] || v=$FRP_VERSION+${FRP_COMMIT:0:7}
+    printf ,; core_row frp "$ok" "$v" "$integ" "$FRPC_BIN"
+    read -r ok v integ < <(pinned_state "$RATHOLE_BIN" "${RATHOLE_SHA[$arch]:-}")
+    [[ $v != pinned ]] || v=$RATHOLE_VERSION+${RATHOLE_COMMIT:0:7}
+    printf ,; core_row rathole "$ok" "$v" "$integ" "$RATHOLE_BIN"
     printf ']\n'
 }
 core_install() { # CORE [FILE]
@@ -284,11 +300,13 @@ core_install() { # CORE [FILE]
         backpack) install_backpack "${2:-}";;
         xray) install_xray "${2:-}";;
         udp2raw) install_udp2raw "${2:-}";;
+        frp) install_frp "${2:-}";;
+        rathole) install_rathole "${2:-}";;
         wireguard|openvpn|iodine)
             [[ -z ${2:-} ]] || die "$1 comes from the system packages; install it with apt."
             case $1 in wireguard) t=wireguard;; openvpn) t=openvpn-udp;; iodine) t=dns;; esac
             ensure_type "$t";;
-        *) die 'Unknown core (gost, backhaul, backpack, xray, udp2raw, wireguard, openvpn, iodine).';;
+        *) die 'Unknown core (gost, backhaul, backpack, xray, udp2raw, frp, rathole, wireguard, openvpn, iodine).';;
     esac
     ok "$1 is ready."
 }
@@ -307,6 +325,8 @@ cores_refresh() {
                 backpack) install_backpack;;
                 reality) install_xray;;
                 faketcp) install_udp2raw;;
+                frp) install_frp;;
+                rathole) install_rathole;;
                 *) ! uses_gost "$T_TYPE" || install_gost;;
             esac
         ) || warn "Tunnel $id: its program could not be updated now; try: mdtun core-install"
@@ -317,11 +337,13 @@ core_remove() {
     SUTAW_QUIET=1 load_config
     case ${1:-} in
         gost) bin=$GOST_BIN;; backhaul) bin=$BACKHAUL_BIN;; backpack) bin=$BACKPACK_BIN;; xray) bin=$XRAY_BIN;; udp2raw) bin=$UDP2RAW_BIN;;
-        *) die 'Only the gost, backhaul, backpack, xray and udp2raw cores can be removed here.';;
+        frp) bin=$FRPC_BIN;; rathole) bin=$RATHOLE_BIN;;
+        *) die 'Only the gost, backhaul, backpack, xray, udp2raw, frp and rathole cores can be removed here.';;
     esac
     users=$(core_users "$1")
     [[ -z $users ]] || die "Tunnel ${users% } still uses $1; change its type first."
     rm -f "$bin"
+    [[ $1 != frp ]] || rm -f "$FRPS_BIN"
     [[ $1 != backhaul ]] || rm -f "$BACKHAUL_OLD_BIN"
     ok "$1 removed."
 }

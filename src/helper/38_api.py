@@ -67,7 +67,7 @@ API_DOC = (
     ("POST", "nettool", "Ping, TCP, DNS, traceroute or MTU test from this server or from the other end of a tunnel", {"tool": ("string", "ping, tcp, dns, trace or mtu"), "host": ("string", "IP or host name"), "port": ("integer", "for tcp"), "tunnel": ("integer", "run on the other server of this tunnel")}),
     ("GET", "tunnels/{id}/config", "The Backhaul or REALITY config this server runs, secrets hidden", None),
     ("GET", "cores", "The programs tunnel types run on: version, integrity, memory, tunnels using them", None),
-    ("POST", "cores", "Install or remove a core on this server", {"action": ("string", "install or remove"), "core": ("string", "gost, backhaul, backpack, xray, udp2raw, wireguard, openvpn or iodine")}),
+    ("POST", "cores", "Install or remove a core on this server", {"action": ("string", "install or remove"), "core": ("string", "gost, backhaul, backpack, xray, udp2raw, frp, rathole, wireguard, openvpn or iodine")}),
     ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
     ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),
     ("GET", "events", "Events. Filters: kind, level, tunnel", None),
