@@ -1146,7 +1146,7 @@ cores_json() {
     [[ $v != pinned ]] || v='3 (648a12e)'
     printf ,; core_row gost "$ok" "$v" "$integ" "$GOST_BIN"
     local bh=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$(machine_arch)]:-} label=+tls-pin
-    if [[ ! -x $bh && -x $BACKHAUL_OLD_BIN ]]; then bh=$BACKHAUL_OLD_BIN sha=${BACKHAUL_OLD_SHA[$(machine_arch)]:-} label=' old: no certificate check'; fi
+    if [[ ! -x $bh && -x $BACKHAUL_OLD_BIN ]]; then bh=$BACKHAUL_OLD_BIN sha=${BACKHAUL_OLD_SHA[$(machine_arch)]:-} label=' previous build'; fi
     read -r ok v integ < <(pinned_state "$bh" "$sha")
     [[ $v != pinned ]] || v=$BACKHAUL_VERSION+${BACKHAUL_COMMIT:0:7}$label
     printf ,; core_row backhaul "$ok" "$v" "$integ" "$bh"
@@ -1183,7 +1183,8 @@ cores_refresh() {
             SUTAW_QUIET=1 load_tunnel "$id"
             [[ $T_ENABLED == yes ]] || exit 0
             case ${P_KIND[$T_TYPE]} in
-                backhaul) install_backhaul;;
+                # Only when the installed one cannot serve: this must not stall an update on a server without GitHub.
+                backhaul) backhaul_program "$T_TYPE" >/dev/null || install_backhaul;;
                 reality) install_xray;;
                 faketcp) install_udp2raw;;
                 *) ! uses_gost "$T_TYPE" || install_gost;;
