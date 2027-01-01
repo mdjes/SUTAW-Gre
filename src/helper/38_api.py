@@ -58,7 +58,7 @@ API_DOC = (
     ("POST", "invites", "One-time join command for a new server", {"ports": ("string", ""), "name": ("string", ""), "type": ("string", "")}),
     ("DELETE", "tunnels/{id}", "Delete a tunnel on both servers", None), ("POST", "tunnels/{id}/enable", "Start or stop a tunnel", {"on": ("boolean", "")}),
     ("POST", "tunnels/{id}/ports", "Replace the forwarded ports", {"ports": ("string", "")}),
-    ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign")}),
+    ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign"), "domain": ("string", "DNS type only: delegated domain, empty for direct")}),
     ("POST", "tunnels/{id}/test", "Start the full test; read the result with GET", None), ("GET", "tunnels/{id}/test", "State and result of the last test", None),
     ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
     ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),

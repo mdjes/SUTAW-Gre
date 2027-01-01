@@ -59,17 +59,19 @@ const Tunnel = {
   build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("mtu")))]); },
   update_config(t) {
     const b = this.boxes, sv = S.state.server, ro = [h("h2", null, "پیکربندی"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
-    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
+    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.domain, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
       if (t.node_of_other) return ro;
       const pick = protoPicker(t.type, t.link, () => sync()), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
       dial.value = t.dial;
-      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF);
+      const domain = h("input", { dir: "ltr", value: t.domain || "", placeholder: "t.example.com", autocomplete: "off" });
+      const domF = h("label.field", null, h("span", null, "دامنه‌ی DNS (اختیاری)"), domain, h("small.hint", null, "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند."));
+      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
       const ok = button("اعمال روی هر دو سرور", "primary", () => confirmBox("تغییر به " + P(pick.value).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
         : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
-        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value });
+        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: P(pick.value).net === "dns" ? domain.value.trim() : undefined });
         if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
       }));
-      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); extra.classList.toggle("hidden", portF.classList.contains("hidden"));
+      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", p.net !== "dns"); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
         port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
       sync();
       if (t.busy || !can("operator")) ok.disabled = true;

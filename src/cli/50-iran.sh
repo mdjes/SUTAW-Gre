@@ -73,7 +73,7 @@ stage_new_tunnel() {
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
     T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
-    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL=''
+    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL='' T_DOMAIN=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
     validate_stage || die 'Tunnel rejected.'
@@ -133,7 +133,7 @@ tunnel_add_managed() (
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
     T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
-    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL=''
+    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL='' T_DOMAIN=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Tunnel rejected.'
     deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -196,7 +196,7 @@ tunnel_add() (
         print_join "$NEW_ID"
     fi
 )
-# tunnel-set ID [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N] [--ctrl C] [--check]
+# tunnel-set ID [--type T] [--udp-port P] [--dial iran|foreign] [--domain D] [--mtu M] [--name N] [--ctrl C] [--check]
 # Changes one tunnel in place; if the new setup cannot be created the old one is put back.
 tunnel_set() (
     root; deps; SUTAW_QUIET=1 load_config
@@ -211,6 +211,7 @@ tunnel_set() (
             --mtu) valid_mtu "${2:-}" || die 'Invalid MTU (576-9000 or auto).'; T_MTU=$2 swap=1; shift 2;;
             --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
             --dial) valid_dial "${2:-}" || die 'Invalid direction (iran or foreign).'; T_DIAL=${2:-} swap=1; shift 2;;
+            --domain) valid_domain "${2:-}" || die 'Invalid domain name.'; T_DOMAIN=${2:-} swap=1; shift 2;;
             --ctrl) valid_ctrl "${2:-}" || die 'Invalid control address.'; T_CTRL=$2; shift 2;;
             --check) check=1; shift;;
             *) die "Unknown option $1";;

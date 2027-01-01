@@ -2,6 +2,8 @@
 import importlib.util
 import os
 import pathlib
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -173,7 +175,8 @@ class DiagnoseTests(unittest.TestCase):
 
 class ProtocolTests(unittest.TestCase):
     def test_registry_is_complete(self):
-        self.assertEqual(len(h.TYPES), 15)
+        self.assertEqual(len(h.TYPES), 25)
+        self.assertEqual(sum(p["group"] == "emergency" for p in h.PROTOCOLS.values()), 10)
         for p in h.PROTOCOLS.values():
             for key in ("id", "name", "kind", "net", "overhead", "enc", "group", "level", "fit", "limit"):
                 self.assertIn(key, p, p["id"])
@@ -184,6 +187,44 @@ class ProtocolTests(unittest.TestCase):
                            env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True, check=True).stdout.splitlines()
         self.assertEqual(r[0].split(), list(h.TYPES))
         self.assertEqual(r[1].split()[0], str(h.PROTOCOLS["vxlan"]["overhead"]))
+
+    def shell(self, script):
+        return subprocess.run(["bash", "-c", f"source {ROOT}/sutaw-gre.sh\n{script}"], env=dict(os.environ, SUTAW_LIB="1"),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_wireguard_keys_never_touch_a_file(self):
+        # Ubuntu 26.04 confines wg with AppArmor: a key file outside /etc/wireguard gives "fopen: Permission denied".
+        r = self.shell("ROLE=iran T_AGENT_TOKEN=$(printf 'ab%.0s' {1..32})\n"
+                       "mktemp() { echo no-temp-files >&2; return 1; }\n"
+                       "ip() { :; }; wg() { echo \"$*\"; cat; }\n"
+                       "T_IF=sgre1 T_PEER_IP=203.0.113.9 T_UDP=21001; up_wireguard")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("setconf sgre1 /proc/self/fd/0\n"), r.stdout)
+        for line in ("[Interface]", "ListenPort=21001", "[Peer]", "Endpoint=203.0.113.9:21001", "AllowedIPs=0.0.0.0/0"):
+            self.assertIn(line + "\n", r.stdout)
+        self.assertEqual(len(re.findall(r"^(?:PrivateKey|PublicKey|PresharedKey)=\S{44}$", r.stdout, re.M)), 3)
+
+    def test_probe_failure_says_why(self):
+        stubs = ("root() { :; }; load_config() { :; }; lock_runtime() { :; }; load_tunnel() { T_TYPE=gre T_IF=sgre1 T_AGENT_TOKEN=abc; }\n"
+                 "load_probe() { T_TYPE=$2 T_IF=sgpr1; }; type_supported() { :; }; probe_clean() { :; }\n"
+                 "d=$(mktemp -d); TUN_DIR=$d STATE=$d; touch $d/1.conf $d/active\n")
+        r = self.shell(stubs + "preflight_global() { :; }; tunnel_preflight() { :; }\n"
+                       "make_tunnel() { echo 'fopen: Permission denied' >&2; return 1; }\nprobe_up 1 wireguard")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(h.last_error(r.stderr), "Could not create a WireGuard test tunnel: fopen: Permission denied")
+        # A command that fails silently still leaves a reason behind.
+        r = self.shell(stubs + "preflight_global() { x=$(false); }\nprobe_up 1 gre")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("probe-up stopped at line", h.last_error(r.stderr))
+
+    def test_dns_domain_is_validated(self):
+        good, bad = ["", "t.example.com", "a-b.example.ir"], ["example", "-a.com", "a b.com", "x.com;reboot", "$(id).com", "a." * 60 + "com"]
+        r = self.shell("".join(f"valid_domain {shlex.quote(d)} && echo 1 || echo 0\n" for d in good + bad))
+        self.assertEqual(r.stdout.split(), ["1"] * len(good) + ["0"] * len(bad))
+        for d in good[1:]:
+            self.assertTrue(h.DOMAIN_RE.fullmatch(d), d)
+        for d in bad[:-1]:
+            self.assertFalse(h.DOMAIN_RE.fullmatch(d), d)
 
     def test_ranking_follows_the_policy(self):
         def res(t, speed, rtt, loss=0, ok=True):

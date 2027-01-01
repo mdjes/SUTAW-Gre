@@ -19,6 +19,8 @@ valid_name() { [[ ${#1} -le 40 && $1 != *[\'\"\\\$\`\|\;\<\>\&]* && $1 != *[[:cn
 valid_id() { [[ ${1:-} =~ ^[1-9][0-9]{0,2}$ ]] && (( 10#$1 <= 250 )); }
 valid_type() { [[ " $TYPES " == *" ${1:-} "* && -n ${1:-} ]]; }
 valid_dial() { [[ -z ${1:-} || $1 == iran || $1 == foreign ]]; }
+# The delegated domain of a DNS tunnel; empty means the listening server is asked directly.
+valid_domain() { [[ -z ${1:-} ]] || { [[ ${#1} -le 100 && $1 =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}$ ]]; }; }
 valid_token() { [[ ${1:-} =~ ^[0-9a-f]{64}$ ]]; }
 # Control channel of a node: master_ip:panel_port:certificate_sha256
 valid_ctrl() {

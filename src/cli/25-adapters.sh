@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------- tunnel adapters
-# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST). The P_* tables come from
+# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST), dns (iodine). The P_* tables come from
 # src/protocols.json. An adapter works on the loaded tunnel (T_*), which is a real tunnel or a temporary probe.
 RUN_DIR=/run/sutaw-gre
 CARRIER_UNIT=sutaw-tunnel@.service
@@ -127,17 +127,16 @@ up_kernel() {
 }
 # --- WireGuard adapter: up_wireguard [ENDPOINT|none] [LISTEN_PORT]
 up_wireguard() {
-    local endpoint=${1:-$T_PEER_IP:$T_UDP} port=${2:-$T_UDP} other=foreign keys rc=0
-    local -a ep=()
+    local endpoint=${1:-$T_PEER_IP:$T_UDP} port=${2:-$T_UDP} other=foreign
     [[ $ROLE == foreign ]] && other=iran
-    [[ $endpoint == none ]] || ep=(endpoint "$endpoint" persistent-keepalive 15)
-    keys=$(mktemp -d)
-    wg_priv "$ROLE" > "$keys/priv"; wg_priv psk > "$keys/psk"
-    ip link add "$T_IF" type wireguard &&
-        wg set "$T_IF" listen-port "$port" private-key "$keys/priv" peer "$(wg_pub "$(wg_priv "$other")")" \
-            preshared-key "$keys/psk" allowed-ips 0.0.0.0/0 "${ep[@]}" || rc=1
-    rm -rf "$keys"
-    return "$rc"
+    ip link add "$T_IF" type wireguard || return 1
+    wg_config "$port" "$endpoint" "$other" | wg setconf "$T_IF" /proc/self/fd/0
+}
+# The keys reach wg through a pipe, never a file: Ubuntu's AppArmor profile lets wg read files only under /etc/wireguard.
+wg_config() { # LISTEN_PORT ENDPOINT|none OTHER_ROLE
+    printf '[Interface]\nPrivateKey=%s\nListenPort=%s\n' "$(wg_priv "$ROLE")" "$1"
+    printf '[Peer]\nPublicKey=%s\nPresharedKey=%s\nAllowedIPs=0.0.0.0/0\n' "$(wg_pub "$(wg_priv "$3")")" "$(wg_priv psk)"
+    [[ $2 == none ]] || printf 'Endpoint=%s\nPersistentKeepalive=15\n' "$2"
 }
 # --- OpenVPN adapter: TLS with a private CA and tls-crypt, on a tun device that outlives restarts of the process
 up_openvpn() {
@@ -166,25 +165,34 @@ up_openvpn() {
 }
 # --- WireGuard inside a TLS, WebSocket, QUIC or KCP connection made by GOST
 up_carrier() {
-    local via=${P_VIA[$T_TYPE]} pass auth
+    local via=${P_VIA[$T_TYPE]} pass auth dmd='' lmd=''
     pass=$(derive sutaw-relay auth | od -An -v -tx1 | tr -d ' \n')
     auth="\"auth\":{\"username\":\"sutaw\",\"password\":\"$pass\"}"
     new_carrier_dir
+    # Both ends derive the SSH host key from the token, so the dialer can pin it.
+    if [[ $via == ssh ]]; then
+        if is_dialer; then
+            dmd=",\"metadata\":{\"hostKey\":\"ssh-ed25519 $(ssh_host_pub)\"}"
+        else
+            ssh_host_seed | openssl pkey -inform DER -out "$CDIR/host.key" || return 1
+            lmd=",\"metadata\":{\"privateKeyFile\":\"$CDIR/host.key\"}"
+        fi
+    fi
     if is_dialer; then
         make_certs "$CDIR" client 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
         cat > "$CDIR/gost.json" <<EOF
 {"log":{"level":"warn"},"services":[{"name":"in","addr":"127.0.0.1:$T_RELAY","handler":{"type":"udp","chain":"c"},
 "listener":{"type":"udp","metadata":{"keepalive":true,"ttl":"60s"}},"forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}],
 "chains":[{"name":"c","hops":[{"name":"h","nodes":[{"name":"peer","addr":"$T_PEER_IP:$T_UDP","connector":{"type":"relay",$auth},
-"dialer":{"type":"$via","tls":{"caFile":"$CDIR/ca.crt","secure":true,"serverName":"$T_PEER_IP"}}}]}]}]}
+"dialer":{"type":"$via","tls":{"caFile":"$CDIR/ca.crt","secure":true,"serverName":"$T_PEER_IP"}$dmd}}]}]}]}
 EOF
     else
-        if port_taken "${P_NET[$T_TYPE]}" "$T_UDP"; then warn "Port $T_UDP is used by another program."; return 1; fi
+        if [[ ${P_NET[$T_TYPE]} != icmp ]] && port_taken "${P_NET[$T_TYPE]}" "$T_UDP"; then warn "Port $T_UDP is used by another program."; return 1; fi
         make_certs "$CDIR" server 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
         # The relay has one fixed destination (the local WireGuard port), so it can never be used as an open proxy.
         cat > "$CDIR/gost.json" <<EOF
 {"log":{"level":"warn"},"services":[{"name":"out","addr":"$PUBLIC_IP:$T_UDP","handler":{"type":"relay",$auth},
-"listener":{"type":"$via","tls":{"certFile":"$CDIR/leaf.crt","keyFile":"$CDIR/leaf.key"}},
+"listener":{"type":"$via","tls":{"certFile":"$CDIR/leaf.crt","keyFile":"$CDIR/leaf.key"}$lmd},
 "forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}]}
 EOF
     fi
@@ -192,10 +200,37 @@ EOF
     start_carrier || return 1
     if is_dialer; then up_wireguard "127.0.0.1:$T_RELAY" "$T_WGPORT"; else up_wireguard none "$T_WGPORT"; fi
 }
+ssh_host_seed() { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; derive sutaw-ssh host; }
+# The public half in the form of an authorized_keys entry: two length-prefixed fields.
+ssh_host_pub() {
+    { printf '\0\0\0\013ssh-ed25519\0\0\0\040'; ssh_host_seed | openssl pkey -inform DER -pubout -outform DER | tail -c 32; } | base64 -w0
+}
+
+# --- DNS adapter (iodine): IP packets inside DNS queries. The listening end answers port 53 of its public address.
+# The other end asks that address directly, or, when a delegated domain is set, asks its own resolver.
+dns_port_taken() { ss -Hlnu 'sport = :53' 2>/dev/null | awk -v a="$PUBLIC_IP:53" '$4==a || $4=="0.0.0.0:53" || $4=="*:53" {f=1} END {exit !f}'; }
+up_dns() {
+    local pass domain=${T_DOMAIN:-t.sutaw}
+    local -a ns=()
+    [[ -n $T_DOMAIN ]] || ns=("$T_PEER_IP")
+    pass=$(derive sutaw-dns auth | od -An -v -tx1 | tr -d ' \n'); pass=${pass:0:32}
+    new_carrier_dir
+    # A persistent device stays when the program restarts, so the tunnel address and the firewall rules stay too.
+    ip tuntap add dev "$T_IF" mode tun || return 1
+    if is_dialer; then
+        printf 'export IODINE_PASS=%q\nexec iodine -f -r -d %q' "$pass" "$T_IF"
+        printf ' %q' "${ns[@]}" "$domain"; printf '\n'
+    else
+        if dns_port_taken; then warn 'Port 53 is used by another program.'; return 1; fi
+        printf 'export IODINED_PASS=%q\nexec iodined -f -c -l %q -d %q -m %q %q %q\n' "$pass" "$PUBLIC_IP" "$T_IF" "$TUN_MTU" "$T_LOCAL_TUN/30" "$domain"
+    fi > "$CDIR/run"
+    chmod 600 "$CDIR/run"
+    start_carrier
+}
 
 # --- lifecycle
 make_tunnel() {
-    if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr add "$T_LOCAL_TUN/30" dev "$T_IF" &&
+    if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr replace "$T_LOCAL_TUN/30" dev "$T_IF" &&
         ip link set dev "$T_IF" up; then
         printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
         return 0
@@ -218,6 +253,11 @@ tunnel_outer_rules() {
     local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP") match
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
+        icmp) ipt -I "$C_INPUT" 1 "${ends[@]}" -p icmp "${tag[@]}" -j ACCEPT; return;;
+        dns)
+            # With a delegated domain the queries come from resolvers, so the listening end accepts any source.
+            if is_dialer; then dir=--sport; fi
+            accept_outer -i "$WAN_IF" -d "$PUBLIC_IP" -p udp "$dir" 53 "${tag[@]}"; return;;
         ipip) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 4 "${tag[@]}" -j ACCEPT; return;;
     esac
     if [[ -n ${P_DIAL[$T_TYPE]} ]]; then
@@ -226,11 +266,14 @@ tunnel_outer_rules() {
         else ipt -I "$C_INPUT" 1 -i "$WAN_IF" -d "$PUBLIC_IP" -p "$net" --dport "$T_UDP" "${tag[@]}" -j DROP; fi
     fi
     match=("${ends[@]}" -p "$net" "$dir" "$T_UDP" "${tag[@]}")
-    ipt -I "$C_INPUT" 1 "${match[@]}" -j ACCEPT
+    accept_outer "${match[@]}"
+}
+accept_outer() { # MATCH...
+    ipt -I "$C_INPUT" 1 "$@" -j ACCEPT
     # An "all ports" tunnel must not forward the packets that carry a tunnel.
     if [[ $ROLE == iran ]]; then
-        ipt -t mangle -I "$C_MANGLE" 1 "${match[@]}" -j RETURN
-        ipt -t nat -I "$C_NAT_PRE" 1 "${match[@]}" -j RETURN
+        ipt -t mangle -I "$C_MANGLE" 1 "$@" -j RETURN
+        ipt -t nat -I "$C_NAT_PRE" 1 "$@" -j RETURN
     fi
 }
 drop_outer_rules() { # IFACE
@@ -246,7 +289,7 @@ tunnel_ok() {
     case ${P_KIND[$T_TYPE]} in
         kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_PEER_IP "* ]] || return 1
                 [[ -z ${P_ENCAP[$T_TYPE]} || $link == *"encap ${P_ENCAP[$T_TYPE]} "* ]] || return 1;;
-        openvpn) [[ -d $RUN_DIR/carriers/$T_IF && $link == *" tun "* ]] || return 1;;
+        openvpn|dns) [[ -d $RUN_DIR/carriers/$T_IF && $link == *" tun "* ]] || return 1;;
         *) [[ $link == *wireguard* ]] || return 1;;
     esac
     ip -o link show dev "$T_IF" | grep -Eq '<[^>]*\bUP\b' || return 1
@@ -265,7 +308,7 @@ type_supported() {
         ip fou del port 20999 2>/dev/null || :
     fi
     case ${P_KIND[$1]} in
-        openvpn) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
+        openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
         wireguard|carrier) need=wireguard;;
     esac
     case $need in
@@ -281,6 +324,7 @@ type_supported() {
     [[ ${2:-} == --installable ]] && return 0
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
+    [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -330,6 +374,11 @@ ensure_type() {
     if [[ ${P_DEPS[$t]} == *openvpn* ]] && ! command -v openvpn >/dev/null; then
         apt_install openvpn && command -v openvpn >/dev/null || die 'OpenVPN could not be installed (apt-get install openvpn).'
     fi
+    if [[ ${P_DEPS[$t]} == *iodine* ]] && ! command -v iodined >/dev/null; then
+        apt_install iodine && command -v iodined >/dev/null || die 'iodine could not be installed (apt-get install iodine).'
+        # The package ships a server of its own; tunnels run theirs, and port 53 must stay free.
+        systemctl disable --now iodined.service >/dev/null 2>&1 || :
+    fi
     if uses_gost "$t"; then install_gost || exit 1; fi
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }
@@ -345,6 +394,8 @@ load_probe() { # ID TYPE
     T_LOCAL_TUN=$net.$mine T_PEER_TUN=$net.$((3-mine))
 }
 probe_up() {
+    # A command that fails without printing anything would otherwise reach the panel as a bare "refused".
+    trap 'warn "probe-up stopped at line $LINENO: $BASH_COMMAND (exit $?)"' ERR
     root; SUTAW_QUIET=1 load_config; lock_runtime
     local id=$1 current
     valid_id "$id" && [[ -f $TUN_DIR/$id.conf && -f $STATE/active ]] || die 'Unknown tunnel id or service stopped.'
@@ -352,12 +403,21 @@ probe_up() {
     SUTAW_QUIET=1 load_tunnel "$id"; current=$T_TYPE
     [[ ${P_DEV[$current]} != ipip || ${P_DEV[$2]} != ipip || ! -e /sys/class/net/$T_IF ]] ||
         die 'IPIP types cannot be tested next to a running IPIP tunnel.'
+    [[ ${P_KIND[$current]} != dns || ${P_KIND[$2]} != dns || ! -e /sys/class/net/$T_IF ]] ||
+        die 'A DNS tunnel cannot be tested next to a running DNS tunnel (both need port 53).'
     SUTAW_QUIET=1 load_probe "$id" "$2"
     ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die 'This tunnel has no token yet; run its join command on the other server once.'
     type_supported "$T_TYPE" || die "${P_NAME[$T_TYPE]} is not ready on this server."
     preflight_global
     probe_clean "$id"
-    tunnel_preflight && make_tunnel || die "Could not create a ${P_NAME[$T_TYPE]} test tunnel."
+    # What the tools print is the only explanation there is, so it goes into the error the panel shows.
+    local log why
+    log=$(mktemp)
+    if ! { tunnel_preflight && make_tunnel; } 2> "$log"; then
+        why=$(grep -v '^[[:space:]]*$' "$log" | tail -n 2 | tr '\n' ' '); cat "$log" >&2; rm -f "$log"
+        die "Could not create a ${P_NAME[$T_TYPE]} test tunnel${why:+: ${why% }}"
+    fi
+    cat "$log" >&2; rm -f "$log"
     tunnel_outer_rules
     ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
     printf '%s %s %s\n' "$T_IF" "$T_LOCAL_TUN" "$T_PEER_TUN"
