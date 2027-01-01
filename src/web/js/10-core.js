@@ -130,6 +130,7 @@ function openModal(title, ...body) {
   modalFocus = document.activeElement;
   $("modal-title").textContent = title;
   $("modal-body").replaceChildren();
+  $("modal").querySelector(".modal-card").classList.remove("wide");
   add($("modal-body"), body);
   $("modal").classList.remove("hidden");
   const f = $("modal-body").querySelector("input,select,button");

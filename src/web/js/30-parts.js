@@ -112,23 +112,44 @@ function support(id, link, ports) {
 }
 const wantsDomain = (p) => p.net === "dns" || p.kind === "reality";
 const carries = (p) => p.kind !== "backhaul" || p.via === "tcp" ? "هر دو" : p.via === "udp" ? "فقط UDP" : "فقط TCP";
-function protoPicker(value, link, onpick, ports) {
-  const e = h("div.picker"), info = h("div.proto-info"), none = h("p.hint.hidden", null, "پروتکلی با این جستجو پیدا نشد.");
-  let only = "all";
+// Change the protocol of a tunnel on both servers, after saying what will happen.
+function switchType(t, type, opts) {
+  confirmBox("تغییر به " + P(type).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
+    : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
+    const r = await api("POST", "tunnels/" + t.id + "/type", Object.assign({ type, port: "", dial: t.dial }, opts));
+    if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
+  });
+}
+// The list of protocols beside the details of the chosen one. opts.results adds the last test of each
+// on this path; opts.footer is shown under the details (the apply button and its fields).
+function protoPicker(value, link, onpick, ports, opts) {
+  const o = opts || {}, e = h("div.picker"), info = h("div.pk-info"), none = h("p.hint.pk-none.hidden", null, "پروتکلی با این جستجو پیدا نشد.");
+  let only = "all", results = o.results || {};
   e.value = value;
   const draw = () => {
-    const p = P(e.value), s = support(e.value, link, ports);
-    info.replaceChildren(); add(info, [h("h3", null, ltr(p.name), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null), h("p", null, p.fit), h("p.hint", null, p.limit),
-      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" || p.kind === "reality" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => h("div", null, h("dt", null, a), h("dd", null, b))))]);
+    const p = P(e.value), s = support(e.value, link, ports), r = results[e.value];
+    info.replaceChildren(); add(info, [h("div.pk-head", null, h("h3", null, p.enc ? icon("lock") : null, ltr(p.name)), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null, h("span.grow"), h("span.pk-state", null, h("span.dot." + s[0]), s[1])),
+      h("p", null, p.fit), h("p.hint", null, p.limit),
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p) || "—")], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" || p.kind === "reality" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")]].map(([a, b]) => h("div", null, h("dt", null, a), h("dd", null, b)))),
+      !o.results ? null : h("div.pk-test", null, !r ? h("span.hint", null, "روی این مسیر هنوز تست نشده است.")
+        : r.ok ? [ring(r.score), metric("به ایران", rate(r.down)), metric("به خارج", rate(r.up)), metric("تاخیر", ms(r.rtt)), h("small.hint", null, when(r.t))]
+          : [h("span.tag-bad", null, "در آخرین تست جواب نداد"), h("span", null, trErr(r.error)), h("small.hint", null, when(r.t))])]);
+  };
+  // Beside each name: how fast it was on this path, or that it did not answer.
+  const mark = (b) => {
+    const r = results[b.dataset.id], box = b.querySelector(".pi-res");
+    box.replaceChildren(); box.className = "pi-res" + (r ? r.ok ? " tag-ok" : " tag-bad" : "");
+    if (r) add(box, [r.ok ? ltr(rate(Math.max(r.down || 0, r.up || 0))) : "ناموفق"]);
   };
   const filter = () => {
     const q = search.value.trim().toLowerCase();
     let shown = 0;
     for (const g of groups) {
       let n = 0;
-      for (const b of g.querySelectorAll(".pcard")) {
+      for (const b of g.querySelectorAll(".pitem")) {
         const p = P(b.dataset.id);
-        const hit = (!q || [p.name, p.id, netLabel(p), p.fit].join(" ").toLowerCase().includes(q)) && (only === "all" || (only === "ready" ? b.dataset.s === "ok" : only === "tcp" ? p.net === "tcp" : p.enc));
+        const hit = (!q || [p.name, p.id, netLabel(p), p.fit].join(" ").toLowerCase().includes(q))
+          && (only === "all" || (only === "worked" ? !!(results[p.id] && results[p.id].ok) : only === "ready" ? b.dataset.s === "ok" : only === "tcp" ? p.net === "tcp" : p.enc));
         b.classList.toggle("hidden", !hit); if (hit) n++;
       }
       g.classList.toggle("hidden", !n); shown += n;
@@ -136,14 +157,21 @@ function protoPicker(value, link, onpick, ports) {
     none.classList.toggle("hidden", !!shown);
   };
   const search = h("input", { type: "search", placeholder: "جستجوی پروتکل", "aria-label": "جستجوی پروتکل", oninput: filter, onkeydown: (ev) => { if (ev.key === "Enter") ev.preventDefault(); } });
-  const groups = GROUPS.map(([g, title, sub]) => h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.pick-grid", null, Object.values(S.proto).filter((p) => p.group === g).map((p) => {
+  const groups = GROUPS.map(([g, title, sub]) => h("div.pk-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.pk-items", null, Object.values(S.proto).filter((p) => p.group === g).map((p) => {
     const [s, why] = support(p.id, link, ports);
-    return h("button.pcard", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, "data-s": s, title: why, onclick: () => {
-      e.value = p.id; e.querySelectorAll(".pcard").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
-    } }, h("span.pn", null, p.enc ? icon("lock") : null, ltr(p.name)), h("span.pm", null, netLabel(p) ? ltr(netLabel(p)) : null, h("span.dot." + s), s === "ok" ? "آماده" : s === "install" ? "نصب می‌شود" : "ناسازگار"));
+    return h("button.pitem", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, "data-s": s, title: why, onclick: () => {
+      e.value = p.id; e.querySelectorAll(".pitem").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
+    } }, h("span.dot." + s), h("span.pi-name", null, p.enc ? icon("lock") : null, h("span", null, ltr(p.name))), h("span.pi-net", null, netLabel(p) ? ltr(netLabel(p)) : null), h("span.pi-res"));
   }))));
-  add(e, [h("div.pick-bar", null, search, segmented([["all", "همه"], ["ready", "آماده"], ["tcp", "TCP"], ["enc", "رمزدار"]], only, (v) => { only = v; filter(); })), info, groups, none]);
+  const list = h("div.pk-list", null, groups, none);
+  add(e, [h("div.pick-bar", null, search, segmented([["all", "همه"], o.results ? ["worked", "جواب داده"] : null, ["ready", "آماده"], ["tcp", "TCP"], ["enc", "رمزدار"]].filter(Boolean), only, (v) => { only = v; filter(); })),
+    h("div.pk", null, list, h("div.pk-detail", null, info, o.footer || null)),
+    h("p.pk-legend.hint", null, h("span.dot.ok"), "آماده", h("span.dot.install"), "موقع اولین استفاده نصب می‌شود")]);
+  e.setResults = (r) => { results = r; e.querySelectorAll(".pitem").forEach(mark); draw(); filter(); };
+  e.querySelectorAll(".pitem").forEach(mark);
   draw();
+  // Open the list at the chosen protocol.
+  requestAnimationFrame(() => { const on = list.querySelector("[aria-pressed=true]"); if (on && on.offsetTop > list.clientHeight - 60) list.scrollTop = on.offsetTop - list.clientHeight / 2; });
   return e;
 }
 
@@ -167,6 +195,7 @@ function addModal() {
     const f = form.querySelector("input"); if (f) f.focus();
   };
   const draw = () => {
+    const card = box.closest(".modal-card"); if (card) card.classList.toggle("wide", step === 1);
     if (step === 0) {
       const name = h("input", { maxlength: "40", value: d.name, placeholder: iran ? "مثلاً فنلاند" : "مثلاً تهران ۱" }), ip = h("input", { dir: "ltr", value: d.peer, placeholder: "65.109.0.0" });
       show([h("label.field", null, h("span", null, "نام سرور " + otherSide()), name), iran ? h("label.field", null, h("span", null, "آی‌پی سرور خارج (اختیاری)"), ip, h("small.hint", null, "اگر خالی باشد، سرور هنگام اجرای دستور خودش معرفی می‌شود.")) : null],

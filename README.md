@@ -41,7 +41,7 @@ curl -fsSL -o sutaw-gre.sh https://raw.githubusercontent.com/mdjes/SUTAW-Gre/mai
 پیش‌نیازها خودکار نصب می‌شوند. در پایان نصب، **لینک پنل، نام کاربری و رمز** چاپ می‌شود:
 
 ```
-  ✔ SUTAW-Gre 6.1.0 is installed   (foreign server, 1.2.3.4)
+  ✔ SUTAW-Gre 6.2.0 is installed   (foreign server, 1.2.3.4)
   URL:      https://1.2.3.4:51948/2o7blvoiqz/
   User:     admin
   Password: ••••••••••••••••
