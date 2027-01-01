@@ -82,13 +82,16 @@ def agent_call(t, cmd, timeout=30, **kw):
     _, _, payload = data.partition(b"\r\n\r\n")
     res = json.loads(payload.decode() or "{}")
     if not res.get("ok"):
-        raise RuntimeError(res.get("error") or "node refused")
+        raise RuntimeError(res.get("error") or "سرور مقابل بدون توضیح رد کرد")
     return res
 
 
 def cli_run(*args, timeout=240):
     r = subprocess.run([CLI] + list(args), capture_output=True, text=True, timeout=timeout, env=dict(os.environ, TERM="dumb"))
-    return r.returncode, r.stdout.strip(), re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + "\n" + r.stderr).strip()
+    msg = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + "\n" + r.stderr).strip()
+    if r.returncode and not msg:
+        msg = f"[x] {args[0]} failed with exit code {r.returncode} and printed nothing"
+    return r.returncode, r.stdout.strip(), msg
 
 
 def telegram_send(token, chat, text, timeout=10):
@@ -285,7 +288,7 @@ class Node:
         c = iface_counters(t["iface"])
         test = self.tests.get(t["id"])
         return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types, "installable": self.installable,
-                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"],
+                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"],
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
                 "listen": listening_ports() if load_global()["role"] == "foreign" else None,
@@ -300,6 +303,8 @@ class Node:
             args += ["--udp-port", str(want.get("udp_port", ""))]
         if want.get("dial") in ("iran", "foreign") and want["dial"] != t["dial"]:
             args += ["--dial", want["dial"]]
+        if "domain" in want and str(want["domain"]) != t["domain"]:
+            args += ["--domain", str(want["domain"])]
         if want.get("mtu") and want["mtu"] != t["mtu"]:
             args += ["--mtu", str(want["mtu"])]
         key = json.dumps(args)
@@ -337,7 +342,7 @@ class Node:
                 try:
                     results.append(dict(self.handle(t, req), id=req.get("id"), ok=True))
                 except Exception as e:
-                    results.append({"id": req.get("id"), "ok": False, "error": str(e)})
+                    results.append({"id": req.get("id"), "ok": False, "error": str(e) or type(e).__name__})
             self.reconcile(get_tunnel(tid) or t, res.get("want") or {}, memo)
             if running:
                 time.sleep(1)

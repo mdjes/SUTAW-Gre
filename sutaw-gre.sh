@@ -4,7 +4,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="5.10.0"
+VERSION="5.11.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -84,17 +84,17 @@ self_install() {
 ipt() { iptables -w 10 "$@"; }
 
 # Generated from src/protocols.json
-TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp"
-declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP')
-declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier')
-declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='')
-declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp')
-declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100')
-declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='')
-declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='')
-declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp')
-declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True')
-declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost')
+TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp wg-tcp wg-ws wg-h2 wg-grpc wg-ssh wg-ohttp wg-otls wg-phts wg-icmp dns"
+declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP' [wg-tcp]='WireGuard + TCP' [wg-ws]='WireGuard + WebSocket' [wg-h2]='WireGuard + HTTP/2' [wg-grpc]='WireGuard + gRPC' [wg-ssh]='WireGuard + SSH' [wg-ohttp]='WireGuard + HTTP obfs' [wg-otls]='WireGuard + TLS obfs' [wg-phts]='WireGuard + HTTPS poll' [wg-icmp]='WireGuard + ICMP' [dns]='DNS (iodine)')
+declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier' [wg-tcp]='carrier' [wg-ws]='carrier' [wg-h2]='carrier' [wg-grpc]='carrier' [wg-ssh]='carrier' [wg-ohttp]='carrier' [wg-otls]='carrier' [wg-phts]='carrier' [wg-icmp]='carrier' [dns]='dns')
+declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='')
+declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp' [wg-tcp]='tcp' [wg-ws]='tcp' [wg-h2]='tcp' [wg-grpc]='tcp' [wg-ssh]='tcp' [wg-ohttp]='tcp' [wg-otls]='tcp' [wg-phts]='tcp' [wg-icmp]='icmp' [dns]='dns')
+declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100' [wg-tcp]='100' [wg-ws]='100' [wg-h2]='100' [wg-grpc]='100' [wg-ssh]='100' [wg-ohttp]='100' [wg-otls]='100' [wg-phts]='100' [wg-icmp]='100' [dns]='370')
+declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='')
+declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='')
+declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp' [wg-tcp]='tcp' [wg-ws]='ws' [wg-h2]='h2' [wg-grpc]='grpc' [wg-ssh]='ssh' [wg-ohttp]='ohttp' [wg-otls]='otls' [wg-phts]='phts' [wg-icmp]='icmp' [dns]='')
+declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True' [wg-tcp]='True' [wg-ws]='True' [wg-h2]='True' [wg-grpc]='True' [wg-ssh]='True' [wg-ohttp]='True' [wg-otls]='True' [wg-phts]='True' [wg-icmp]='True' [dns]='True')
+declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost' [wg-tcp]='wireguard-tools gost' [wg-ws]='wireguard-tools gost' [wg-h2]='wireguard-tools gost' [wg-grpc]='wireguard-tools gost' [wg-ssh]='wireguard-tools gost' [wg-ohttp]='wireguard-tools gost' [wg-otls]='wireguard-tools gost' [wg-phts]='wireguard-tools gost' [wg-icmp]='wireguard-tools gost' [dns]='iodine')
 
 # ---------------------------------------------------------------- validation
 valid_ip() {
@@ -117,6 +117,8 @@ valid_name() { [[ ${#1} -le 40 && $1 != *[\'\"\\\$\`\|\;\<\>\&]* && $1 != *[[:cn
 valid_id() { [[ ${1:-} =~ ^[1-9][0-9]{0,2}$ ]] && (( 10#$1 <= 250 )); }
 valid_type() { [[ " $TYPES " == *" ${1:-} "* && -n ${1:-} ]]; }
 valid_dial() { [[ -z ${1:-} || $1 == iran || $1 == foreign ]]; }
+# The delegated domain of a DNS tunnel; empty means the listening server is asked directly.
+valid_domain() { [[ -z ${1:-} ]] || { [[ ${#1} -le 100 && $1 =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}$ ]]; }; }
 valid_token() { [[ ${1:-} =~ ^[0-9a-f]{64}$ ]]; }
 # Control channel of a node: master_ip:panel_port:certificate_sha256
 valid_ctrl() {
@@ -196,7 +198,7 @@ save_global() {
 save_tunnel() {
     write_kv "$1" "ID=$T_ID" "NAME=$T_NAME" "PEER_IP=$T_PEER_IP" "LOCAL_TUN=$T_LOCAL_TUN" \
         "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN" \
-        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}" "DIAL=${T_DIAL:-}"
+        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}" "DIAL=${T_DIAL:-}" "DOMAIN=${T_DOMAIN:-}"
 }
 load_config() {
     parse_kv "$CONFIG" '' ROLE PUBLIC_IP IRAN_IP FOREIGN_IP SSH_PORT EXCLUDE_TCP EXCLUDE_UDP MTU
@@ -219,7 +221,7 @@ migrate_legacy() {
     valid_ip "$IRAN_IP" && valid_ip "$FOREIGN_IP" || die 'Invalid legacy endpoint addresses.'
     if [[ -z $(tunnel_ids) ]]; then
         # TARGET=public keeps v3 behaviour (DNAT to the Foreign public IP) so an old Foreign peer keeps accepting it.
-        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL='' T_DIAL=''
+        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL='' T_DIAL='' T_DOMAIN=''
         if [[ $ROLE == iran ]]; then T_PEER_IP=$FOREIGN_IP T_LOCAL_TUN=$LEGACY_NET.1 T_PEER_TUN=$LEGACY_NET.2
         else T_PEER_IP=$IRAN_IP T_LOCAL_TUN=$LEGACY_NET.2 T_PEER_TUN=$LEGACY_NET.1; fi
         save_tunnel "$TUN_DIR/1.conf"
@@ -246,7 +248,7 @@ tunnel_ids() {
     done | sort -n
 }
 load_tunnel_file() {
-    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL
+    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL DOMAIN
 }
 # Ports and ids that both ends derive from the shared inner subnet (10.B.C.0/30).
 tunnel_numbers() {
@@ -260,7 +262,7 @@ tunnel_numbers() {
 }
 load_tunnel() {
     local id=$1
-    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL
+    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL DOMAIN
     T_ID=$id; T_IF=$TUN_PREFIX$id; T_TARGET=${T_TARGET:-tun}
     [[ -z $T_AGENT_TOKEN ]] || valid_token "$T_AGENT_TOKEN" || die "Tunnel $id: invalid AGENT_TOKEN."
     T_TYPE=${T_TYPE:-gre}
@@ -269,6 +271,7 @@ load_tunnel() {
     [[ -z $T_CTRL ]] || valid_ctrl "$T_CTRL" || die "Tunnel $id: invalid CTRL."
     ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a tunnel token; run the join command again."
     valid_dial "$T_DIAL" || die "Tunnel $id: invalid DIAL."
+    valid_domain "$T_DOMAIN" || die "Tunnel $id: invalid DOMAIN."
     T_MTU=${T_MTU:-auto}; T_ENABLED=${T_ENABLED:-yes}; T_PORTS=${T_PORTS:-all}; T_CREATED=${T_CREATED:-0}
     valid_ip "$T_PEER_IP" && valid_ip "$T_LOCAL_TUN" && valid_ip "$T_PEER_TUN" || die "Tunnel $id: invalid addresses."
     valid_specs "$T_PORTS" && valid_mtu "$T_MTU" && valid_name "$T_NAME" || die "Tunnel $id: invalid ports/MTU/name."
@@ -328,7 +331,7 @@ decode_code() {
 }
 
 # ---------------------------------------------------------------- tunnel adapters
-# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST). The P_* tables come from
+# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST), dns (iodine). The P_* tables come from
 # src/protocols.json. An adapter works on the loaded tunnel (T_*), which is a real tunnel or a temporary probe.
 RUN_DIR=/run/sutaw-gre
 CARRIER_UNIT=sutaw-tunnel@.service
@@ -456,17 +459,16 @@ up_kernel() {
 }
 # --- WireGuard adapter: up_wireguard [ENDPOINT|none] [LISTEN_PORT]
 up_wireguard() {
-    local endpoint=${1:-$T_PEER_IP:$T_UDP} port=${2:-$T_UDP} other=foreign keys rc=0
-    local -a ep=()
+    local endpoint=${1:-$T_PEER_IP:$T_UDP} port=${2:-$T_UDP} other=foreign
     [[ $ROLE == foreign ]] && other=iran
-    [[ $endpoint == none ]] || ep=(endpoint "$endpoint" persistent-keepalive 15)
-    keys=$(mktemp -d)
-    wg_priv "$ROLE" > "$keys/priv"; wg_priv psk > "$keys/psk"
-    ip link add "$T_IF" type wireguard &&
-        wg set "$T_IF" listen-port "$port" private-key "$keys/priv" peer "$(wg_pub "$(wg_priv "$other")")" \
-            preshared-key "$keys/psk" allowed-ips 0.0.0.0/0 "${ep[@]}" || rc=1
-    rm -rf "$keys"
-    return "$rc"
+    ip link add "$T_IF" type wireguard || return 1
+    wg_config "$port" "$endpoint" "$other" | wg setconf "$T_IF" /proc/self/fd/0
+}
+# The keys reach wg through a pipe, never a file: Ubuntu's AppArmor profile lets wg read files only under /etc/wireguard.
+wg_config() { # LISTEN_PORT ENDPOINT|none OTHER_ROLE
+    printf '[Interface]\nPrivateKey=%s\nListenPort=%s\n' "$(wg_priv "$ROLE")" "$1"
+    printf '[Peer]\nPublicKey=%s\nPresharedKey=%s\nAllowedIPs=0.0.0.0/0\n' "$(wg_pub "$(wg_priv "$3")")" "$(wg_priv psk)"
+    [[ $2 == none ]] || printf 'Endpoint=%s\nPersistentKeepalive=15\n' "$2"
 }
 # --- OpenVPN adapter: TLS with a private CA and tls-crypt, on a tun device that outlives restarts of the process
 up_openvpn() {
@@ -495,25 +497,34 @@ up_openvpn() {
 }
 # --- WireGuard inside a TLS, WebSocket, QUIC or KCP connection made by GOST
 up_carrier() {
-    local via=${P_VIA[$T_TYPE]} pass auth
+    local via=${P_VIA[$T_TYPE]} pass auth dmd='' lmd=''
     pass=$(derive sutaw-relay auth | od -An -v -tx1 | tr -d ' \n')
     auth="\"auth\":{\"username\":\"sutaw\",\"password\":\"$pass\"}"
     new_carrier_dir
+    # Both ends derive the SSH host key from the token, so the dialer can pin it.
+    if [[ $via == ssh ]]; then
+        if is_dialer; then
+            dmd=",\"metadata\":{\"hostKey\":\"ssh-ed25519 $(ssh_host_pub)\"}"
+        else
+            ssh_host_seed | openssl pkey -inform DER -out "$CDIR/host.key" || return 1
+            lmd=",\"metadata\":{\"privateKeyFile\":\"$CDIR/host.key\"}"
+        fi
+    fi
     if is_dialer; then
         make_certs "$CDIR" client 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
         cat > "$CDIR/gost.json" <<EOF
 {"log":{"level":"warn"},"services":[{"name":"in","addr":"127.0.0.1:$T_RELAY","handler":{"type":"udp","chain":"c"},
 "listener":{"type":"udp","metadata":{"keepalive":true,"ttl":"60s"}},"forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}],
 "chains":[{"name":"c","hops":[{"name":"h","nodes":[{"name":"peer","addr":"$T_PEER_IP:$T_UDP","connector":{"type":"relay",$auth},
-"dialer":{"type":"$via","tls":{"caFile":"$CDIR/ca.crt","secure":true,"serverName":"$T_PEER_IP"}}}]}]}]}
+"dialer":{"type":"$via","tls":{"caFile":"$CDIR/ca.crt","secure":true,"serverName":"$T_PEER_IP"}$dmd}}]}]}]}
 EOF
     else
-        if port_taken "${P_NET[$T_TYPE]}" "$T_UDP"; then warn "Port $T_UDP is used by another program."; return 1; fi
+        if [[ ${P_NET[$T_TYPE]} != icmp ]] && port_taken "${P_NET[$T_TYPE]}" "$T_UDP"; then warn "Port $T_UDP is used by another program."; return 1; fi
         make_certs "$CDIR" server 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
         # The relay has one fixed destination (the local WireGuard port), so it can never be used as an open proxy.
         cat > "$CDIR/gost.json" <<EOF
 {"log":{"level":"warn"},"services":[{"name":"out","addr":"$PUBLIC_IP:$T_UDP","handler":{"type":"relay",$auth},
-"listener":{"type":"$via","tls":{"certFile":"$CDIR/leaf.crt","keyFile":"$CDIR/leaf.key"}},
+"listener":{"type":"$via","tls":{"certFile":"$CDIR/leaf.crt","keyFile":"$CDIR/leaf.key"}$lmd},
 "forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}]}
 EOF
     fi
@@ -521,10 +532,37 @@ EOF
     start_carrier || return 1
     if is_dialer; then up_wireguard "127.0.0.1:$T_RELAY" "$T_WGPORT"; else up_wireguard none "$T_WGPORT"; fi
 }
+ssh_host_seed() { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; derive sutaw-ssh host; }
+# The public half in the form of an authorized_keys entry: two length-prefixed fields.
+ssh_host_pub() {
+    { printf '\0\0\0\013ssh-ed25519\0\0\0\040'; ssh_host_seed | openssl pkey -inform DER -pubout -outform DER | tail -c 32; } | base64 -w0
+}
+
+# --- DNS adapter (iodine): IP packets inside DNS queries. The listening end answers port 53 of its public address.
+# The other end asks that address directly, or, when a delegated domain is set, asks its own resolver.
+dns_port_taken() { ss -Hlnu 'sport = :53' 2>/dev/null | awk -v a="$PUBLIC_IP:53" '$4==a || $4=="0.0.0.0:53" || $4=="*:53" {f=1} END {exit !f}'; }
+up_dns() {
+    local pass domain=${T_DOMAIN:-t.sutaw}
+    local -a ns=()
+    [[ -n $T_DOMAIN ]] || ns=("$T_PEER_IP")
+    pass=$(derive sutaw-dns auth | od -An -v -tx1 | tr -d ' \n'); pass=${pass:0:32}
+    new_carrier_dir
+    # A persistent device stays when the program restarts, so the tunnel address and the firewall rules stay too.
+    ip tuntap add dev "$T_IF" mode tun || return 1
+    if is_dialer; then
+        printf 'export IODINE_PASS=%q\nexec iodine -f -r -d %q' "$pass" "$T_IF"
+        printf ' %q' "${ns[@]}" "$domain"; printf '\n'
+    else
+        if dns_port_taken; then warn 'Port 53 is used by another program.'; return 1; fi
+        printf 'export IODINED_PASS=%q\nexec iodined -f -c -l %q -d %q -m %q %q %q\n' "$pass" "$PUBLIC_IP" "$T_IF" "$TUN_MTU" "$T_LOCAL_TUN/30" "$domain"
+    fi > "$CDIR/run"
+    chmod 600 "$CDIR/run"
+    start_carrier
+}
 
 # --- lifecycle
 make_tunnel() {
-    if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr add "$T_LOCAL_TUN/30" dev "$T_IF" &&
+    if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr replace "$T_LOCAL_TUN/30" dev "$T_IF" &&
         ip link set dev "$T_IF" up; then
         printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
         return 0
@@ -547,6 +585,11 @@ tunnel_outer_rules() {
     local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP") match
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
+        icmp) ipt -I "$C_INPUT" 1 "${ends[@]}" -p icmp "${tag[@]}" -j ACCEPT; return;;
+        dns)
+            # With a delegated domain the queries come from resolvers, so the listening end accepts any source.
+            if is_dialer; then dir=--sport; fi
+            accept_outer -i "$WAN_IF" -d "$PUBLIC_IP" -p udp "$dir" 53 "${tag[@]}"; return;;
         ipip) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 4 "${tag[@]}" -j ACCEPT; return;;
     esac
     if [[ -n ${P_DIAL[$T_TYPE]} ]]; then
@@ -555,11 +598,14 @@ tunnel_outer_rules() {
         else ipt -I "$C_INPUT" 1 -i "$WAN_IF" -d "$PUBLIC_IP" -p "$net" --dport "$T_UDP" "${tag[@]}" -j DROP; fi
     fi
     match=("${ends[@]}" -p "$net" "$dir" "$T_UDP" "${tag[@]}")
-    ipt -I "$C_INPUT" 1 "${match[@]}" -j ACCEPT
+    accept_outer "${match[@]}"
+}
+accept_outer() { # MATCH...
+    ipt -I "$C_INPUT" 1 "$@" -j ACCEPT
     # An "all ports" tunnel must not forward the packets that carry a tunnel.
     if [[ $ROLE == iran ]]; then
-        ipt -t mangle -I "$C_MANGLE" 1 "${match[@]}" -j RETURN
-        ipt -t nat -I "$C_NAT_PRE" 1 "${match[@]}" -j RETURN
+        ipt -t mangle -I "$C_MANGLE" 1 "$@" -j RETURN
+        ipt -t nat -I "$C_NAT_PRE" 1 "$@" -j RETURN
     fi
 }
 drop_outer_rules() { # IFACE
@@ -575,7 +621,7 @@ tunnel_ok() {
     case ${P_KIND[$T_TYPE]} in
         kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_PEER_IP "* ]] || return 1
                 [[ -z ${P_ENCAP[$T_TYPE]} || $link == *"encap ${P_ENCAP[$T_TYPE]} "* ]] || return 1;;
-        openvpn) [[ -d $RUN_DIR/carriers/$T_IF && $link == *" tun "* ]] || return 1;;
+        openvpn|dns) [[ -d $RUN_DIR/carriers/$T_IF && $link == *" tun "* ]] || return 1;;
         *) [[ $link == *wireguard* ]] || return 1;;
     esac
     ip -o link show dev "$T_IF" | grep -Eq '<[^>]*\bUP\b' || return 1
@@ -594,7 +640,7 @@ type_supported() {
         ip fou del port 20999 2>/dev/null || :
     fi
     case ${P_KIND[$1]} in
-        openvpn) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
+        openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
         wireguard|carrier) need=wireguard;;
     esac
     case $need in
@@ -610,6 +656,7 @@ type_supported() {
     [[ ${2:-} == --installable ]] && return 0
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
+    [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -659,6 +706,11 @@ ensure_type() {
     if [[ ${P_DEPS[$t]} == *openvpn* ]] && ! command -v openvpn >/dev/null; then
         apt_install openvpn && command -v openvpn >/dev/null || die 'OpenVPN could not be installed (apt-get install openvpn).'
     fi
+    if [[ ${P_DEPS[$t]} == *iodine* ]] && ! command -v iodined >/dev/null; then
+        apt_install iodine && command -v iodined >/dev/null || die 'iodine could not be installed (apt-get install iodine).'
+        # The package ships a server of its own; tunnels run theirs, and port 53 must stay free.
+        systemctl disable --now iodined.service >/dev/null 2>&1 || :
+    fi
     if uses_gost "$t"; then install_gost || exit 1; fi
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }
@@ -674,6 +726,8 @@ load_probe() { # ID TYPE
     T_LOCAL_TUN=$net.$mine T_PEER_TUN=$net.$((3-mine))
 }
 probe_up() {
+    # A command that fails without printing anything would otherwise reach the panel as a bare "refused".
+    trap 'warn "probe-up stopped at line $LINENO: $BASH_COMMAND (exit $?)"' ERR
     root; SUTAW_QUIET=1 load_config; lock_runtime
     local id=$1 current
     valid_id "$id" && [[ -f $TUN_DIR/$id.conf && -f $STATE/active ]] || die 'Unknown tunnel id or service stopped.'
@@ -681,12 +735,21 @@ probe_up() {
     SUTAW_QUIET=1 load_tunnel "$id"; current=$T_TYPE
     [[ ${P_DEV[$current]} != ipip || ${P_DEV[$2]} != ipip || ! -e /sys/class/net/$T_IF ]] ||
         die 'IPIP types cannot be tested next to a running IPIP tunnel.'
+    [[ ${P_KIND[$current]} != dns || ${P_KIND[$2]} != dns || ! -e /sys/class/net/$T_IF ]] ||
+        die 'A DNS tunnel cannot be tested next to a running DNS tunnel (both need port 53).'
     SUTAW_QUIET=1 load_probe "$id" "$2"
     ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die 'This tunnel has no token yet; run its join command on the other server once.'
     type_supported "$T_TYPE" || die "${P_NAME[$T_TYPE]} is not ready on this server."
     preflight_global
     probe_clean "$id"
-    tunnel_preflight && make_tunnel || die "Could not create a ${P_NAME[$T_TYPE]} test tunnel."
+    # What the tools print is the only explanation there is, so it goes into the error the panel shows.
+    local log why
+    log=$(mktemp)
+    if ! { tunnel_preflight && make_tunnel; } 2> "$log"; then
+        why=$(grep -v '^[[:space:]]*$' "$log" | tail -n 2 | tr '\n' ' '); cat "$log" >&2; rm -f "$log"
+        die "Could not create a ${P_NAME[$T_TYPE]} test tunnel${why:+: ${why% }}"
+    fi
+    cat "$log" >&2; rm -f "$log"
     tunnel_outer_rules
     ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
     printf '%s %s %s\n' "$T_IF" "$T_LOCAL_TUN" "$T_PEER_TUN"
@@ -742,7 +805,7 @@ cleanup_runtime() {
     return "$rc"
 }
 preflight_global() {
-    WAN_IF=$(ip -o -4 addr show | awk -v ip="$PUBLIC_IP" '{split($4,a,"/"); if (a[1]==ip) {print $2; exit}}')
+    WAN_IF=$(ip -o -4 addr show | awk -v ip="$PUBLIC_IP" '{split($4,a,"/"); if (a[1]==ip && !seen++) print $2}')
     [[ -n $WAN_IF ]] || die "$PUBLIC_IP is not assigned to any local interface (NAT VPS is not supported)."
     WAN_IF=${WAN_IF%%@*}
     [[ $WAN_IF != lo && ! $WAN_IF =~ ^${TUN_PREFIX}[0-9] ]] || die 'Invalid WAN interface.'
@@ -1342,7 +1405,7 @@ stage_new_tunnel() {
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
     T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
-    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL=''
+    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL='' T_DOMAIN=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
     validate_stage || die 'Tunnel rejected.'
@@ -1402,7 +1465,7 @@ tunnel_add_managed() (
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
     T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
-    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL=''
+    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL='' T_DOMAIN=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Tunnel rejected.'
     deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -1465,7 +1528,7 @@ tunnel_add() (
         print_join "$NEW_ID"
     fi
 )
-# tunnel-set ID [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N] [--ctrl C] [--check]
+# tunnel-set ID [--type T] [--udp-port P] [--dial iran|foreign] [--domain D] [--mtu M] [--name N] [--ctrl C] [--check]
 # Changes one tunnel in place; if the new setup cannot be created the old one is put back.
 tunnel_set() (
     root; deps; SUTAW_QUIET=1 load_config
@@ -1480,6 +1543,7 @@ tunnel_set() (
             --mtu) valid_mtu "${2:-}" || die 'Invalid MTU (576-9000 or auto).'; T_MTU=$2 swap=1; shift 2;;
             --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
             --dial) valid_dial "${2:-}" || die 'Invalid direction (iran or foreign).'; T_DIAL=${2:-} swap=1; shift 2;;
+            --domain) valid_domain "${2:-}" || die 'Invalid domain name.'; T_DOMAIN=${2:-} swap=1; shift 2;;
             --ctrl) valid_ctrl "${2:-}" || die 'Invalid control address.'; T_CTRL=$2; shift 2;;
             --check) check=1; shift;;
             *) die "Unknown option $1";;
@@ -1616,7 +1680,7 @@ join_cmd() (
     fi
     T_ID=$id T_NAME=iran-$id T_PEER_IP=$J_IRAN T_LOCAL_TUN=$J_FTUN T_PEER_TUN=$J_ITUN T_PORTS=$J_PORTS
     T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$J_TOKEN
-    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP} T_DIAL=$J_DIAL
+    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP} T_DIAL=$J_DIAL T_DOMAIN=''
     ensure_type "$T_TYPE"
     save_tunnel "$STAGE/tunnels/$id.conf"
     src=$(source_file)
@@ -1657,7 +1721,7 @@ join_mother() {
     [[ -n $name ]] && valid_name "$name" || name=mother
     SUTAW_QUIET=1 load_tunnel_file "$STAGE/tunnels/$NEW_ID.conf"
     T_LOCAL_TUN=$itun T_PEER_TUN=$ftun T_AGENT_TOKEN=$token T_NAME=$name
-    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP T_DIAL=''
+    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP T_DIAL='' T_DOMAIN=''
     ensure_type "$type"
     save_tunnel "$STAGE/tunnels/$NEW_ID.conf"
     validate_stage || die 'Tunnel rejected.'
@@ -1906,10 +1970,10 @@ Usage: sutaw-gre.sh [command]
   join <code>                  connect this Foreign server using a code from Iran / panel
   tunnel-add [--peer IP] [--ports "2050 2080:443 3000-3100|all"] [--name N]
              [--type T] [--udp-port P] [--yes]
-  tunnel-set <id> [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N]
+  tunnel-set <id> [--type T] [--udp-port P] [--dial iran|foreign] [--domain D] [--mtu M] [--name N]
   types                        tunnel types and whether this server can run them
   type-install <type>          install what a tunnel type needs
-  carrier-install [file]       install GOST (wg-tls, wg-wss, wg-quic, wg-kcp), also from a local file
+  carrier-install [file]       install GOST (the wg-* carried types), also from a local file
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands
@@ -1978,6 +2042,8 @@ MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
+# The delegated domain of a DNS tunnel (the shell checks the same pattern).
+DOMAIN_RE = re.compile(r"([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}")
 
 TTY = sys.stdout.isatty()
 def _c(code):
@@ -2027,7 +2093,7 @@ def load_tunnels():
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
                     "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
                     "agent_token": t.get("AGENT_TOKEN", ""), "ctrl": t.get("CTRL", ""),
-                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "mtu": t.get("MTU", "") or "auto"})
+                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "domain": t.get("DOMAIN", ""), "mtu": t.get("MTU", "") or "auto"})
     res.sort(key=lambda x: x["id"])
     return res
 
@@ -2148,7 +2214,7 @@ def read_json(path, default):
         return default
 
 
-PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}]""")}
+PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}, {"id": "wg-tcp", "name": "WireGuard + TCP", "kind": "carrier", "via": "tcp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.", "limit": "لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد."}, {"id": "wg-ws", "name": "WireGuard + WebSocket", "kind": "carrier", "via": "ws", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.", "limit": "رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است."}, {"id": "wg-h2", "name": "WireGuard + HTTP/2", "kind": "carrier", "via": "h2", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-grpc", "name": "WireGuard + gRPC", "kind": "carrier", "via": "grpc", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.", "limit": "سربار بیشتری از TLS ساده دارد."}, {"id": "wg-ssh", "name": "WireGuard + SSH", "kind": "carrier", "via": "ssh", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.", "limit": "از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد."}, {"id": "wg-ohttp", "name": "WireGuard + HTTP obfs", "kind": "carrier", "via": "ohttp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.", "limit": "فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد."}, {"id": "wg-otls", "name": "WireGuard + TLS obfs", "kind": "carrier", "via": "otls", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.", "limit": "TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد."}, {"id": "wg-phts", "name": "WireGuard + HTTPS poll", "kind": "carrier", "via": "phts", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.", "limit": "سربار و تاخیر بیشتری دارد."}, {"id": "wg-icmp", "name": "WireGuard + ICMP", "kind": "carrier", "via": "icmp", "net": "icmp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.", "limit": "کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند."}, {"id": "dns", "name": "DNS (iodine)", "kind": "dns", "net": "dns", "overhead": 370, "enc": false, "group": "emergency", "level": "beta", "deps": "iodine", "dial": true, "fit": "آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.", "limit": "بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."}]""")}
 TYPES = tuple(PROTOCOLS)
 
 
@@ -2756,13 +2822,16 @@ def agent_call(t, cmd, timeout=30, **kw):
     _, _, payload = data.partition(b"\r\n\r\n")
     res = json.loads(payload.decode() or "{}")
     if not res.get("ok"):
-        raise RuntimeError(res.get("error") or "node refused")
+        raise RuntimeError(res.get("error") or "سرور مقابل بدون توضیح رد کرد")
     return res
 
 
 def cli_run(*args, timeout=240):
     r = subprocess.run([CLI] + list(args), capture_output=True, text=True, timeout=timeout, env=dict(os.environ, TERM="dumb"))
-    return r.returncode, r.stdout.strip(), re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + "\n" + r.stderr).strip()
+    msg = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + "\n" + r.stderr).strip()
+    if r.returncode and not msg:
+        msg = f"[x] {args[0]} failed with exit code {r.returncode} and printed nothing"
+    return r.returncode, r.stdout.strip(), msg
 
 
 def telegram_send(token, chat, text, timeout=10):
@@ -2959,7 +3028,7 @@ class Node:
         c = iface_counters(t["iface"])
         test = self.tests.get(t["id"])
         return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types, "installable": self.installable,
-                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"],
+                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"],
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
                 "listen": listening_ports() if load_global()["role"] == "foreign" else None,
@@ -2974,6 +3043,8 @@ class Node:
             args += ["--udp-port", str(want.get("udp_port", ""))]
         if want.get("dial") in ("iran", "foreign") and want["dial"] != t["dial"]:
             args += ["--dial", want["dial"]]
+        if "domain" in want and str(want["domain"]) != t["domain"]:
+            args += ["--domain", str(want["domain"])]
         if want.get("mtu") and want["mtu"] != t["mtu"]:
             args += ["--mtu", str(want["mtu"])]
         key = json.dumps(args)
@@ -3011,7 +3082,7 @@ class Node:
                 try:
                     results.append(dict(self.handle(t, req), id=req.get("id"), ok=True))
                 except Exception as e:
-                    results.append({"id": req.get("id"), "ok": False, "error": str(e)})
+                    results.append({"id": req.get("id"), "ok": False, "error": str(e) or type(e).__name__})
             self.reconcile(get_tunnel(tid) or t, res.get("want") or {}, memo)
             if running:
                 time.sleep(1)
@@ -3985,7 +4056,8 @@ class Alerts:
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
-FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp")
+FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
+                  "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -3999,6 +4071,8 @@ def proto_label(t):
     net = PROTOCOLS[t["type"]]["net"]
     if net in ("gre", "ipip"):
         return f"{TYPE_NAMES[t['type']]} (پروتکل {'47' if net == 'gre' else '4'})"
+    if net in ("icmp", "dns"):
+        return f"{TYPE_NAMES[t['type']]} ({'ICMP' if net == 'icmp' else 'UDP 53'})"
     return f"{TYPE_NAMES[t['type']]} ({net.upper()} {udp_port(t)})"
 
 
@@ -4097,7 +4171,7 @@ class Links:
             finally:
                 it["results"].pop(rid, None)
         if not res.get("ok"):
-            raise RuntimeError(res.get("error") or "node refused")
+            raise RuntimeError(res.get("error") or "سرور مقابل بدون توضیح رد کرد")
         return res
 
 
@@ -4164,7 +4238,7 @@ class Monitor:
 
     def want(self, tid):
         t = get_tunnel(tid) or {}
-        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial")}
+        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", "")}
 
     # --- sampling
     def st(self, tid):
@@ -4334,9 +4408,10 @@ class Monitor:
             self.local_types, self.local_installable = supported_types()
         return self.local_types
 
-    def apply_type(self, t, ttype, port, wait=35, dial=None):
+    def apply_type(self, t, ttype, port, wait=35, dial=None, domain=None):
         """Switch both ends and wait for a ping. Returns True when the tunnel answers."""
-        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"])
+        extra = [] if domain is None else ["--domain", domain]
+        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"], *extra)
         if rc != 0:
             raise RuntimeError(last_error(msg))
         self.links.nudge(t["id"])
@@ -4603,7 +4678,7 @@ class Monitor:
         self.background("bench", t, go)
         return job
 
-    def switch_type(self, t, ttype, port, dial=None):
+    def switch_type(self, t, ttype, port, dial=None, domain=None):
         """Change requested by the user. With a linked node a switch that does not answer is rolled back."""
         s, tid = self.st(t["id"]), t["id"]
         linked = self.links.fresh(tid)
@@ -4619,8 +4694,9 @@ class Monitor:
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))
+        extra = [] if domain is None else ["--domain", domain]
         if not linked:
-            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"])
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"], *extra)
             if rc != 0:
                 raise ValueError(last_error(msg))
             self.store.event(t, "switch", "info", f"نوع تانل روی این سرور {TYPE_NAMES[ttype]} شد", "سرور مقابل باید با دستور اتصال هماهنگ شود.")
@@ -4637,7 +4713,7 @@ class Monitor:
                         if err:
                             raise RuntimeError(err)
                     self.set_op(tid, "switch", f"در حال تغییر هر دو سرور به {TYPE_NAMES[ttype]}...")
-                    if self.apply_type(t, ttype, port, dial=dial):
+                    if self.apply_type(t, ttype, port, dial=dial, domain=domain):
                         self.set_op(tid, "switch", f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
                         self.store.event(t, "switch", "ok", f"نوع تانل به {TYPE_NAMES[ttype]} تغییر کرد")
                     elif was_up:
@@ -5525,7 +5601,7 @@ API_DOC = (
     ("POST", "invites", "One-time join command for a new server", {"ports": ("string", ""), "name": ("string", ""), "type": ("string", "")}),
     ("DELETE", "tunnels/{id}", "Delete a tunnel on both servers", None), ("POST", "tunnels/{id}/enable", "Start or stop a tunnel", {"on": ("boolean", "")}),
     ("POST", "tunnels/{id}/ports", "Replace the forwarded ports", {"ports": ("string", "")}),
-    ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign")}),
+    ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign"), "domain": ("string", "DNS type only: delegated domain, empty for direct")}),
     ("POST", "tunnels/{id}/test", "Start the full test; read the result with GET", None), ("GET", "tunnels/{id}/test", "State and result of the last test", None),
     ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
     ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),
@@ -5643,6 +5719,8 @@ class Panel:
             r = subprocess.run([CLI] + list(args), capture_output=True, text=True, timeout=timeout,
                                env=dict(os.environ, TERM="dumb"))
         clean = re.sub(r"\x1b\[[0-9;]*m", "", (r.stdout + "\n" + r.stderr)).strip()
+        if r.returncode and not clean:
+            clean = f"[x] {args[0]} failed with exit code {r.returncode} and printed nothing"
         return r.returncode, r.stdout.strip(), clean
 
     # --- invites
@@ -6308,7 +6386,10 @@ def run_panel():
             elif action == "type":
                 if b.get("dial") not in (None, "iran", "foreign"):
                     raise ValueError("جهت اتصال درست نیست")
-                linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"))
+                domain = b.get("domain")
+                if domain is not None and not (isinstance(domain, str) and (domain == "" or (len(domain) <= 100 and DOMAIN_RE.fullmatch(domain)))):
+                    raise ValueError("دامنه درست نیست")
+                linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"), domain)
                 return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
                                             panel.join_command_for(get_tunnel(tid))})
             elif action == "benchmark":
@@ -7255,9 +7336,9 @@ function historyCard(title, path, withLatency) {
 // ---------------- shared parts
 const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
 const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
-const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"]];
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"]];
 const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
-const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP" })[p.net] || "";
+const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP", icmp: "ICMP", dns: "DNS 53" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
 const otherSide = () => isIran() ? "خارج" : "ایران";
 // What the signed-in person may do; the server checks it again.
@@ -7625,17 +7706,19 @@ const Tunnel = {
   build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("mtu")))]); },
   update_config(t) {
     const b = this.boxes, sv = S.state.server, ro = [h("h2", null, "پیکربندی"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
-    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
+    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.domain, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
       if (t.node_of_other) return ro;
       const pick = protoPicker(t.type, t.link, () => sync()), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
       dial.value = t.dial;
-      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF);
+      const domain = h("input", { dir: "ltr", value: t.domain || "", placeholder: "t.example.com", autocomplete: "off" });
+      const domF = h("label.field", null, h("span", null, "دامنه‌ی DNS (اختیاری)"), domain, h("small.hint", null, "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند."));
+      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
       const ok = button("اعمال روی هر دو سرور", "primary", () => confirmBox("تغییر به " + P(pick.value).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
         : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
-        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value });
+        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: P(pick.value).net === "dns" ? domain.value.trim() : undefined });
         if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
       }));
-      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); extra.classList.toggle("hidden", portF.classList.contains("hidden"));
+      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", p.net !== "dns"); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
         port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
       sync();
       if (t.busy || !can("operator")) ok.disabled = true;

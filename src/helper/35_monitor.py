@@ -1,7 +1,8 @@
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
-FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp")
+FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
+                  "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -15,6 +16,8 @@ def proto_label(t):
     net = PROTOCOLS[t["type"]]["net"]
     if net in ("gre", "ipip"):
         return f"{TYPE_NAMES[t['type']]} (پروتکل {'47' if net == 'gre' else '4'})"
+    if net in ("icmp", "dns"):
+        return f"{TYPE_NAMES[t['type']]} ({'ICMP' if net == 'icmp' else 'UDP 53'})"
     return f"{TYPE_NAMES[t['type']]} ({net.upper()} {udp_port(t)})"
 
 
@@ -113,7 +116,7 @@ class Links:
             finally:
                 it["results"].pop(rid, None)
         if not res.get("ok"):
-            raise RuntimeError(res.get("error") or "node refused")
+            raise RuntimeError(res.get("error") or "سرور مقابل بدون توضیح رد کرد")
         return res
 
 
@@ -180,7 +183,7 @@ class Monitor:
 
     def want(self, tid):
         t = get_tunnel(tid) or {}
-        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial")}
+        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", "")}
 
     # --- sampling
     def st(self, tid):
@@ -350,9 +353,10 @@ class Monitor:
             self.local_types, self.local_installable = supported_types()
         return self.local_types
 
-    def apply_type(self, t, ttype, port, wait=35, dial=None):
+    def apply_type(self, t, ttype, port, wait=35, dial=None, domain=None):
         """Switch both ends and wait for a ping. Returns True when the tunnel answers."""
-        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"])
+        extra = [] if domain is None else ["--domain", domain]
+        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"], *extra)
         if rc != 0:
             raise RuntimeError(last_error(msg))
         self.links.nudge(t["id"])
@@ -619,7 +623,7 @@ class Monitor:
         self.background("bench", t, go)
         return job
 
-    def switch_type(self, t, ttype, port, dial=None):
+    def switch_type(self, t, ttype, port, dial=None, domain=None):
         """Change requested by the user. With a linked node a switch that does not answer is rolled back."""
         s, tid = self.st(t["id"]), t["id"]
         linked = self.links.fresh(tid)
@@ -635,8 +639,9 @@ class Monitor:
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))
+        extra = [] if domain is None else ["--domain", domain]
         if not linked:
-            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"])
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"], *extra)
             if rc != 0:
                 raise ValueError(last_error(msg))
             self.store.event(t, "switch", "info", f"نوع تانل روی این سرور {TYPE_NAMES[ttype]} شد", "سرور مقابل باید با دستور اتصال هماهنگ شود.")
@@ -653,7 +658,7 @@ class Monitor:
                         if err:
                             raise RuntimeError(err)
                     self.set_op(tid, "switch", f"در حال تغییر هر دو سرور به {TYPE_NAMES[ttype]}...")
-                    if self.apply_type(t, ttype, port, dial=dial):
+                    if self.apply_type(t, ttype, port, dial=dial, domain=domain):
                         self.set_op(tid, "switch", f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
                         self.store.event(t, "switch", "ok", f"نوع تانل به {TYPE_NAMES[ttype]} تغییر کرد")
                     elif was_up:

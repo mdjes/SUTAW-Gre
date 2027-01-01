@@ -14,28 +14,31 @@ for h in iran foreign; do
 done
 "$L" on iran $CLI types
 pingit() { "$L" on iran ping -n -q -c 5 -i 0.2 -W 2 "$1" 2>/dev/null | sed -n 's/.*= [0-9.]*\/\([0-9.]*\)\/.*/\1/p'; }
-pump() { # address on foreign
-    "$L" on foreign timeout 25 python3 -c "
+pump() { # address on foreign, MB to send
+    "$L" on foreign timeout 60 python3 -c "
 import socket,sys
 s=socket.create_server(('$1',3090)); c,_=s.accept(); n=0
 while (d:=c.recv(65536)): n+=len(d)
 c.sendall(str(n).encode())" & sleep 0.7
-    "$L" on iran timeout 25 python3 -c "
+    "$L" on iran timeout 60 python3 -c "
 import socket,time
-c=socket.create_connection(('$1',3090),25); t=time.time(); c.sendall(b'x'*int('${MB:-20}')*1_000_000); c.shutdown(1); n=int(c.recv(99)); print('%d MB, %.0f Mb/s' % (n/1e6, n*8/1e6/(time.time()-t)))" 2>&1 | tail -1
+c=socket.create_connection(('$1',3090),55); t=time.time(); c.sendall(b'x'*int('${2:-${MB:-20}}')*1_000_000); c.shutdown(1); n=int(c.recv(99)); print('%d MB, %.0f Mb/s' % (n/1e6, n*8/1e6/(time.time()-t)))" 2>&1 | tail -1
     wait
 }
 [[ -n ${PROBE_ONLY:-} ]] || for t in ${*:-$("$L" on iran $CLI types-json | python3 -c 'import json,sys; print(*json.load(sys.stdin)["ready"])')}; do
-    for h in foreign iran; do "$L" on $h $CLI tunnel-set 1 --type "$t" > /tmp/lab-set.log 2>&1 || { cat /tmp/lab-set.log; }; done
-    r=''; for _ in {1..12}; do r=$(pingit 10.200.1.2); [[ -n $r ]] && break; sleep 1; done
-    if [[ -n $r ]]; then s=$(pump 10.200.1.2); else s=; bad=1; fi
+    set=1    # a refused switch leaves the previous tunnel running, which must not count for this type
+    for h in foreign iran; do "$L" on $h $CLI tunnel-set 1 --type "$t" > /tmp/lab-set.log 2>&1 || { cat /tmp/lab-set.log; set=0; }; done
+    (( set )) || { echo "MAIN  $t: SWITCH FAILED"; bad=1; continue; }
+    r=''; for _ in {1..20}; do r=$(pingit 10.200.1.2); [[ -n $r ]] && break; sleep 1; done
+    mb=${MB:-20}; [[ $t == dns ]] && mb=1    # a DNS tunnel is slow by nature
+    if [[ -n $r ]]; then s=$(pump 10.200.1.2 $mb); else s=; bad=1; fi
     "$L" on iran $CLI health > /tmp/lab-health.log 2>&1; h=$(grep -c damaged /tmp/lab-health.log)
     echo "MAIN  $t: ping ${r:-FAILED} ms | ${s:-no transfer} | health-repairs $h"
 done
 for h in foreign iran; do "$L" on $h $CLI tunnel-set 1 --type gre > /dev/null 2>&1; done
 for t in ${*:-$("$L" on iran $CLI types-json | python3 -c 'import json,sys; print(*json.load(sys.stdin)["ready"])')}; do
     for h in foreign iran; do "$L" on $h $CLI probe-up 1 "$t" > /tmp/lab-set.log 2>&1 || cat /tmp/lab-set.log; done
-    r=''; for _ in {1..12}; do r=$(pingit 10.202.1.2); [[ -n $r ]] && break; sleep 1; done
+    r=''; for _ in {1..20}; do r=$(pingit 10.202.1.2); [[ -n $r ]] && break; sleep 1; done
     m=$(pingit 10.200.1.2); [[ -n $r && -n $m ]] || bad=1
     echo "PROBE $t: ping ${r:-FAILED} ms | main tunnel still answers: ${m:-NO}"
     for h in foreign iran; do "$L" on $h $CLI probe-down 1; done

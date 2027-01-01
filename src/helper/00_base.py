@@ -46,6 +46,8 @@ MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
+# The delegated domain of a DNS tunnel (the shell checks the same pattern).
+DOMAIN_RE = re.compile(r"([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}")
 
 TTY = sys.stdout.isatty()
 def _c(code):
@@ -95,7 +97,7 @@ def load_tunnels():
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
                     "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
                     "agent_token": t.get("AGENT_TOKEN", ""), "ctrl": t.get("CTRL", ""),
-                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "mtu": t.get("MTU", "") or "auto"})
+                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "domain": t.get("DOMAIN", ""), "mtu": t.get("MTU", "") or "auto"})
     res.sort(key=lambda x: x["id"])
     return res
 

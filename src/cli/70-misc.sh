@@ -101,10 +101,10 @@ Usage: sutaw-gre.sh [command]
   join <code>                  connect this Foreign server using a code from Iran / panel
   tunnel-add [--peer IP] [--ports "2050 2080:443 3000-3100|all"] [--name N]
              [--type T] [--udp-port P] [--yes]
-  tunnel-set <id> [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N]
+  tunnel-set <id> [--type T] [--udp-port P] [--dial iran|foreign] [--domain D] [--mtu M] [--name N]
   types                        tunnel types and whether this server can run them
   type-install <type>          install what a tunnel type needs
-  carrier-install [file]       install GOST (wg-tls, wg-wss, wg-quic, wg-kcp), also from a local file
+  carrier-install [file]       install GOST (the wg-* carried types), also from a local file
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands

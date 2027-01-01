@@ -86,6 +86,8 @@ class Panel:
             r = subprocess.run([CLI] + list(args), capture_output=True, text=True, timeout=timeout,
                                env=dict(os.environ, TERM="dumb"))
         clean = re.sub(r"\x1b\[[0-9;]*m", "", (r.stdout + "\n" + r.stderr)).strip()
+        if r.returncode and not clean:
+            clean = f"[x] {args[0]} failed with exit code {r.returncode} and printed nothing"
         return r.returncode, r.stdout.strip(), clean
 
     # --- invites
@@ -751,7 +753,10 @@ def run_panel():
             elif action == "type":
                 if b.get("dial") not in (None, "iran", "foreign"):
                     raise ValueError("جهت اتصال درست نیست")
-                linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"))
+                domain = b.get("domain")
+                if domain is not None and not (isinstance(domain, str) and (domain == "" or (len(domain) <= 100 and DOMAIN_RE.fullmatch(domain)))):
+                    raise ValueError("دامنه درست نیست")
+                linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"), domain)
                 return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
                                             panel.join_command_for(get_tunnel(tid))})
             elif action == "benchmark":
