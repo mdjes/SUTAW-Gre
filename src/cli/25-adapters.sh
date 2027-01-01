@@ -25,8 +25,10 @@ wg_pub() {
 }
 # A private CA per tunnel: both ends derive the same CA key, then sign their own leaf key with it.
 # Fixed dates, because server clocks are often wrong. The directory is root-only and lives in /run.
-make_certs() {
+make_certs() { # DIR client|server [p256]
     local d=$1 use=$2
+    local -a key=(-algorithm ed25519)
+    [[ ${3:-} != p256 ]] || key=(-algorithm EC -pkeyopt ec_paramgen_curve:P-256)
     { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; derive sutaw-ca key; } | openssl pkey -inform DER -out "$d/ca.key"
     cat > "$d/ca.cnf" <<EOF
 [ca]
@@ -59,7 +61,7 @@ EOF
     local dates=(-startdate 20200101000000Z -enddate 20491231235959Z -batch -notext -config "$d/ca.cnf")
     openssl req -new -key "$d/ca.key" -subj /CN=ca -config "$d/ca.cnf" -out "$d/ca.csr" &&
         openssl ca "${dates[@]}" -selfsign -keyfile "$d/ca.key" -extensions v3ca -in "$d/ca.csr" -out "$d/ca.crt" &&
-        openssl genpkey -algorithm ed25519 -out "$d/leaf.key" &&
+        openssl genpkey "${key[@]}" -out "$d/leaf.key" &&
         openssl req -new -key "$d/leaf.key" -subj /CN=node -config "$d/ca.cnf" -out "$d/leaf.csr" &&
         openssl ca "${dates[@]}" -keyfile "$d/ca.key" -cert "$d/ca.crt" -extensions v3leaf -in "$d/leaf.csr" -out "$d/leaf.crt"
 }
@@ -333,7 +335,7 @@ type_supported() {
     fi
     case ${P_KIND[$1]} in
         openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
-        wireguard|carrier|faketcp|frp|rathole) need=wireguard;;
+        wireguard|carrier|faketcp|frp|rathole|hysteria) need=wireguard;;
         backhaul|backpack|reality) need='';;
     esac
     case $need in
@@ -356,6 +358,7 @@ type_supported() {
     [[ ${P_KIND[$1]} != faketcp ]] || udp2raw_ok || return 1
     [[ ${P_KIND[$1]} != frp ]] || frp_ok || return 1
     [[ ${P_KIND[$1]} != rathole ]] || rathole_ok || return 1
+    [[ ${P_KIND[$1]} != hysteria ]] || hysteria_ok || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -399,7 +402,7 @@ import_cores() {
     local dir=$1 core f arch bin sha
     arch=$(machine_arch)
     [[ -d $dir ]] || return 0
-    for core in gost backhaul backpack xray udp2raw frps frpc rathole; do
+    for core in gost backhaul backpack xray udp2raw frps frpc rathole hysteria; do
         f=$dir/$core-linux-$arch.xz
         [[ -f $f ]] || continue
         case $core in
@@ -408,6 +411,7 @@ import_cores() {
             xray) bin=$XRAY_BIN sha=${XRAY_SHA[$arch]:-};; udp2raw) bin=$UDP2RAW_BIN sha=${UDP2RAW_SHA[$arch]:-};;
             frps) bin=$FRPS_BIN sha=${FRPS_SHA[$arch]:-};; frpc) bin=$FRPC_BIN sha=${FRPC_SHA[$arch]:-};;
             rathole) bin=$RATHOLE_BIN sha=${RATHOLE_SHA[$arch]:-};;
+            hysteria) bin=$HYSTERIA_BIN sha=${HYSTERIA_SHA[$arch]:-};;
         esac
         [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || continue
         if "install_$core" "$f"; then ok "Installed $core from the offline bundle."; else warn "The $core file in the bundle was not accepted."; fi
@@ -419,7 +423,7 @@ ensure_type() {
     valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
     type_supported "$t" && return 0
     case ${P_KIND[$t]} in
-        backhaul|backpack|reality|faketcp|frp|rathole) [[ -n ${BACKHAUL_SHA[$(machine_arch)]:-} ]] || die "${P_NAME[$t]} is not available for $(machine_arch).";;
+        backhaul|backpack|reality|faketcp|frp|rathole|hysteria) [[ -n ${BACKHAUL_SHA[$(machine_arch)]:-} ]] || die "${P_NAME[$t]} is not available for $(machine_arch).";;
     esac
     type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
     if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
@@ -441,6 +445,7 @@ ensure_type() {
         faketcp) install_udp2raw || exit 1;;
         frp) install_frp || exit 1;;
         rathole) install_rathole || exit 1;;
+        hysteria) install_hysteria || exit 1;;
     esac
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }

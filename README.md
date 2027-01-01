@@ -6,7 +6,7 @@
 
 - **مستر و نود:** پنل روی هر سروری نصب شود (ایران یا خارج) مستر است. بقیه سرورها با یک کد به آن وصل می‌شوند و نود می‌شوند، و همه‌چیز از همان پنل مدیریت می‌شود.
 - **چند تانل و چند پورت:** مثلاً پورت `2050` ایران به 1.2.3.4 و پورت `2080` به 1.2.3.5.
-- **۴۱ نوع تانل:** از GRE و VXLAN تا OpenVPN، WireGuard داخل TLS، وب‌سوکت، QUIC، SSH و ICMP، تانل DNS، FRP و Rathole، هفت ترنسپورت Backhaul، چهار ترنسپورت رمزنگاری‌شده‌ی BackPack، REALITY و FakeTCP. از پنل عوض می‌شوند و هر دو سرور با هم تغییر می‌کنند.
+- **۴۳ نوع تانل:** از GRE و VXLAN تا OpenVPN، WireGuard داخل TLS، وب‌سوکت، QUIC، SSH و ICMP، تانل DNS، FRP و Rathole، Hysteria 2، هفت ترنسپورت Backhaul، چهار ترنسپورت رمزنگاری‌شده‌ی BackPack، REALITY و FakeTCP. از پنل عوض می‌شوند و هر دو سرور با هم تغییر می‌کنند.
 - **رله:** تانل از راه یک تا سه سرور سوم، وقتی مسیر مستقیم بسته است.
 - **تقسیم بار و سرور پشتیبان:** پورت‌های یک تانل بین چند سرور خارج پخش می‌شوند.
 - **محدودیت آی‌پی** روی پورت‌ها و **ابزارهای شبکه** (Ping، پورت TCP، DNS، Traceroute، MTU) از هر دو طرف.
@@ -129,6 +129,8 @@ sutaw-gre.sh update | upgrade-local | remove
 | WireGuard + FRP (`wg-frp`) | TCP (TLS) | بله | 100 | آزمایشی | WireGuard داخل اتصال TLS ابزار FRP؛ وقتی UDP بسته است. |
 | WireGuard + FRP WebSocket (`wg-frp-ws`) | TCP (وب‌سوکت) | بله | 100 | آزمایشی | وقتی فقط ترافیک وب عبور می‌کند. |
 | WireGuard + Rathole (`wg-rathole`) | TCP (Noise) | بله | 100 | آزمایشی | سبک، بدون دست‌دادن TLS؛ وقتی UDP بسته است. |
+| WireGuard + Hysteria 2 (`wg-hy2`) | UDP (QUIC) | بله | 150 | آزمایشی | مسیرهای پرتأخیر یا با بسته‌ی گمشده. |
+| WireGuard + Hysteria 2 Salamander (`wg-hy2-obfs`) | UDP | بله | 150 | آزمایشی | وقتی QUIC بسته است ولی UDP باز است. |
 | WireGuard + TCP (`wg-tcp`) | TCP | بله | 100 | آزمایشی | ساده‌ترین راه روی TCP، وقتی UDP بسته است. |
 | WireGuard + WebSocket (`wg-ws`) | TCP (HTTP) | بله | 100 | آزمایشی | شبیه وب ساده؛ پورت 80 را امتحان کنید. |
 | WireGuard + HTTP/2 (`wg-h2`) | TCP (TLS) | بله | 100 | آزمایشی | شبیه سایت‌های امروزی؛ پورت 443 را امتحان کنید. |
@@ -147,6 +149,7 @@ sutaw-gre.sh update | upgrade-local | remove
 - نیازهای هر نوع (مثلاً OpenVPN) هنگام اولین استفاده خودکار نصب می‌شوند.
 - نوع‌های `wg-*` همان WireGuard هستند که [GOST](https://github.com/go-gost/gost) (مجوز MIT) آن را حمل می‌کند. فایل GOST با SHA-256 ثابت بررسی می‌شود و از ریلیز `carriers-1` همین مخزن می‌آید. اگر این ریلیز ساخته نشده باشد، از تب Actions اجرای «Carriers» را بزنید یا فایل را با `carrier-install` بدهید.
 - نوع‌های `wg-frp*` و `wg-rathole` هم همان WireGuard هستند که [FRP](https://github.com/fatedier/frp) یا [rathole](https://github.com/rapiz1/rathole) (هر دو Apache-2.0) آن را روی TCP می‌برد. فایل‌هایشان از سورس ساخته می‌شوند، با SHA-256 ثابت بررسی می‌شوند و هنگام اولین استفاده از ریلیزهای همین مخزن می‌آیند. سرور شنونده فقط همان یک پورت محلی WireGuard را می‌دهد و فقط به سرور مقابل.
+- نوع‌های `wg-hy2*` همان WireGuard هستند که [Hysteria 2](https://github.com/apernet/hysteria) (مجوز MIT) داخل QUIC می‌برد. فایلش از سورس ساخته می‌شود، با SHA-256 ثابت بررسی می‌شود و هنگام اولین استفاده از ریلیزهای همین مخزن می‌آید. سرور شنونده با فهرست دسترسی فقط پورت محلی WireGuard همان تانل را می‌دهد و چیز دیگری را رد می‌کند. بررسی نسخه‌ی تازه‌ی خود Hysteria خاموش است. کنترل ازدحام BBR است؛ حالت Brutal فعال نیست.
 - **REALITY** با [Xray](https://github.com/XTLS/Xray-core) (مجوز MPL-2.0) کار می‌کند. آی‌پی داخلی نمی‌سازد و پورت‌ها را می‌برد، پس فهرست پورت لازم دارد و پنل باید روی ایران باشد. کلیدها از توکن تانل ساخته می‌شوند. سایت پوششی پیش‌فرض `www.nvidia.com` است، از پنل عوض می‌شود و سرور خارج باید به آن دسترسی داشته باشد. پورت آن عمداً برای همه باز است: کسی که کلید ندارد فقط همان سایت را می‌بیند.
 - **FakeTCP** همان WireGuard است که [udp2raw](https://github.com/wangyu-/udp2raw) (مجوز MIT) بسته‌هایش را شبیه TCP می‌کند. فایل‌های Xray و udp2raw مثل GOST از سورس ساخته می‌شوند، با SHA-256 ثابت بررسی می‌شوند و هنگام اولین استفاده از ریلیزهای همین مخزن می‌آیند.
 
@@ -234,7 +237,7 @@ sudo bash sutaw-gre.sh                 # نصب تازه
 sudo bash sutaw-gre.sh upgrade-local   # ارتقای سرور نصب‌شده
 ```
 
-هسته‌های GOST، Backhaul، BackPack، Xray، udp2raw، FRP و rathole داخل بسته‌اند. بسته‌های سیستم‌عامل (python3، iptables و برای بعضی پروتکل‌ها wireguard-tools، openvpn یا iodine) داخلش نیستند.
+هسته‌های GOST، Backhaul، BackPack، Xray، udp2raw، FRP، rathole و Hysteria داخل بسته‌اند. بسته‌های سیستم‌عامل (python3، iptables و برای بعضی پروتکل‌ها wireguard-tools، openvpn یا iodine) داخلش نیستند.
 
 ## زبان و موبایل
 

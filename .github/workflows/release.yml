@@ -1,6 +1,6 @@
 # Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once each: the Xray and udp2raw
 # builds, the GOST builds
-# that the wg-* carried types download, the Backhaul and BackPack builds that the bh-* and bp-* types download, and the FRP and rathole builds.
+# that the wg-* carried types download, the Backhaul and BackPack builds that the bh-* and bp-* types download, and the FRP, rathole and Hysteria builds.
 name: Release
 on:
   push:
@@ -172,8 +172,31 @@ jobs:
         run: |
           printf '%s\n' 'rathole (https://github.com/rapiz1/rathole, Apache-2.0), built unchanged from upstream source by tools/build-rathole.sh; its license is attached. SUTAW Tunnel downloads these files for the WireGuard + Rathole type and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "rathole builds" --notes-file notes.md out/*
+  hysteria:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^HYSTERIA_VERSION=\K[0-9.]+' src/cli/29-hysteria.sh)
+          echo "tag=hysteria-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "hysteria-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build Hysteria from the pinned source and compare with the checksums in src/cli/29-hysteria.sh
+        run: tools/build-hysteria.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'Hysteria (https://github.com/apernet/hysteria, MIT), built unchanged from upstream source by tools/build-hysteria.sh; its license is attached. SUTAW Tunnel downloads these files for the WireGuard + Hysteria 2 types and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Hysteria builds" --notes-file notes.md out/*
   offline:
-    needs: [panel, carriers, backhaul, backpack, xray, udp2raw, frp, rathole]
+    needs: [panel, carriers, backhaul, backpack, xray, udp2raw, frp, rathole, hysteria]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -190,5 +213,6 @@ jobs:
           frp=frp-$(grep -oP '^FRP_VERSION=\K[0-9.]+' src/cli/29-reverse.sh)
           gh release download "$frp" --pattern 'frp?-linux-*.xz' --dir cores
           gh release download "rathole-$(grep -oP '^RATHOLE_VERSION=\S+ RATHOLE_COMMIT=\K[0-9a-f]{7}' src/cli/29-reverse.sh)" --pattern 'rathole-linux-*.xz' --dir cores
+          gh release download "hysteria-$(grep -oP '^HYSTERIA_VERSION=\K[0-9.]+' src/cli/29-hysteria.sh)" --pattern 'hysteria-linux-*.xz' --dir cores
           tools/build-offline.sh cores bundle
           gh release upload "v$v" bundle/*
