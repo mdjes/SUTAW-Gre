@@ -14,14 +14,17 @@ def probe_net(t):
 
 
 class ProbeServer:
-    """Counts or sends bytes for the speed test of one probe. Bound to the probe address, which only the peer can reach."""
+    """Counts or sends bytes for the speed test of one probe. Bound to the probe address, which only the peer can reach.
 
-    def __init__(self, addr):
+    A forwarding tunnel runs one for good on its Foreign end (idle=None), where it also echoes the health checks.
+    """
+
+    def __init__(self, addr, port=PROBE_PORT, idle=120):
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind((addr, PROBE_PORT))
-        self.sock.listen(4)
-        self.sock.settimeout(120)
+        self.sock.bind((addr, port))
+        self.sock.listen(32)
+        self.sock.settimeout(idle)
         threading.Thread(target=self.run, daemon=True).start()
 
     def close(self):
@@ -44,26 +47,35 @@ class ProbeServer:
         with c:
             try:
                 c.settimeout(20)
-                if c.recv(1) == b"D":
+                kind = c.recv(1)
+                if kind == b"E":
+                    while (b := c.recv(4096)):
+                        c.sendall(b)
+                elif kind == b"D":
                     pump_send(c, 12)
-                else:
+                elif kind == b"U":
                     pump_recv(c, 20)
+                elif kind == b"V":   # the same, for paths that close both ways at once (port forwarding)
+                    pump_recv(c, 20, until=b"\x01")
             except OSError:
                 pass
 
 
-def pump_send(sock, secs):
-    """Send until the time or the byte limit is reached, then wait for the receiver's count."""
+def pump_send(sock, secs, mark=None):
+    """Send until the time or the byte limit is reached; the end is a half-close, or `mark` on a forwarded path."""
     block, sent, end = b"\0" * 65536, 0, time.time() + secs
     while time.time() < end and sent < PROBE_MAX_BYTES:
         sock.sendall(block)
         sent += len(block)
-    sock.shutdown(socket.SHUT_WR)
+    if mark:
+        sock.sendall(mark)
+    else:
+        sock.shutdown(socket.SHUT_WR)
     return sent
 
 
-def pump_recv(sock, secs):
-    """Receive until the other end stops; returns bits per second."""
+def pump_recv(sock, secs, until=None):
+    """Receive until the other end stops (or sends `until`); returns bits per second."""
     got, start, last, end = 0, None, None, time.time() + secs
     while time.time() < end:
         b = sock.recv(262144)
@@ -72,6 +84,8 @@ def pump_recv(sock, secs):
         last = time.time()
         start = start or last
         got += len(b)
+        if until and until in b:
+            break
     span = (last - start) if start else 0
     bps = got * 8 / span if span > 0.02 else None
     try:
@@ -81,9 +95,22 @@ def pump_recv(sock, secs):
     return bps
 
 
-def probe_speed(addr, kind, secs):
-    """Measured by the receiving end. kind D: other end -> here, U: here -> other end."""
-    with socket.create_connection((addr, PROBE_PORT), timeout=8) as s:
+def echo_server(port):
+    """The Foreign end of a forwarding tunnel: speed tests and echoes on TCP, echoes on UDP. Loopback only."""
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", port))
+    server = ProbeServer("127.0.0.1", port, idle=None)
+    try:
+        while True:
+            data, who = udp.recvfrom(2048)
+            udp.sendto(data, who)
+    finally:
+        server.close()
+
+
+def probe_speed(addr, kind, secs, port=PROBE_PORT):
+    """Measured by the receiving end. kind D: other end -> here, U (V through a forwarder): here -> other end."""
+    with socket.create_connection((addr, port), timeout=8) as s:
         s.settimeout(secs + 15)
         s.sendall(kind.encode())
         if kind == "D":
@@ -96,7 +123,7 @@ def probe_speed(addr, kind, secs):
                 got += len(b)
             span = time.time() - start if start else 0
             return got * 8 / span if span > 0.02 else None
-        pump_send(s, secs)
+        pump_send(s, secs, b"\x01" if kind == "V" else None)
         return json.loads(s.recv(200).decode() or "{}").get("bps")
 
 
@@ -138,6 +165,20 @@ def system_info():
     return info
 
 
+def forward_connections(t):
+    """Open TCP connections on the forwarded ports of a forwarding tunnel (Iran end)."""
+    ports = set()
+    for spec in ([] if t["ports"] == "all" else t["ports"].split()):
+        m = re.fullmatch(r"(\d+)(?:([-:])(\d+))?", spec)
+        if m:
+            ports.update(range(int(m.group(1)), int(m.group(3)) + 1) if m.group(2) == "-" else [int(m.group(1))])
+    try:
+        rows = subprocess.run(["ss", "-Htn", "state", "established"], capture_output=True, text=True, timeout=10).stdout.splitlines()
+        return sum(int(row.split()[2].rsplit(":", 1)[1]) in ports for row in rows)
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return 0
+
+
 def tunnel_connections(tunnels):
     """Tracked connections per tunnel id, or None when the kernel does not list them. These are connections, not users."""
     if not os.path.exists("/proc/net/nf_conntrack"):
@@ -147,7 +188,7 @@ def tunnel_connections(tunnels):
         a, b = re.escape(t["local_tun"]), re.escape(t["peer_tun"])
         r = subprocess.run(["grep", "-cE", f"src=({a} dst={b}|{b} dst={a}) ", "/proc/net/nf_conntrack"], capture_output=True, text=True)
         # Our own pings add one or two entries.
-        res[t["id"]] = int(r.stdout.strip() or 0)
+        res[t["id"]] = forward_connections(t) if forward_info(t["iface"]) else int(r.stdout.strip() or 0)
     return res
 
 

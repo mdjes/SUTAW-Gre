@@ -48,5 +48,19 @@
  {"id":"wg-icmp","name":"WireGuard + ICMP","kind":"carrier","via":"icmp","net":"icmp","overhead":100,"enc":true,"group":"emergency","level":"beta","deps":"wireguard-tools gost","dial":true,
   "fit":"داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.","limit":"کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند."},
  {"id":"dns","name":"DNS (iodine)","kind":"dns","net":"dns","overhead":370,"enc":false,"group":"emergency","level":"beta","deps":"iodine","dial":true,
-  "fit":"آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.","limit":"بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."}
+  "fit":"آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.","limit":"بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."},
+ {"id":"bh-tcp","name":"Backhaul TCP","kind":"backhaul","via":"tcp","net":"tcp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
+  "fit":"پورت‌فوروارد مستقیم با بیشترین سادگی؛ تنها حالت Backhaul که TCP و UDP را با هم می‌برد.","limit":"رمزنگاری ندارد و TUN/آی‌پی داخلی نمی‌سازد."},
+ {"id":"bh-tcpmux","name":"Backhaul TCPMUX","kind":"backhaul","via":"tcpmux","net":"tcp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
+  "fit":"تعداد زیاد اتصال کوتاه؛ چند Stream روی هر اتصال.","limit":"فقط TCP. رمزنگاری ندارد."},
+ {"id":"bh-ws","name":"Backhaul WebSocket","kind":"backhaul","via":"ws","net":"tcp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
+  "fit":"وقتی فقط ترافیک شبیه وب رد می‌شود.","limit":"فقط TCP. رمزنگاری ندارد."},
+ {"id":"bh-wsmux","name":"Backhaul WebSocket Mux","kind":"backhaul","via":"wsmux","net":"tcp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
+  "fit":"WebSocket برای اتصال‌های زیاد.","limit":"فقط TCP. رمزنگاری ندارد."},
+ {"id":"bh-wss","name":"Backhaul WebSocket TLS","kind":"backhaul","via":"wss","net":"tcp","overhead":0,"enc":true,"group":"backhaul","level":"beta","deps":"",
+  "fit":"WebSocket داخل TLS.","limit":"فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."},
+ {"id":"bh-wssmux","name":"Backhaul WebSocket TLS Mux","kind":"backhaul","via":"wssmux","net":"tcp","overhead":0,"enc":true,"group":"backhaul","level":"beta","deps":"",
+  "fit":"WebSocket داخل TLS برای اتصال‌های زیاد.","limit":"فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."},
+ {"id":"bh-udp","name":"Backhaul UDP","kind":"backhaul","via":"udp","net":"udp","overhead":0,"enc":false,"group":"backhaul","level":"beta","deps":"",
+  "fit":"فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.","limit":"فقط UDP. رمزنگاری ندارد."}
 ]

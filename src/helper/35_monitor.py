@@ -2,7 +2,8 @@
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
 FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
-                  "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns")
+                  "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns",
+                  "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -183,7 +184,8 @@ class Monitor:
 
     def want(self, tid):
         t = get_tunnel(tid) or {}
-        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", "")}
+        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", ""),
+                "tune": t.get("tune", "")}
 
     # --- sampling
     def st(self, tid):
@@ -281,6 +283,9 @@ class Monitor:
                 why = f" خطای نود: {a['error']}" if a.get("error") else ""
                 return res("type_mismatch", "نوع تانل در دو سرور یکی نیست",
                            f"این سرور {TYPE_NAMES[t['type']]} و سرور {there} {TYPE_NAMES.get(a.get('type'), '?')} است؛ نود باید خودکار هماهنگ شود.{why}")
+            if a and is_forward(t["type"]):
+                return res("forward_blocked", f"داده‌ای بین {there} و {here} روی {proto} رد نمی‌شود",
+                           f"سرور {there} باید به پورت {udp_port(t)} سرور {here} وصل شود. یا این پورت در مسیر فیلتر است، یا فایروال دیتاسنتر آن را بسته است.")
             if a:
                 # Both ends keep sending; each end's receive counter shows which direction gets through.
                 before = iface_counters(t["iface"])
@@ -378,6 +383,8 @@ class Monitor:
         iface = f"{PROBE_PREFIX}{tid}"
         r = {"type": ttype, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None, "error": None}
         start = time.time()
+        if is_forward(ttype) and here != "iran":
+            return dict(r, error="Backhaul فقط وقتی پنل روی سرور ایران است")
         try:
             self.node_call(t, "probe_up", 75, type=ttype)
             rc, _, msg = self.panel.cli("probe-up", str(tid), ttype, timeout=75)
@@ -393,7 +400,12 @@ class Monitor:
             r.update(ok=p["avg"] is not None, rtt=p["avg"], jitter=p["jitter"], loss=p["loss"])
             if speed_secs and r["ok"]:
                 cpu = cpu_times()
-                a, b = probe_speed(peer, "D", speed_secs), probe_speed(peer, "U", speed_secs)
+                forward = forward_info(iface)
+                to = (peer,) if not forward else ("127.0.0.1",)
+                port = forward[1] if forward else PROBE_PORT
+                a, b = None, None
+                if not forward or forward[2] == "tcp":   # a UDP-only forward has no stream to measure
+                    a, b = (probe_speed(to[0], kind, speed_secs, port) for kind in ("D", "V" if forward else "U"))
                 r["cpu"] = cpu_percent(cpu, cpu_times())
                 # "down" is always Foreign -> Iran, the direction users download in.
                 r["down"], r["up"] = (a, b) if here == "iran" else (b, a)
@@ -415,6 +427,11 @@ class Monitor:
         """Backup types to try, best first."""
         cfg, ready = self.settings.tunnel(t["id"]), self.ready_types(t["id"])
         order = [x for x in cfg["order"] if x in PROTOCOLS] or list(FAILOVER_ORDER)
+        if load_global()["role"] != "iran" or t["ports"] == "all":
+            order = [x for x in order if not is_forward(x)]
+        elif not cfg["order"]:
+            # Only bh-tcp keeps forwarding UDP; dropping it is for the user to decide.
+            order = [x for x in order if not is_forward(x) or x == "bh-tcp"]
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
@@ -455,7 +472,12 @@ class Monitor:
                         r = self.probe(t, ttype)
                         if not r["ok"] or r["loss"] > 30:
                             continue
-                    if self.change_to(t, ttype, "failover", "تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد."):
+                    try:
+                        changed = self.change_to(t, ttype, "failover", "تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد.")
+                    except RuntimeError as e:   # refused here, for example a port that is taken: try the next one
+                        print(f"failover to {ttype}: {e}", file=sys.stderr)
+                        continue
+                    if changed:
                         s["rounds"], s["next_back"], s["back_ok"] = 0, time.time() + FAILBACK_EVERY, 0
                         # A first choice that fails again soon after going back must prove itself for longer next time.
                         again = time.time() - cfg.get("back_at", 0) < 6 * 3600
@@ -623,6 +645,36 @@ class Monitor:
         self.background("bench", t, go)
         return job
 
+    def apply_tune(self, t, tune):
+        """New Backhaul settings on both ends; the old ones come back when the tunnel no longer answers."""
+        s, tid = self.st(t["id"]), t["id"]
+        if not is_forward(t["type"]):
+            raise ValueError("این تنظیمات فقط برای تانل‌های Backhaul است")
+        if s["busy"] in ("switch", "probe", "bench", "mtu"):
+            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+        was_up, linked = s["up"], self.links.fresh(tid)
+        s["busy"] = "switch"
+        try:
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--tune", tune)
+            if rc != 0:
+                raise ValueError(last_error(msg))
+            if not linked:
+                return False
+            self.links.nudge(tid)
+            end = time.time() + 40
+            while time.time() < end:
+                if ping_stats(t["peer_tun"], count=1, iface=t["iface"])["avg"] is not None:
+                    self.store.event(t, "switch", "info", "تنظیمات Backhaul عوض شد", tune or "پیش‌فرض")
+                    return True
+                time.sleep(2)
+            if was_up:
+                self.panel.cli("tunnel-set", str(tid), "--tune", t["tune"])
+                self.links.nudge(tid)
+                raise ValueError("با تنظیمات تازه تانل جواب نداد؛ تنظیمات قبلی برگشت")
+            return True
+        finally:
+            s["busy"] = None
+
     def switch_type(self, t, ttype, port, dial=None, domain=None):
         """Change requested by the user. With a linked node a switch that does not answer is rolled back."""
         s, tid = self.st(t["id"]), t["id"]
@@ -636,6 +688,11 @@ class Monitor:
             raise ValueError(f"کرنل این سرور از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
         if port and not (str(port).isdigit() and 0 < int(port) < 65536):
             raise ValueError("شماره‌ی پورت درست نیست")
+        if is_forward(ttype):
+            if load_global()["role"] != "iran":
+                raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
+            if t["ports"] == "all":
+                raise ValueError("Backhaul «همه‌ی پورت‌ها» ندارد؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید")
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))

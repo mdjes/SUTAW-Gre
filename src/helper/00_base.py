@@ -39,6 +39,7 @@ SETTINGS = os.path.join(CONF_DIR, "settings.json")
 INVITES = os.path.join(CONF_DIR, "invites.json")
 STATE = os.environ.get("SUTAW_STATE", "/var/lib/sutaw-gre")
 CLI = os.environ.get("SUTAW_CLI", "/usr/local/sbin/sutaw-gre.sh")
+RUN_DIR = os.environ.get("SUTAW_RUN", "/run/sutaw-gre")
 UPDATE_URL = "https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 C_INPUT = "SUTAWG_IN"
 AGENT_PORT = 7420
@@ -46,6 +47,11 @@ MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
+def is_forward(ttype):
+    """Backhaul types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
+    return PROTOCOLS.get(ttype, {}).get("kind") == "backhaul"
+
+
 # The delegated domain of a DNS tunnel (the shell checks the same pattern).
 DOMAIN_RE = re.compile(r"([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}")
 
@@ -97,7 +103,7 @@ def load_tunnels():
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
                     "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
                     "agent_token": t.get("AGENT_TOKEN", ""), "ctrl": t.get("CTRL", ""),
-                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "domain": t.get("DOMAIN", ""), "mtu": t.get("MTU", "") or "auto"})
+                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "domain": t.get("DOMAIN", ""), "tune": t.get("TUNE", ""), "mtu": t.get("MTU", "") or "auto"})
     res.sort(key=lambda x: x["id"])
     return res
 
@@ -149,7 +155,54 @@ def read_int(path):
         return None
 
 
+def forward_info(iface):
+    """(role, probe port, "tcp" or "udp") of a port-forwarding (Backhaul) tunnel, else None. Written by the CLI."""
+    try:
+        with open(f"{RUN_DIR}/carriers/{iface}/forward") as f:
+            role, port, proto = f.read().split()
+        return role, int(port), proto
+    except (OSError, ValueError):
+        return None
+
+
+def echo_stats(info, count, interval, timeout):
+    """Round trips through a forwarding tunnel, in the shape of ping_stats. Only the Iran end can send them."""
+    role, port, proto = info
+    times = []
+    if role == "iran":
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM) as s:
+                s.settimeout(max(timeout, 2))
+                s.connect(("127.0.0.1", port))
+                if proto == "tcp":
+                    s.sendall(b"E")
+                # The first exchange also pays for setting the connection up, so it is not counted.
+                for i in range(count + 1):
+                    msg = b"%08d" % i
+                    start = time.monotonic()
+                    s.send(msg)
+                    got = b""
+                    while msg not in got:
+                        b = s.recv(64)
+                        if not b:
+                            raise OSError("closed")
+                        got += b
+                    if i:
+                        times.append((time.monotonic() - start) * 1000)
+                        time.sleep(interval)
+                    s.settimeout(timeout)
+        except OSError:
+            pass
+    avg = sum(times) / len(times) if times else None
+    return {"loss": 100.0 * (count - len(times)) / count, "min": min(times) if times else None, "avg": avg,
+            "max": max(times) if times else None,
+            "jitter": (sum(abs(x - avg) for x in times) / len(times)) if times else None}
+
+
 def ping_stats(target, count=10, interval=0.2, iface=None, timeout=1):
+    forward = forward_info(iface) if iface else None
+    if forward:   # no tunnel address to ping: measured through the tunnel's own probe port
+        return echo_stats(forward, count, interval, timeout)
     cmd = ["ping", "-4", "-n", "-q", "-c", str(count), "-i", str(interval), "-W", str(timeout)]
     if iface:
         cmd += ["-I", iface]
@@ -167,11 +220,29 @@ def ping_stats(target, count=10, interval=0.2, iface=None, timeout=1):
 
 def iface_counters(iface):
     base = f"/sys/class/net/{iface}/statistics/"
+    if not os.path.exists(base) and forward_info(iface):
+        return acct_counters(iface)
     return {k: read_int(base + k) for k in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")}
 
 
-def listening_ports():
-    """Ports with a service reachable from outside (loopback-only listeners are left out)."""
+def acct_counters(iface):
+    """Traffic of a forwarding tunnel, from the counting rules on its port (they reset when the tunnel restarts)."""
+    out = {"rx_bytes": 0, "tx_bytes": 0, "rx_packets": 0, "tx_packets": 0}
+    for table, chain, way in (("filter", C_INPUT, "rx"), ("mangle", "SUTAWG_MOUT", "tx")):
+        try:
+            rows = subprocess.run(["iptables", "-w", "10", "-t", table, "-nvxL", chain], capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        for row in rows.splitlines():
+            if f"/* acct-{iface} */" in row:
+                packets, size = row.split()[:2]
+                out[way + "_packets"] += int(packets)
+                out[way + "_bytes"] += int(size)
+    return out
+
+
+def listening_ports(loopback=False):
+    """Ports with a service reachable from outside. A forwarding tunnel dials 127.0.0.1, so it counts those too."""
     out = {"tcp": set(), "udp": set()}
     for proto in ("tcp", "udp"):
         for fam in ("", "6"):
@@ -185,7 +256,7 @@ def listening_ports():
                 addr, port = p[1].split(":")
                 if p[3] != ("0A" if proto == "tcp" else "07"):
                     continue
-                if (not fam and addr.endswith("7F")) or addr == "00000000000000000000000001000000":
+                if not loopback and ((not fam and addr.endswith("7F")) or addr == "00000000000000000000000001000000"):
                     continue
                 out[proto].add(int(port, 16))
     return {k: sorted(v) for k, v in out.items()}

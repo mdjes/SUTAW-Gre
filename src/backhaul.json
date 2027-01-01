@@ -1,0 +1,24 @@
+{
+ "params": [
+  {"key":"pool","toml":"connection_pool","side":"client","mux":false,"tcp_only":false,"min":1,"max":128,"def":8,"name":"Connection Pool","help":"اتصال‌های آماده از سرور خارج. خود Backhaul در شلوغی آن را بیشتر می‌کند."},
+  {"key":"aggressive","toml":"aggressive_pool","side":"client","mux":false,"tcp_only":false,"min":0,"max":1,"def":0,"bool":true,"name":"Aggressive Pool","help":"Pool زودتر و بیشتر بزرگ می‌شود."},
+  {"key":"retry","toml":"retry_interval","side":"client","mux":false,"tcp_only":false,"min":1,"max":60,"def":3,"name":"Retry Interval (ثانیه)","help":"فاصله‌ی تلاش دوباره برای وصل شدن."},
+  {"key":"dial","toml":"dial_timeout","side":"client","mux":false,"tcp_only":true,"min":1,"max":60,"def":10,"name":"Dial Timeout (ثانیه)","help":"مهلت برقراری هر اتصال."},
+  {"key":"keepalive","toml":"keepalive_period","side":"both","mux":false,"tcp_only":true,"min":5,"max":600,"def":75,"name":"TCP KeepAlive (ثانیه)","help":"فاصله‌ی بررسی زنده بودن اتصال."},
+  {"key":"nodelay","toml":"nodelay","side":"both","mux":false,"tcp_only":true,"min":0,"max":1,"def":0,"bool":true,"name":"TCP_NODELAY","help":"بسته‌های کوچک بدون مکث فرستاده می‌شوند."},
+  {"key":"heartbeat","toml":"heartbeat","side":"server","mux":false,"tcp_only":false,"min":5,"max":300,"def":40,"name":"Heartbeat (ثانیه)","help":"ضربان کانال کنترل."},
+  {"key":"channel","toml":"channel_size","side":"server","mux":false,"tcp_only":false,"min":128,"max":65536,"def":2048,"name":"Channel Size","help":"اتصال‌هایی که می‌توانند هم‌زمان منتظر بمانند."},
+  {"key":"mux_con","toml":"mux_con","side":"server","mux":true,"tcp_only":true,"min":1,"max":256,"def":8,"name":"Mux Concurrency","help":"حداکثر Stream روی هر اتصال. عدد بزرگ یعنی گم شدن یک بسته، Streamهای بیشتری را معطل می‌کند."},
+  {"key":"mux_ver","toml":"mux_version","side":"both","mux":true,"tcp_only":true,"min":1,"max":2,"def":1,"name":"Mux Version","help":"نسخه‌ی SMUX."},
+  {"key":"frame","toml":"mux_framesize","side":"both","mux":true,"tcp_only":true,"min":4096,"max":65535,"def":32768,"name":"Mux Frame Size","help":"اندازه‌ی هر قاب (بایت)."},
+  {"key":"recvbuf","toml":"mux_recievebuffer","side":"both","mux":true,"tcp_only":true,"min":262144,"max":33554432,"def":4194304,"name":"Mux Receive Buffer","help":"حافظه‌ی دریافت هر اتصال (بایت)."},
+  {"key":"streambuf","toml":"mux_streambuffer","side":"both","mux":true,"tcp_only":true,"min":4096,"max":16777216,"def":65536,"name":"Mux Stream Buffer","help":"حافظه‌ی هر Stream (بایت). روی مسیر دور، عدد بزرگ‌تر سرعت هر اتصال را بیشتر می‌کند."}
+ ],
+ "profiles": [
+  {"id":"balanced","name":"متعادل","fit":"مقادیر پیش‌فرض خود Backhaul.","set":{}},
+  {"id":"light","name":"سبک","fit":"VPS کوچک؛ حافظه و اتصال کمتر.","set":{"pool":4,"mux_con":4,"channel":1024,"recvbuf":2097152}},
+  {"id":"speed","name":"سرعت بالا","fit":"سرور قوی و پهنای باند زیاد.","set":{"pool":16,"recvbuf":8388608,"streambuf":1048576}},
+  {"id":"concurrency","name":"کاربر زیاد","fit":"اتصال هم‌زمان زیاد.","set":{"pool":24,"aggressive":1,"mux_con":16,"channel":4096}},
+  {"id":"latency","name":"مسیر دور","fit":"تأخیر زیاد؛ Buffer بزرگ‌تر و حافظه‌ی بیشتر.","set":{"pool":16,"aggressive":1,"recvbuf":8388608,"streambuf":2097152}}
+ ]
+}

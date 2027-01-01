@@ -8,6 +8,8 @@ main() {
         tunnel-add-managed) shift; tunnel_add_managed "$@";;
         has-agent) has_agent;; ensure-tokens) ensure_tokens;; type-supported) root; type_supported "${2:-}";; types-json) root; types_json;; types) show_types;;
         type-install) root; ensure_type "${2:-}";; carrier-install) root; install_gost "${2:-}"; ok 'GOST is ready.';;
+        core-install) root; core_install "${2:-}" "${3:-}";; core-remove) root; core_remove "${2:-}";; cores-json) root; cores_json;;
+        tunnel-config) root; SUTAW_QUIET=1 load_config; tunnel_config "${2:-}";;
         probe-up) probe_up "${2:-}" "${3:-}";; probe-down) probe_down "${2:-}";; tunnel-rebuild) tunnel_rebuild "${2:-}";;
         tunnel-set) shift; tunnel_set "$@";; tunnel-enable) tunnel_enable "${2:-}" "${3:-}";; restore-dir) restore_dir "${2:-}";;
         tunnel-add) shift; tunnel_add "$@";; tunnel-del) tunnel_del "${2:-}" "${3:-}";;

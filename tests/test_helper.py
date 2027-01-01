@@ -4,6 +4,7 @@ import os
 import pathlib
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -175,7 +176,7 @@ class DiagnoseTests(unittest.TestCase):
 
 class ProtocolTests(unittest.TestCase):
     def test_registry_is_complete(self):
-        self.assertEqual(len(h.TYPES), 25)
+        self.assertEqual(len(h.TYPES), 32)
         self.assertEqual(sum(p["group"] == "emergency" for p in h.PROTOCOLS.values()), 10)
         for p in h.PROTOCOLS.values():
             for key in ("id", "name", "kind", "net", "overhead", "enc", "group", "level", "fit", "limit"):
@@ -266,6 +267,66 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((r["score"], r["parts"][0]["key"]), (40, "loss"))
         s["up"] = False
         self.assertEqual(mon.health(TUNNEL)["score"], 0)
+
+
+class BackhaulTests(unittest.TestCase):
+    ENV = ("ROLE=iran PUBLIC_IP=203.0.113.1 T_PEER_IP=203.0.113.2 T_UDP=21001 T_BHP=27001 T_BHE=28001 T_IF=sgre1 T_PROBE='' "
+           "T_PORTS='3090 2080:443 3000-3002' T_AGENT_TOKEN=$(printf 'ab%.0s' {1..32})\n")
+
+    def shell(self, script):
+        return subprocess.run(["bash", "-c", f"source {ROOT}/sutaw-gre.sh\n{self.ENV}{script}"], env=dict(os.environ, SUTAW_LIB="1"),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_ports_are_listed_one_by_one(self):
+        self.assertEqual(self.shell("bh_ports").stdout.split("\n")[:-1], ["3090 3090", "2080 443", "3000 3000", "3001 3001", "3002 3002"])
+        self.assertNotEqual(self.shell("T_PORTS=all; bh_ports").returncode, 0)
+        self.assertNotEqual(self.shell("T_PORTS='1000-2000'; bh_ports >/dev/null").returncode, 0)
+
+    def test_tune_is_checked(self):
+        for good in ("", "profile=speed", "profile=speed,pool=32,mux_ver=2"):
+            self.assertEqual(self.shell(f"valid_tune '{good}'").returncode, 0, good)
+        for bad in ("pool=0", "pool=999", "profile=fast", "x=1", "pool=1;id", "pool=$(id)", "streambuf=8000000,recvbuf=262144"):
+            self.assertNotEqual(self.shell(f"valid_tune '{bad}'").returncode, 0, bad)
+        self.assertEqual(self.shell("bh_value pool profile=speed; bh_value pool profile=speed,pool=5; bh_value pool ''").stdout.split(), ["16", "5", "8"])
+
+    def test_config_only_holds_what_the_transport_reads(self):
+        tcp = self.shell("T_TYPE=bh-tcp T_TUNE=''; bh_config secret /c").stdout
+        self.assertIn("accept_udp = true", tcp)
+        self.assertNotIn("mux_", tcp)
+        mux = self.shell("T_TYPE=bh-wssmux T_TUNE='profile=light'; bh_config secret /c").stdout
+        for line in ('transport = "wssmux"', "mux_con = 4", 'tls_cert = "/c/leaf.crt"', "skip_optz = true", "web_port = 0",
+                     '"203.0.113.1:2080=127.0.0.1:443"', '"127.0.0.1:27001=127.0.0.1:28001"'):
+            self.assertIn(line, mux)
+        udp = self.shell("T_TYPE=bh-udp T_TUNE='nodelay=1'; bh_config secret /c").stdout
+        self.assertNotIn("nodelay", udp)
+        client = self.shell("ROLE=foreign T_TYPE=bh-tcpmux T_TUNE=''; bh_config secret /c").stdout
+        self.assertIn('remote_addr = "203.0.113.2:21001"', client)
+        self.assertNotIn("ports =", client)
+
+    def test_round_trips_through_a_forwarder(self):
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", 0))
+        port = udp.getsockname()[1]
+        server = h.ProbeServer("127.0.0.1", port, idle=None)
+
+        def echo():
+            try:
+                while True:
+                    data, who = udp.recvfrom(99)
+                    udp.sendto(data, who)
+            except OSError:
+                pass
+        threading.Thread(target=echo, daemon=True).start()
+        try:
+            for proto in ("tcp", "udp"):
+                r = h.echo_stats(("iran", port, proto), 3, 0.01, 1)
+                self.assertEqual(r["loss"], 0, proto)
+                self.assertIsNotNone(r["avg"])
+            self.assertEqual(h.echo_stats(("foreign", port, "tcp"), 3, 0.01, 1)["loss"], 100)
+            self.assertGreater(h.probe_speed("127.0.0.1", "V", 1, port) or 1, 0)
+        finally:
+            server.close()
+            udp.close()
 
 
 if __name__ == "__main__":

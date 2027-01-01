@@ -4,7 +4,7 @@
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="5.11.0"
+VERSION="5.12.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -84,17 +84,29 @@ self_install() {
 ipt() { iptables -w 10 "$@"; }
 
 # Generated from src/protocols.json
-TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp wg-tcp wg-ws wg-h2 wg-grpc wg-ssh wg-ohttp wg-otls wg-phts wg-icmp dns"
-declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP' [wg-tcp]='WireGuard + TCP' [wg-ws]='WireGuard + WebSocket' [wg-h2]='WireGuard + HTTP/2' [wg-grpc]='WireGuard + gRPC' [wg-ssh]='WireGuard + SSH' [wg-ohttp]='WireGuard + HTTP obfs' [wg-otls]='WireGuard + TLS obfs' [wg-phts]='WireGuard + HTTPS poll' [wg-icmp]='WireGuard + ICMP' [dns]='DNS (iodine)')
-declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier' [wg-tcp]='carrier' [wg-ws]='carrier' [wg-h2]='carrier' [wg-grpc]='carrier' [wg-ssh]='carrier' [wg-ohttp]='carrier' [wg-otls]='carrier' [wg-phts]='carrier' [wg-icmp]='carrier' [dns]='dns')
-declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='')
-declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp' [wg-tcp]='tcp' [wg-ws]='tcp' [wg-h2]='tcp' [wg-grpc]='tcp' [wg-ssh]='tcp' [wg-ohttp]='tcp' [wg-otls]='tcp' [wg-phts]='tcp' [wg-icmp]='icmp' [dns]='dns')
-declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100' [wg-tcp]='100' [wg-ws]='100' [wg-h2]='100' [wg-grpc]='100' [wg-ssh]='100' [wg-ohttp]='100' [wg-otls]='100' [wg-phts]='100' [wg-icmp]='100' [dns]='370')
-declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='')
-declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='')
-declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp' [wg-tcp]='tcp' [wg-ws]='ws' [wg-h2]='h2' [wg-grpc]='grpc' [wg-ssh]='ssh' [wg-ohttp]='ohttp' [wg-otls]='otls' [wg-phts]='phts' [wg-icmp]='icmp' [dns]='')
-declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True' [wg-tcp]='True' [wg-ws]='True' [wg-h2]='True' [wg-grpc]='True' [wg-ssh]='True' [wg-ohttp]='True' [wg-otls]='True' [wg-phts]='True' [wg-icmp]='True' [dns]='True')
-declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost' [wg-tcp]='wireguard-tools gost' [wg-ws]='wireguard-tools gost' [wg-h2]='wireguard-tools gost' [wg-grpc]='wireguard-tools gost' [wg-ssh]='wireguard-tools gost' [wg-ohttp]='wireguard-tools gost' [wg-otls]='wireguard-tools gost' [wg-phts]='wireguard-tools gost' [wg-icmp]='wireguard-tools gost' [dns]='iodine')
+TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp wg-tcp wg-ws wg-h2 wg-grpc wg-ssh wg-ohttp wg-otls wg-phts wg-icmp dns bh-tcp bh-tcpmux bh-ws bh-wsmux bh-wss bh-wssmux bh-udp"
+declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP' [wg-tcp]='WireGuard + TCP' [wg-ws]='WireGuard + WebSocket' [wg-h2]='WireGuard + HTTP/2' [wg-grpc]='WireGuard + gRPC' [wg-ssh]='WireGuard + SSH' [wg-ohttp]='WireGuard + HTTP obfs' [wg-otls]='WireGuard + TLS obfs' [wg-phts]='WireGuard + HTTPS poll' [wg-icmp]='WireGuard + ICMP' [dns]='DNS (iodine)' [bh-tcp]='Backhaul TCP' [bh-tcpmux]='Backhaul TCPMUX' [bh-ws]='Backhaul WebSocket' [bh-wsmux]='Backhaul WebSocket Mux' [bh-wss]='Backhaul WebSocket TLS' [bh-wssmux]='Backhaul WebSocket TLS Mux' [bh-udp]='Backhaul UDP')
+declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier' [wg-tcp]='carrier' [wg-ws]='carrier' [wg-h2]='carrier' [wg-grpc]='carrier' [wg-ssh]='carrier' [wg-ohttp]='carrier' [wg-otls]='carrier' [wg-phts]='carrier' [wg-icmp]='carrier' [dns]='dns' [bh-tcp]='backhaul' [bh-tcpmux]='backhaul' [bh-ws]='backhaul' [bh-wsmux]='backhaul' [bh-wss]='backhaul' [bh-wssmux]='backhaul' [bh-udp]='backhaul')
+declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp' [wg-tcp]='tcp' [wg-ws]='tcp' [wg-h2]='tcp' [wg-grpc]='tcp' [wg-ssh]='tcp' [wg-ohttp]='tcp' [wg-otls]='tcp' [wg-phts]='tcp' [wg-icmp]='icmp' [dns]='dns' [bh-tcp]='tcp' [bh-tcpmux]='tcp' [bh-ws]='tcp' [bh-wsmux]='tcp' [bh-wss]='tcp' [bh-wssmux]='tcp' [bh-udp]='udp')
+declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100' [wg-tcp]='100' [wg-ws]='100' [wg-h2]='100' [wg-grpc]='100' [wg-ssh]='100' [wg-ohttp]='100' [wg-otls]='100' [wg-phts]='100' [wg-icmp]='100' [dns]='370' [bh-tcp]='0' [bh-tcpmux]='0' [bh-ws]='0' [bh-wsmux]='0' [bh-wss]='0' [bh-wssmux]='0' [bh-udp]='0')
+declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='' [wg-tcp]='' [wg-ws]='' [wg-h2]='' [wg-grpc]='' [wg-ssh]='' [wg-ohttp]='' [wg-otls]='' [wg-phts]='' [wg-icmp]='' [dns]='' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp' [wg-tcp]='tcp' [wg-ws]='ws' [wg-h2]='h2' [wg-grpc]='grpc' [wg-ssh]='ssh' [wg-ohttp]='ohttp' [wg-otls]='otls' [wg-phts]='phts' [wg-icmp]='icmp' [dns]='' [bh-tcp]='tcp' [bh-tcpmux]='tcpmux' [bh-ws]='ws' [bh-wsmux]='wsmux' [bh-wss]='wss' [bh-wssmux]='wssmux' [bh-udp]='udp')
+declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True' [wg-tcp]='True' [wg-ws]='True' [wg-h2]='True' [wg-grpc]='True' [wg-ssh]='True' [wg-ohttp]='True' [wg-otls]='True' [wg-phts]='True' [wg-icmp]='True' [dns]='True' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost' [wg-tcp]='wireguard-tools gost' [wg-ws]='wireguard-tools gost' [wg-h2]='wireguard-tools gost' [wg-grpc]='wireguard-tools gost' [wg-ssh]='wireguard-tools gost' [wg-ohttp]='wireguard-tools gost' [wg-otls]='wireguard-tools gost' [wg-phts]='wireguard-tools gost' [wg-icmp]='wireguard-tools gost' [dns]='iodine' [bh-tcp]='' [bh-tcpmux]='' [bh-ws]='' [bh-wsmux]='' [bh-wss]='' [bh-wssmux]='' [bh-udp]='')
+
+# Generated from src/backhaul.json
+BH_KEYS="pool aggressive retry dial keepalive nodelay heartbeat channel mux_con mux_ver frame recvbuf streambuf"
+declare -A BH_TOML=([pool]='connection_pool' [aggressive]='aggressive_pool' [retry]='retry_interval' [dial]='dial_timeout' [keepalive]='keepalive_period' [nodelay]='nodelay' [heartbeat]='heartbeat' [channel]='channel_size' [mux_con]='mux_con' [mux_ver]='mux_version' [frame]='mux_framesize' [recvbuf]='mux_recievebuffer' [streambuf]='mux_streambuffer')
+declare -A BH_SIDE=([pool]='client' [aggressive]='client' [retry]='client' [dial]='client' [keepalive]='both' [nodelay]='both' [heartbeat]='server' [channel]='server' [mux_con]='server' [mux_ver]='both' [frame]='both' [recvbuf]='both' [streambuf]='both')
+declare -A BH_MIN=([pool]='1' [aggressive]='0' [retry]='1' [dial]='1' [keepalive]='5' [nodelay]='0' [heartbeat]='5' [channel]='128' [mux_con]='1' [mux_ver]='1' [frame]='4096' [recvbuf]='262144' [streambuf]='4096')
+declare -A BH_MAX=([pool]='128' [aggressive]='1' [retry]='60' [dial]='60' [keepalive]='600' [nodelay]='1' [heartbeat]='300' [channel]='65536' [mux_con]='256' [mux_ver]='2' [frame]='65535' [recvbuf]='33554432' [streambuf]='16777216')
+declare -A BH_DEF=([pool]='8' [aggressive]='0' [retry]='3' [dial]='10' [keepalive]='75' [nodelay]='0' [heartbeat]='40' [channel]='2048' [mux_con]='8' [mux_ver]='1' [frame]='32768' [recvbuf]='4194304' [streambuf]='65536')
+declare -A BH_BOOL=([pool]='' [aggressive]='1' [retry]='' [dial]='' [keepalive]='' [nodelay]='1' [heartbeat]='' [channel]='' [mux_con]='' [mux_ver]='' [frame]='' [recvbuf]='' [streambuf]='')
+declare -A BH_MUX=([pool]='' [aggressive]='' [retry]='' [dial]='' [keepalive]='' [nodelay]='' [heartbeat]='' [channel]='' [mux_con]='1' [mux_ver]='1' [frame]='1' [recvbuf]='1' [streambuf]='1')
+declare -A BH_TCPONLY=([pool]='' [aggressive]='' [retry]='' [dial]='1' [keepalive]='1' [nodelay]='1' [heartbeat]='' [channel]='' [mux_con]='1' [mux_ver]='1' [frame]='1' [recvbuf]='1' [streambuf]='1')
+declare -A BH_PROFILE=([balanced]='' [light]='pool=4 mux_con=4 channel=1024 recvbuf=2097152' [speed]='pool=16 recvbuf=8388608 streambuf=1048576' [concurrency]='pool=24 aggressive=1 mux_con=16 channel=4096' [latency]='pool=16 aggressive=1 recvbuf=8388608 streambuf=2097152')
 
 # ---------------------------------------------------------------- validation
 valid_ip() {
@@ -198,7 +210,7 @@ save_global() {
 save_tunnel() {
     write_kv "$1" "ID=$T_ID" "NAME=$T_NAME" "PEER_IP=$T_PEER_IP" "LOCAL_TUN=$T_LOCAL_TUN" \
         "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN" \
-        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}" "DIAL=${T_DIAL:-}" "DOMAIN=${T_DOMAIN:-}"
+        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}" "DIAL=${T_DIAL:-}" "DOMAIN=${T_DOMAIN:-}" "TUNE=${T_TUNE:-}"
 }
 load_config() {
     parse_kv "$CONFIG" '' ROLE PUBLIC_IP IRAN_IP FOREIGN_IP SSH_PORT EXCLUDE_TCP EXCLUDE_UDP MTU
@@ -221,7 +233,7 @@ migrate_legacy() {
     valid_ip "$IRAN_IP" && valid_ip "$FOREIGN_IP" || die 'Invalid legacy endpoint addresses.'
     if [[ -z $(tunnel_ids) ]]; then
         # TARGET=public keeps v3 behaviour (DNAT to the Foreign public IP) so an old Foreign peer keeps accepting it.
-        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL='' T_DIAL='' T_DOMAIN=''
+        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE=''
         if [[ $ROLE == iran ]]; then T_PEER_IP=$FOREIGN_IP T_LOCAL_TUN=$LEGACY_NET.1 T_PEER_TUN=$LEGACY_NET.2
         else T_PEER_IP=$IRAN_IP T_LOCAL_TUN=$LEGACY_NET.2 T_PEER_TUN=$LEGACY_NET.1; fi
         save_tunnel "$TUN_DIR/1.conf"
@@ -248,7 +260,7 @@ tunnel_ids() {
     done | sort -n
 }
 load_tunnel_file() {
-    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL DOMAIN
+    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL DOMAIN TUNE
 }
 # Ports and ids that both ends derive from the shared inner subnet (10.B.C.0/30).
 tunnel_numbers() {
@@ -259,10 +271,11 @@ tunnel_numbers() {
     T_VNI=$(( o[1]*256 + o[2] ))
     if [[ -n $T_PROBE ]]; then base=$((base+3000)) T_VNI=$((T_VNI+65536)); fi
     T_UDP=${T_PORT:-$(( 21000 + base ))} T_WGPORT=$(( 22000 + base )) T_RELAY=$(( 23000 + base ))
+    T_BHP=$(( 27000 + base )) T_BHE=$(( 28000 + base ))
 }
 load_tunnel() {
     local id=$1
-    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL DOMAIN
+    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL DOMAIN TUNE
     T_ID=$id; T_IF=$TUN_PREFIX$id; T_TARGET=${T_TARGET:-tun}
     [[ -z $T_AGENT_TOKEN ]] || valid_token "$T_AGENT_TOKEN" || die "Tunnel $id: invalid AGENT_TOKEN."
     T_TYPE=${T_TYPE:-gre}
@@ -272,6 +285,7 @@ load_tunnel() {
     ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a tunnel token; run the join command again."
     valid_dial "$T_DIAL" || die "Tunnel $id: invalid DIAL."
     valid_domain "$T_DOMAIN" || die "Tunnel $id: invalid DOMAIN."
+    valid_tune "$T_TUNE" || die "Tunnel $id: invalid TUNE."
     T_MTU=${T_MTU:-auto}; T_ENABLED=${T_ENABLED:-yes}; T_PORTS=${T_PORTS:-all}; T_CREATED=${T_CREATED:-0}
     valid_ip "$T_PEER_IP" && valid_ip "$T_LOCAL_TUN" && valid_ip "$T_PEER_TUN" || die "Tunnel $id: invalid addresses."
     valid_specs "$T_PORTS" && valid_mtu "$T_MTU" && valid_name "$T_NAME" || die "Tunnel $id: invalid ports/MTU/name."
@@ -343,7 +357,7 @@ declare -A GOST_SHA=(
 )
 machine_arch() { case $(uname -m) in x86_64) echo amd64;; aarch64) echo arm64;; *) uname -m;; esac; }
 uses_gost() { [[ ${P_KIND[$1]} == carrier ]]; }
-needs_token() { [[ ${P_KIND[$1]} != kernel ]]; }
+needs_token() { [[ ${P_KIND[$1]} != kernel ]]; }   # every other kind derives its keys from the token
 # The side that opens the connection (only for types with a client and a server).
 is_dialer() { [[ $ROLE == "${T_DIAL:-iran}" ]]; }
 
@@ -562,6 +576,11 @@ up_dns() {
 
 # --- lifecycle
 make_tunnel() {
+    if is_forward "$T_TYPE"; then
+        ! up_backhaul || return 0
+        drop_tunnel "$T_IF" || :
+        return 1
+    fi
     if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr replace "$T_LOCAL_TUN/30" dev "$T_IF" &&
         ip link set dev "$T_IF" up; then
         printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
@@ -583,6 +602,7 @@ drop_tunnel() { # IFACE
 tunnel_outer_rules() {
     local net=${P_NET[$T_TYPE]} dir=--dport
     local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP") match
+    if is_forward "$T_TYPE"; then bh_firewall; return; fi
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
         icmp) ipt -I "$C_INPUT" 1 "${ends[@]}" -p icmp "${tag[@]}" -j ACCEPT; return;;
@@ -609,7 +629,8 @@ accept_outer() { # MATCH...
     fi
 }
 drop_outer_rules() { # IFACE
-    del_rules_matching filter "$C_INPUT" "--comment \"?outer-$1\"? "
+    del_rules_matching filter "$C_INPUT" "--comment \"?(outer|acct)-$1\"? "
+    del_rules_matching mangle "$C_MSS_OUT" "--comment \"?acct-$1\"? "
     if [[ $ROLE == iran ]]; then
         del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1\"? "
         del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1\"? "
@@ -617,6 +638,10 @@ drop_outer_rules() { # IFACE
 }
 tunnel_ok() {
     local link
+    if is_forward "$T_TYPE"; then
+        [[ -f $RUN_DIR/carriers/$T_IF/forward && $(systemctl is-active "$(carrier_unit)" 2>/dev/null) == @(active|activating|reloading) ]]
+        return
+    fi
     link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
     case ${P_KIND[$T_TYPE]} in
         kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_PEER_IP "* ]] || return 1
@@ -642,6 +667,7 @@ type_supported() {
     case ${P_KIND[$1]} in
         openvpn|dns) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
         wireguard|carrier) need=wireguard;;
+        backhaul) need='';;
     esac
     case $need in
         gre|gretap|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
@@ -657,6 +683,7 @@ type_supported() {
     [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
     [[ ${P_DEPS[$1]} != *iodine* ]] || { command -v iodine >/dev/null && command -v iodined >/dev/null; } || return 1
+    ! is_forward "$1" || backhaul_ok || return 1
     ! uses_gost "$1" || gost_ok
 }
 types_json() {
@@ -676,29 +703,31 @@ gost_ok() {
     local want=${GOST_SHA[$(machine_arch)]:-none}
     [[ -x $GOST_BIN && $(sha256sum "$GOST_BIN" | cut -d' ' -f1) == "$want" ]]
 }
-# install_gost [FILE]: from our release page or a local .xz / plain file; only the exact pinned build is accepted.
-install_gost() (
-    arch=$(machine_arch) src=${1:-}
-    [[ -n ${GOST_SHA[$arch]:-} ]] || die "GOST is not available for $arch."
-    gost_ok && exit 0
+# install_pinned NAME BIN URL SHA [FILE]: from our release page or a local .xz / plain file; only the exact pinned build.
+install_pinned() (
+    name=$1 bin=$2 url=$3 sha=$4 src=${5:-} arch=$(machine_arch)
+    [[ -n $sha ]] || die "$name is not available for $arch."
+    [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || exit 0
     command -v xz >/dev/null || apt_install xz-utils || die 'xz-utils could not be installed.'
-    mkdir -p "$LIB_DIR"; tmp=$(mktemp -d "$LIB_DIR/gost.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$LIB_DIR"; tmp=$(mktemp -d "$LIB_DIR/core.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
     if [[ -z $src ]]; then
-        log 'Downloading GOST...'
-        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 240 "$GOST_URL-$arch.xz" -o "$tmp/gost.xz" ||
-            die 'GOST could not be downloaded. Copy its file to this server and run: mdtun carrier-install FILE'
-        src=$tmp/gost.xz
+        log "Downloading $name..."
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 240 "$url-$arch.xz" -o "$tmp/core.xz" ||
+            die "$name could not be downloaded. Copy its file to this server and run: mdtun core-install ${name,,} FILE"
+        src=$tmp/core.xz
     fi
     [[ -f $src ]] || die "No such file: $src"
-    xz -dc "$src" > "$tmp/gost" 2>/dev/null || cp "$src" "$tmp/gost"
-    [[ $(sha256sum "$tmp/gost" | cut -d' ' -f1) == "${GOST_SHA[$arch]}" ]] || die 'GOST checksum does not match; nothing was installed.'
-    chmod 755 "$tmp/gost"; mv -f "$tmp/gost" "$GOST_BIN"
+    xz -dc "$src" > "$tmp/core" 2>/dev/null || cp "$src" "$tmp/core"
+    [[ $(sha256sum "$tmp/core" | cut -d' ' -f1) == "$sha" ]] || die "$name checksum does not match; nothing was installed."
+    chmod 755 "$tmp/core"; mv -f "$tmp/core" "$bin"
 )
+install_gost() { install_pinned GOST "$GOST_BIN" "$GOST_URL" "${GOST_SHA[$(machine_arch)]:-}" "${1:-}"; }
 # Installs what a tunnel type needs and checks that this kernel supports it.
 ensure_type() {
     local t=$1
     valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
     type_supported "$t" && return 0
+    if is_forward "$t" && [[ -z ${BACKHAUL_SHA[$(machine_arch)]:-} ]]; then die "Backhaul is not available for $(machine_arch)."; fi
     type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
     if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
         apt_install wireguard-tools && command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
@@ -712,6 +741,7 @@ ensure_type() {
         systemctl disable --now iodined.service >/dev/null 2>&1 || :
     fi
     if uses_gost "$t"; then install_gost || exit 1; fi
+    if is_forward "$t"; then install_backhaul || exit 1; fi
     type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
 }
 
@@ -751,7 +781,7 @@ probe_up() {
     fi
     cat "$log" >&2; rm -f "$log"
     tunnel_outer_rules
-    ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
+    is_forward "$T_TYPE" || ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
     printf '%s %s %s\n' "$T_IF" "$T_LOCAL_TUN" "$T_PEER_TUN"
 }
 probe_clean() { # ID
@@ -761,6 +791,257 @@ probe_clean() { # ID
     del_rules_matching filter "$C_INPUT" "-i $ifc "
 }
 probe_down() { root; SUTAW_QUIET=1 load_config; lock_runtime; valid_id "${1:-}" && probe_clean "$1"; }
+
+# ---------------------------------------------------------------- Backhaul core (github.com/Musixal/Backhaul, AGPL-3.0)
+# A port forwarder, not a network interface: the Iran server listens on the tunnel's ports and the Foreign server
+# dials in and connects each of them to 127.0.0.1. The bh-* types therefore need an explicit port list and have no
+# tunnel addresses; health and speed are measured through one extra forwarded port that only this server can reach.
+BACKHAUL_VERSION=0.7.2
+BACKHAUL_COMMIT=df7966f8f725837a680ea7b90bd37ea52666c277
+BACKHAUL_BIN=$LIB_DIR/backhaul
+BACKHAUL_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/backhaul-$BACKHAUL_VERSION/backhaul-linux
+BACKHAUL_MAX_PORTS=256
+declare -A BACKHAUL_SHA=([amd64]='00f95b6b64294cf5dfaa00ead0b755dc541aa13bf79fddcacdad6ba831a43078' [arm64]='d8fd9700614e393900d83b5398208eaafd30ee97c4552d49d9e5ba5155b0c92e')
+
+is_forward() { [[ ${P_KIND[$1]:-} == backhaul ]]; }
+backhaul_ok() {
+    local want=${BACKHAUL_SHA[$(machine_arch)]:-none}
+    [[ -x $BACKHAUL_BIN && $(sha256sum "$BACKHAUL_BIN" | cut -d' ' -f1) == "$want" ]]
+}
+install_backhaul() { install_pinned Backhaul "$BACKHAUL_BIN" "$BACKHAUL_URL" "${BACKHAUL_SHA[$(machine_arch)]:-}" "${1:-}"; }
+
+# --- tuning: "profile=NAME,key=value,..." kept in the tunnel's TUNE setting; both ends use the same string
+valid_tune() {
+    local kv k v
+    [[ -z ${1:-} ]] && return 0
+    [[ $1 =~ ^[a-z_]+=[a-z0-9]+(,[a-z_]+=[a-z0-9]+)*$ ]] || return 1
+    for kv in ${1//,/ }; do
+        k=${kv%%=*} v=${kv#*=}
+        if [[ $k == profile ]]; then [[ -n ${BH_PROFILE[$v]+x} ]] || return 1; continue; fi
+        [[ -n ${BH_TOML[$k]:-} && $v =~ ^[0-9]{1,9}$ ]] && (( 10#$v >= BH_MIN[$k] && 10#$v <= BH_MAX[$k] )) || return 1
+    done
+    (( $(bh_value streambuf "$1") <= $(bh_value recvbuf "$1") ))
+}
+# bh_value KEY TUNE: an explicit setting wins over the profile, which wins over Backhaul's own default.
+bh_value() {
+    local kv out=${BH_DEF[$1]} profile=''
+    for kv in ${2//,/ }; do [[ ${kv%%=*} != profile ]] || profile=${kv#*=}; done
+    for kv in ${BH_PROFILE[${profile:-balanced}]:-} ${2//,/ }; do [[ ${kv%%=*} != "$1" ]] || out=${kv#*=}; done
+    printf '%s\n' "$((10#$out))"
+}
+# bh_settings SIDE VIA: the TOML lines that this side and this transport actually read.
+bh_settings() {
+    local k v
+    for k in $BH_KEYS; do
+        [[ ${BH_SIDE[$k]} == both || ${BH_SIDE[$k]} == "$1" ]] || continue
+        [[ -z ${BH_MUX[$k]} || $2 == *mux ]] || continue
+        [[ -z ${BH_TCPONLY[$k]} || $2 != udp ]] || continue
+        v=$(bh_value "$k" "$T_TUNE")
+        if [[ -n ${BH_BOOL[$k]} ]]; then if (( v )); then v=true; else v=false; fi; fi
+        printf '%s = %s\n' "${BH_TOML[$k]}" "$v"
+    done
+}
+
+# --- ports
+# "LISTEN TARGET" for every forwarded port of the loaded tunnel.
+bh_ports() {
+    local s lo hi p n=0
+    [[ $T_PORTS != all ]] || return 1
+    for s in $T_PORTS; do
+        if [[ $s =~ ^([0-9]+):([0-9]+)$ ]]; then printf '%d %d\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))"; n=$((n+1))
+        else
+            read -r lo hi < <(spec_range "$s")
+            (( hi - lo < BACKHAUL_MAX_PORTS )) || return 1
+            for ((p = lo; p <= hi; p++)); do printf '%d %d\n' "$p" "$p"; n=$((n+1)); done
+        fi
+        (( n <= BACKHAUL_MAX_PORTS )) || return 1
+    done
+}
+# The first wanted port that another program holds. Our own Backhaul processes do not count: a restart frees them.
+bh_busy_port() {
+    local lp tp proto flag
+    while read -r lp tp; do
+        for proto in $(bh_protos "$T_TYPE"); do
+            flag=t; [[ $proto == tcp ]] || flag=u
+            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qv '"backhaul"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
+        done
+    done < <(bh_ports)
+    return 1
+}
+bh_check_ports() {
+    local busy
+    busy=$(bh_busy_port) || return 0
+    die "Port $busy is used by another program on this server, so Backhaul cannot listen on it."
+}
+bh_protos() { case ${P_VIA[$1]} in tcp) echo tcp udp;; udp) echo udp;; *) echo tcp;; esac; }
+bh_token() { derive sutaw-backhaul token | od -An -v -tx1 | tr -d ' \n'; }
+
+# The config file of this end. The Iran end is Backhaul's "server" (it listens), the Foreign end its "client".
+bh_config() { # TOKEN CERT_DIR
+    local via=${P_VIA[$T_TYPE]} side=client lp tp list=''
+    [[ $ROLE == iran ]] && side=server
+    printf '[%s]\n' "$side"
+    if [[ $side == server ]]; then printf 'bind_addr = "%s:%s"\n' "$PUBLIC_IP" "$T_UDP"
+    else printf 'remote_addr = "%s:%s"\n' "$T_PEER_IP" "$T_UDP"; fi
+    printf 'transport = "%s"\ntoken = "%s"\n' "$via" "$1"
+    bh_settings "$side" "$via"
+    # Backhaul would otherwise raise kernel buffers by itself, open a web page on every address and count traffic.
+    printf '%s\n' 'log_level = "info"' 'skip_optz = true' 'sniffer = false' 'web_port = 0'
+    [[ $side == server ]] || return 0
+    [[ $via != tcp ]] || echo 'accept_udp = true'
+    [[ $via != wss* ]] || printf 'tls_cert = "%s"\ntls_key = "%s"\n' "$2/leaf.crt" "$2/leaf.key"
+    if [[ -z $T_PROBE ]]; then
+        while read -r lp tp; do list+="\"$PUBLIC_IP:$lp=127.0.0.1:$tp\", "; done < <(bh_ports)
+    fi
+    printf 'ports = [%s"127.0.0.1:%s=127.0.0.1:%s"]\n' "$list" "$T_BHP" "$T_BHE"
+}
+up_backhaul() {
+    local via=${P_VIA[$T_TYPE]} token lp tp proto
+    backhaul_ok || { warn 'The Backhaul core is not installed.'; return 1; }
+    [[ -n $T_PROBE ]] || bh_ports >/dev/null || { warn "Backhaul needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\"."; return 1; }
+    new_carrier_dir
+    token=$(bh_token)
+    if [[ $ROLE == iran ]]; then
+        # Backhaul exits when any of its ports is taken, so say which one beforehand.
+        for proto in tcp udp; do
+            [[ $proto == tcp || $via == udp ]] || continue
+            ! port_taken "$proto" "$T_UDP" || { warn "Port $T_UDP is used by another program."; return 1; }
+        done
+        if [[ -z $T_PROBE ]]; then
+            while read -r lp tp; do
+                for proto in $(bh_protos "$T_TYPE"); do
+                    ! port_taken "$proto" "$lp" || { warn "Port $lp ($proto) is already used by a program on this server."; return 1; }
+                done
+            done < <(bh_ports)
+        fi
+        [[ $via != wss* ]] || make_certs "$CDIR" server 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
+    fi
+    bh_config "$token" "$CDIR" > "$CDIR/backhaul.toml"
+    {
+        # The Foreign end also answers the health and speed checks that arrive through the tunnel.
+        [[ $ROLE == iran ]] || printf 'python3 -I %q bhecho %s &\n' "$HELPER" "$T_BHE"
+        # Backhaul can log the token it expected; it must not reach the journal.
+        printf 'exec > >(exec sed -u "s/%s/[token]/g") 2>&1\n' "$token"
+        printf 'exec %q -c %q\n' "$BACKHAUL_BIN" "$CDIR/backhaul.toml"
+    } > "$CDIR/run"
+    chmod 600 "$CDIR/run" "$CDIR/backhaul.toml"
+    # How the panel measures this tunnel: the probe port on Iran, and which socket type it speaks.
+    printf '%s %s %s\n' "$ROLE" "$T_BHP" "$([[ $via == udp ]] && echo udp || echo tcp)" > "$CDIR/forward"
+    start_carrier
+}
+bh_firewall() {
+    local net=${P_NET[$T_TYPE]} proto lp tp dir=--dport out=--sport
+    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP")
+    local -a protos=("$net")
+    [[ $net != udp ]] || protos=(tcp udp)
+    if [[ $ROLE != iran ]]; then dir=--sport out=--dport; fi
+    for proto in "${protos[@]}"; do
+        # The tunnel port answers only the peer: the token travels unencrypted on most transports.
+        [[ $ROLE != iran ]] || ipt -I "$C_INPUT" 1 -i "$WAN_IF" -d "$PUBLIC_IP" -p "$proto" --dport "$T_UDP" "${tag[@]}" -j DROP
+        accept_outer "${ends[@]}" -p "$proto" "$dir" "$T_UDP" "${tag[@]}"
+    done
+    if [[ $ROLE == iran && -z $T_PROBE ]]; then
+        while read -r lp tp; do
+            for proto in $(bh_protos "$T_TYPE"); do accept_outer -i "$WAN_IF" -d "$PUBLIC_IP" -p "$proto" --dport "$lp" "${tag[@]}"; done
+        done < <(bh_ports)
+    fi
+    # Rules without a target only count; the panel reads them as this tunnel's traffic. They must come first.
+    for proto in "${protos[@]}"; do
+        ipt -I "$C_INPUT" 1 "${ends[@]}" -p "$proto" "$dir" "$T_UDP" -m comment --comment "acct-$T_IF"
+        ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_PEER_IP" -p "$proto" "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
+    done
+}
+# Up and, on the Foreign end, connected to Iran.
+bh_connected() { [[ -n $(ss -Htn state established "dst $T_PEER_IP and dport = :$T_UDP" 2>/dev/null) ]]; }
+
+# The config this end runs with, token hidden (the panel's export and preview).
+tunnel_config() {
+    valid_id "${1:-}" && [[ -f $TUN_DIR/$1.conf ]] || die 'Unknown tunnel id.'
+    load_tunnel "$1"
+    is_forward "$T_TYPE" || die "${P_NAME[$T_TYPE]} has no Backhaul config."
+    bh_config '[hidden]' "$RUN_DIR/carriers/$T_IF"
+}
+
+# ---------------------------------------------------------------- cores: the programs the tunnel types run on
+core_of() { # TYPE
+    case ${P_KIND[$1]} in
+        kernel) echo kernel;; wireguard) echo wireguard;; openvpn) echo openvpn;; dns) echo iodine;;
+        carrier) echo gost;; backhaul) echo backhaul;;
+    esac
+}
+core_users() { # CORE: ids of enabled tunnels that need it
+    local id
+    for id in $(tunnel_ids); do
+        SUTAW_QUIET=1 load_tunnel "$id"
+        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == gost ) ]] && printf '%s ' "$id"
+    done
+    return 0
+}
+core_rss() { # BINARY_PATH: resident memory of its running processes, bytes
+    local p kb total=0
+    for p in /proc/[0-9]*; do
+        [[ $(readlink "$p/exe" 2>/dev/null) == "$1" ]] || continue
+        kb=$(awk '/^VmRSS:/ {print $2}' "$p/status" 2>/dev/null) || continue
+        total=$((total + ${kb:-0}))
+    done
+    printf '%s\n' "$((total * 1024))"
+}
+core_row() { # ID INSTALLED VERSION INTEGRITY PATH
+    local rss=0 users
+    [[ -z $5 || $2 != true ]] || rss=$(core_rss "$5")
+    users=$(core_users "$1")
+    printf '{"id":"%s","installed":%s,"version":"%s","integrity":"%s","rss":%s,"tunnels":[%s]}' \
+        "$1" "$2" "$(tr -cd 'A-Za-z0-9 .:_+~-' <<< "$3")" "$4" "$rss" "$(tr ' ' '\n' <<< "$users" | grep . | paste -sd, -)"
+}
+pinned_state() { # BIN SHA
+    if [[ ! -x $1 ]]; then echo 'false - -'
+    elif [[ $(sha256sum "$1" | cut -d' ' -f1) == "$2" ]]; then echo 'true pinned verified'
+    else echo 'true unknown mismatch'; fi
+}
+package_row() { # ID COMMAND PACKAGE
+    local path v
+    path=$(command -v "$2" 2>/dev/null) || { core_row "$1" false '' none ''; return; }
+    v=$(dpkg-query -W -f='${Version}' "$3" 2>/dev/null) || v=''
+    core_row "$1" true "$v" package "$(readlink -f "$path")"
+}
+cores_json() {
+    SUTAW_QUIET=1 load_config
+    local ok v integ
+    printf '['
+    core_row kernel true "$(uname -r)" kernel ''
+    printf ,; package_row wireguard wg wireguard-tools
+    printf ,; package_row openvpn openvpn openvpn
+    printf ,; package_row iodine iodined iodine
+    read -r ok v integ < <(pinned_state "$GOST_BIN" "${GOST_SHA[$(machine_arch)]:-}")
+    [[ $v != pinned ]] || v='3 (648a12e)'
+    printf ,; core_row gost "$ok" "$v" "$integ" "$GOST_BIN"
+    read -r ok v integ < <(pinned_state "$BACKHAUL_BIN" "${BACKHAUL_SHA[$(machine_arch)]:-}")
+    [[ $v != pinned ]] || v=$BACKHAUL_VERSION+${BACKHAUL_COMMIT:0:7}
+    printf ,; core_row backhaul "$ok" "$v" "$integ" "$BACKHAUL_BIN"
+    printf ']\n'
+}
+core_install() { # CORE [FILE]
+    local t
+    case $1 in
+        gost) install_gost "${2:-}";;
+        backhaul) install_backhaul "${2:-}";;
+        wireguard|openvpn|iodine)
+            [[ -z ${2:-} ]] || die "$1 comes from the system packages; install it with apt."
+            case $1 in wireguard) t=wireguard;; openvpn) t=openvpn-udp;; iodine) t=dns;; esac
+            ensure_type "$t";;
+        *) die 'Unknown core (gost, backhaul, wireguard, openvpn, iodine).';;
+    esac
+    ok "$1 is ready."
+}
+core_remove() {
+    local bin users
+    SUTAW_QUIET=1 load_config
+    case ${1:-} in gost) bin=$GOST_BIN;; backhaul) bin=$BACKHAUL_BIN;; *) die 'Only the gost and backhaul cores can be removed here.';; esac
+    users=$(core_users "$1")
+    [[ -z $users ]] || die "Tunnel ${users% } still uses $1; change its type first."
+    rm -f "$bin"
+    ok "$1 removed."
+}
 
 # ---------------------------------------------------------------- runtime
 lock_runtime() {
@@ -799,7 +1080,7 @@ cleanup_runtime() {
     done
     for i in "$RUN_DIR"/carriers/*/; do [[ ! -d $i ]] || stop_carrier "$(basename "$i")"; done
     if (( rc == 0 )); then
-        rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu"
+        rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu" "$STATE"/forward-*
         rm -rf "$STATE/tunnels"
     fi
     return "$rc"
@@ -844,6 +1125,13 @@ tunnel_swap() {
     lock_runtime
     load_tunnel "$id"
     [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
+    # Port forwarding and interface tunnels use different rules, and only a full start rebuilds all of them.
+    if is_forward "$T_TYPE" || [[ -f $STATE/forward-$id ]]; then
+        exec 9>&-
+        systemctl restart "$SERVICE" || return 1
+        [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]]
+        return
+    fi
     preflight_global
     probe_clean "$id"
     drop_tunnel "$T_IF" || :
@@ -955,12 +1243,17 @@ apply() {
             printf 'error\n' > "$STATE/tunnels/$id"; continue
         fi
         tunnel_outer_rules
-        tunnel_input_rules
-        tunnel_mss_rules
-        [[ $ROLE == iran ]] && tunnel_iran_rules
+        if is_forward "$T_TYPE"; then
+            touch "$STATE/forward-$id"
+            log "Tunnel $id ($T_NAME): $T_TYPE port forwarding with $T_PEER_IP on port $T_UDP | ports: $T_PORTS"
+        else
+            tunnel_input_rules
+            tunnel_mss_rules
+            [[ $ROLE != iran ]] || tunnel_iran_rules
+            log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
+        fi
         printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
         up=$((up+1))
-        log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
     done
     # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
     [[ $ROLE == iran ]] && ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
@@ -1001,6 +1294,16 @@ local_health() {
 # Per-tunnel ICMP probe; writes "state rtt_ms loss% unix_time" for status/panel.
 probe_tunnel() {
     local out loss rtt state=unreachable
+    if is_forward "$T_TYPE"; then
+        rtt=- loss=100
+        if [[ $ROLE == iran ]]; then
+            read -r rtt loss < <(python3 -I "$HELPER" bhping "$T_BHP" "${1:-3}" "$([[ ${P_VIA[$T_TYPE]} == udp ]] && echo udp || echo tcp)" 2>/dev/null) || :
+            [[ ${rtt:=-} == - ]] || state=reachable
+        elif bh_connected; then state=reachable loss=0
+        fi
+        PROBE="$state $rtt ${loss:-100} $(date +%s)"
+        return
+    fi
     out=$(ping -4 -n -q -I "$T_IF" -c "${1:-3}" -i 0.3 -W 1 "$T_PEER_TUN" 2>/dev/null || :)
     loss=$(sed -n 's/.* \([0-9.]*\)% packet loss.*/\1/p' <<< "$out"); loss=${loss:-100}
     rtt=$(sed -n 's#.*= [0-9.]*/\([0-9.]*\)/.*#\1#p' <<< "$out"); rtt=${rtt:--}
@@ -1037,6 +1340,7 @@ health() {
                 return 0
             fi
         elif ! tunnel_ok; then
+            # A crashing Backhaul process is restarted by systemd; this only covers one that was stopped.
             warn "Tunnel $id is damaged; rebuilding it."
             "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
         else rm -f "$STATE/retried-$id"; fi
@@ -1082,6 +1386,7 @@ probe_mtu() {
     local id=${1:-} lo=576 hi mid best=0
     id=$(pick_tunnel "$id")
     load_tunnel "$id"
+    ! is_forward "$T_TYPE" || die 'Backhaul tunnels have no interface, so there is no tunnel MTU to test.'
     hi=$(cat "/sys/class/net/$T_IF/mtu" 2>/dev/null) || die 'Tunnel is not running.'
     log "Testing DF ping to $T_PEER_TUN over $T_IF; nothing will be changed."
     while (( lo <= hi )); do
@@ -1280,6 +1585,11 @@ check_config() {
         [[ " $nets " != *" ${T_LOCAL_TUN%.*} "* ]] || die "Tunnel $id: inner subnet already used."
         peers+=" $T_PEER_IP"; nets+=" ${T_LOCAL_TUN%.*}"
         [[ $ROLE == iran ]] || continue
+        if is_forward "$T_TYPE"; then
+            bh_ports >/dev/null || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\"."
+            [[ " $SSH_PORT $EXCLUDE_TCP $PANEL_PORT " != *" $T_UDP "* ]] || die "Tunnel $id: tunnel port $T_UDP is reserved (SSH/panel/excluded)."
+            lines+="$T_UDP $T_UDP $id"$'\n'
+        fi
         if [[ $T_PORTS == all ]]; then
             t_all=$((t_all+1))
         else
@@ -1405,10 +1715,11 @@ stage_new_tunnel() {
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
     T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
-    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL='' T_DOMAIN=''
+    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
     validate_stage || die 'Tunnel rejected.'
+    ! is_forward "$T_TYPE" || bh_check_ports
     NEW_ID=$id
 }
 # Validate live tunnels + staged changes (stage/tunnels, stage/remove) without touching the system.
@@ -1440,6 +1751,7 @@ tunnel_set_ports() (
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Ports rejected.'
+    ! is_forward "$T_TYPE" || bh_check_ports
     (( check )) && exit 0
     deploy "$INSTALL_PATH" "$STAGE" >&2
     ok "Tunnel $id ports: $ports"
@@ -1465,7 +1777,7 @@ tunnel_add_managed() (
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
     T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
-    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL='' T_DOMAIN=''
+    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL='' T_DOMAIN='' T_TUNE=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Tunnel rejected.'
     deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -1544,6 +1856,7 @@ tunnel_set() (
             --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
             --dial) valid_dial "${2:-}" || die 'Invalid direction (iran or foreign).'; T_DIAL=${2:-} swap=1; shift 2;;
             --domain) valid_domain "${2:-}" || die 'Invalid domain name.'; T_DOMAIN=${2:-} swap=1; shift 2;;
+            --tune) valid_tune "${2:-}" || die 'Invalid Backhaul settings.'; T_TUNE=${2:-} swap=1; shift 2;;
             --ctrl) valid_ctrl "${2:-}" || die 'Invalid control address.'; T_CTRL=$2; shift 2;;
             --check) check=1; shift;;
             *) die "Unknown option $1";;
@@ -1551,6 +1864,10 @@ tunnel_set() (
     done
     if needs_token "$T_TYPE" && [[ -z $T_AGENT_TOKEN ]]; then die 'This tunnel has no token yet; run its join command on the other server once.'; fi
     (( swap )) && ensure_type "$T_TYPE" >&2
+    if is_forward "$T_TYPE" && [[ $ROLE == iran ]]; then
+        bh_ports >/dev/null || die "${P_NAME[$T_TYPE]} needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\". Set the ports first."
+        (( ! swap )) || bh_check_ports
+    fi
     (( check )) && exit 0
     conf=$TUN_DIR/$id.conf old=$(mktemp)
     cp "$conf" "$old"
@@ -1680,7 +1997,7 @@ join_cmd() (
     fi
     T_ID=$id T_NAME=iran-$id T_PEER_IP=$J_IRAN T_LOCAL_TUN=$J_FTUN T_PEER_TUN=$J_ITUN T_PORTS=$J_PORTS
     T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$J_TOKEN
-    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP} T_DIAL=$J_DIAL T_DOMAIN=''
+    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP} T_DIAL=$J_DIAL T_DOMAIN='' T_TUNE=''
     ensure_type "$T_TYPE"
     save_tunnel "$STAGE/tunnels/$id.conf"
     src=$(source_file)
@@ -1721,7 +2038,7 @@ join_mother() {
     [[ -n $name ]] && valid_name "$name" || name=mother
     SUTAW_QUIET=1 load_tunnel_file "$STAGE/tunnels/$NEW_ID.conf"
     T_LOCAL_TUN=$itun T_PEER_TUN=$ftun T_AGENT_TOKEN=$token T_NAME=$name
-    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP T_DIAL='' T_DOMAIN=''
+    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP T_DIAL='' T_DOMAIN='' T_TUNE=''
     ensure_type "$type"
     save_tunnel "$STAGE/tunnels/$NEW_ID.conf"
     validate_stage || die 'Tunnel rejected.'
@@ -1974,6 +2291,9 @@ Usage: sutaw-gre.sh [command]
   types                        tunnel types and whether this server can run them
   type-install <type>          install what a tunnel type needs
   carrier-install [file]       install GOST (the wg-* carried types), also from a local file
+  core-install <core> [file]   install gost, backhaul, wireguard, openvpn or iodine (gost/backhaul also from a file)
+  core-remove <core>           remove gost or backhaul when no tunnel uses it
+  tunnel-config <id>           show the Backhaul config of a tunnel (token hidden)
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands
@@ -2035,6 +2355,7 @@ SETTINGS = os.path.join(CONF_DIR, "settings.json")
 INVITES = os.path.join(CONF_DIR, "invites.json")
 STATE = os.environ.get("SUTAW_STATE", "/var/lib/sutaw-gre")
 CLI = os.environ.get("SUTAW_CLI", "/usr/local/sbin/sutaw-gre.sh")
+RUN_DIR = os.environ.get("SUTAW_RUN", "/run/sutaw-gre")
 UPDATE_URL = "https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 C_INPUT = "SUTAWG_IN"
 AGENT_PORT = 7420
@@ -2042,6 +2363,11 @@ MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
+def is_forward(ttype):
+    """Backhaul types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
+    return PROTOCOLS.get(ttype, {}).get("kind") == "backhaul"
+
+
 # The delegated domain of a DNS tunnel (the shell checks the same pattern).
 DOMAIN_RE = re.compile(r"([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,24}")
 
@@ -2093,7 +2419,7 @@ def load_tunnels():
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
                     "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
                     "agent_token": t.get("AGENT_TOKEN", ""), "ctrl": t.get("CTRL", ""),
-                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "domain": t.get("DOMAIN", ""), "mtu": t.get("MTU", "") or "auto"})
+                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "domain": t.get("DOMAIN", ""), "tune": t.get("TUNE", ""), "mtu": t.get("MTU", "") or "auto"})
     res.sort(key=lambda x: x["id"])
     return res
 
@@ -2145,7 +2471,54 @@ def read_int(path):
         return None
 
 
+def forward_info(iface):
+    """(role, probe port, "tcp" or "udp") of a port-forwarding (Backhaul) tunnel, else None. Written by the CLI."""
+    try:
+        with open(f"{RUN_DIR}/carriers/{iface}/forward") as f:
+            role, port, proto = f.read().split()
+        return role, int(port), proto
+    except (OSError, ValueError):
+        return None
+
+
+def echo_stats(info, count, interval, timeout):
+    """Round trips through a forwarding tunnel, in the shape of ping_stats. Only the Iran end can send them."""
+    role, port, proto = info
+    times = []
+    if role == "iran":
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM) as s:
+                s.settimeout(max(timeout, 2))
+                s.connect(("127.0.0.1", port))
+                if proto == "tcp":
+                    s.sendall(b"E")
+                # The first exchange also pays for setting the connection up, so it is not counted.
+                for i in range(count + 1):
+                    msg = b"%08d" % i
+                    start = time.monotonic()
+                    s.send(msg)
+                    got = b""
+                    while msg not in got:
+                        b = s.recv(64)
+                        if not b:
+                            raise OSError("closed")
+                        got += b
+                    if i:
+                        times.append((time.monotonic() - start) * 1000)
+                        time.sleep(interval)
+                    s.settimeout(timeout)
+        except OSError:
+            pass
+    avg = sum(times) / len(times) if times else None
+    return {"loss": 100.0 * (count - len(times)) / count, "min": min(times) if times else None, "avg": avg,
+            "max": max(times) if times else None,
+            "jitter": (sum(abs(x - avg) for x in times) / len(times)) if times else None}
+
+
 def ping_stats(target, count=10, interval=0.2, iface=None, timeout=1):
+    forward = forward_info(iface) if iface else None
+    if forward:   # no tunnel address to ping: measured through the tunnel's own probe port
+        return echo_stats(forward, count, interval, timeout)
     cmd = ["ping", "-4", "-n", "-q", "-c", str(count), "-i", str(interval), "-W", str(timeout)]
     if iface:
         cmd += ["-I", iface]
@@ -2163,11 +2536,29 @@ def ping_stats(target, count=10, interval=0.2, iface=None, timeout=1):
 
 def iface_counters(iface):
     base = f"/sys/class/net/{iface}/statistics/"
+    if not os.path.exists(base) and forward_info(iface):
+        return acct_counters(iface)
     return {k: read_int(base + k) for k in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")}
 
 
-def listening_ports():
-    """Ports with a service reachable from outside (loopback-only listeners are left out)."""
+def acct_counters(iface):
+    """Traffic of a forwarding tunnel, from the counting rules on its port (they reset when the tunnel restarts)."""
+    out = {"rx_bytes": 0, "tx_bytes": 0, "rx_packets": 0, "tx_packets": 0}
+    for table, chain, way in (("filter", C_INPUT, "rx"), ("mangle", "SUTAWG_MOUT", "tx")):
+        try:
+            rows = subprocess.run(["iptables", "-w", "10", "-t", table, "-nvxL", chain], capture_output=True, text=True, timeout=20).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        for row in rows.splitlines():
+            if f"/* acct-{iface} */" in row:
+                packets, size = row.split()[:2]
+                out[way + "_packets"] += int(packets)
+                out[way + "_bytes"] += int(size)
+    return out
+
+
+def listening_ports(loopback=False):
+    """Ports with a service reachable from outside. A forwarding tunnel dials 127.0.0.1, so it counts those too."""
     out = {"tcp": set(), "udp": set()}
     for proto in ("tcp", "udp"):
         for fam in ("", "6"):
@@ -2181,7 +2572,7 @@ def listening_ports():
                 addr, port = p[1].split(":")
                 if p[3] != ("0A" if proto == "tcp" else "07"):
                     continue
-                if (not fam and addr.endswith("7F")) or addr == "00000000000000000000000001000000":
+                if not loopback and ((not fam and addr.endswith("7F")) or addr == "00000000000000000000000001000000"):
                     continue
                 out[proto].add(int(port, 16))
     return {k: sorted(v) for k, v in out.items()}
@@ -2214,8 +2605,9 @@ def read_json(path, default):
         return default
 
 
-PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}, {"id": "wg-tcp", "name": "WireGuard + TCP", "kind": "carrier", "via": "tcp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.", "limit": "لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد."}, {"id": "wg-ws", "name": "WireGuard + WebSocket", "kind": "carrier", "via": "ws", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.", "limit": "رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است."}, {"id": "wg-h2", "name": "WireGuard + HTTP/2", "kind": "carrier", "via": "h2", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-grpc", "name": "WireGuard + gRPC", "kind": "carrier", "via": "grpc", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.", "limit": "سربار بیشتری از TLS ساده دارد."}, {"id": "wg-ssh", "name": "WireGuard + SSH", "kind": "carrier", "via": "ssh", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.", "limit": "از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد."}, {"id": "wg-ohttp", "name": "WireGuard + HTTP obfs", "kind": "carrier", "via": "ohttp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.", "limit": "فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد."}, {"id": "wg-otls", "name": "WireGuard + TLS obfs", "kind": "carrier", "via": "otls", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.", "limit": "TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد."}, {"id": "wg-phts", "name": "WireGuard + HTTPS poll", "kind": "carrier", "via": "phts", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.", "limit": "سربار و تاخیر بیشتری دارد."}, {"id": "wg-icmp", "name": "WireGuard + ICMP", "kind": "carrier", "via": "icmp", "net": "icmp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.", "limit": "کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند."}, {"id": "dns", "name": "DNS (iodine)", "kind": "dns", "net": "dns", "overhead": 370, "enc": false, "group": "emergency", "level": "beta", "deps": "iodine", "dial": true, "fit": "آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.", "limit": "بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."}]""")}
+PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}, {"id": "wg-tcp", "name": "WireGuard + TCP", "kind": "carrier", "via": "tcp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ساده‌ترین راه روی TCP با کمترین سربار، وقتی UDP بسته است.", "limit": "لایه‌ی پوشاننده ندارد و فیلتر هوشمند می‌تواند WireGuard را داخل آن تشخیص دهد."}, {"id": "wg-ws", "name": "WireGuard + WebSocket", "kind": "carrier", "via": "ws", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ترافیک وب ساده (HTTP). برای مسیرهایی که فقط وب باز است؛ پورت 80 را امتحان کنید.", "limit": "رمز TLS ندارد، پس محتوای وب‌سوکت قابل بررسی است."}, {"id": "wg-h2", "name": "WireGuard + HTTP/2", "kind": "carrier", "via": "h2", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل HTTP/2 روی TLS؛ شبیه سایت‌های امروزی. پورت 443 را امتحان کنید.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-grpc", "name": "WireGuard + gRPC", "kind": "carrier", "via": "grpc", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "شبیه ارتباط سرویس‌های ابری (gRPC) روی TLS.", "limit": "سربار بیشتری از TLS ساده دارد."}, {"id": "wg-ssh", "name": "WireGuard + SSH", "kind": "carrier", "via": "ssh", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل یک اتصال SSH، که معمولاً برای مدیریت سرورها باز می‌ماند.", "limit": "از TCP ساده کندتر است و پورت SSH خود سرور را نمی‌توان به آن داد."}, {"id": "wg-ohttp", "name": "WireGuard + HTTP obfs", "kind": "carrier", "via": "ohttp", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ابتدای اتصال را شبیه یک درخواست HTTP می‌کند؛ سبک‌تر از وب‌سوکت.", "limit": "فقط ظاهر ساده‌ای دارد و بازرسی عمیق آن را می‌شناسد."}, {"id": "wg-otls", "name": "WireGuard + TLS obfs", "kind": "carrier", "via": "otls", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "ظاهر دست‌دادن TLS بدون گواهی؛ وقتی TLS واقعی مسدود یا دستکاری می‌شود.", "limit": "TLS واقعی نیست و بازرسی دقیق آن را می‌شناسد."}, {"id": "wg-phts", "name": "WireGuard + HTTPS poll", "kind": "carrier", "via": "phts", "net": "tcp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "فقط درخواست‌های معمولی HTTPS، بدون Upgrade؛ وقتی وب‌سوکت و HTTP/2 بسته‌اند.", "limit": "سربار و تاخیر بیشتری دارد."}, {"id": "wg-icmp", "name": "WireGuard + ICMP", "kind": "carrier", "via": "icmp", "net": "icmp", "overhead": 100, "enc": true, "group": "emergency", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "داخل بسته‌های پینگ؛ وقتی TCP و UDP بسته‌اند ولی پینگ می‌رسد.", "limit": "کندتر است و بعضی دیتاسنترها ICMP را محدود می‌کنند."}, {"id": "dns", "name": "DNS (iodine)", "kind": "dns", "net": "dns", "overhead": 370, "enc": false, "group": "emergency", "level": "beta", "deps": "iodine", "dial": true, "fit": "آخرین راه: داده داخل پرس‌وجوی DNS می‌رود. با دامنه‌ای که NS آن سرور خارج است، از DNS داخلی هم رد می‌شود.", "limit": "بسیار کند و بدون رمزنگاری است. پورت 53 سرور شنونده باید آزاد و از بیرون باز باشد."}, {"id": "bh-tcp", "name": "Backhaul TCP", "kind": "backhaul", "via": "tcp", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "پورت‌فوروارد مستقیم با بیشترین سادگی؛ تنها حالت Backhaul که TCP و UDP را با هم می‌برد.", "limit": "رمزنگاری ندارد و TUN/آی‌پی داخلی نمی‌سازد."}, {"id": "bh-tcpmux", "name": "Backhaul TCPMUX", "kind": "backhaul", "via": "tcpmux", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "تعداد زیاد اتصال کوتاه؛ چند Stream روی هر اتصال.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-ws", "name": "Backhaul WebSocket", "kind": "backhaul", "via": "ws", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "وقتی فقط ترافیک شبیه وب رد می‌شود.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-wsmux", "name": "Backhaul WebSocket Mux", "kind": "backhaul", "via": "wsmux", "net": "tcp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket برای اتصال‌های زیاد.", "limit": "فقط TCP. رمزنگاری ندارد."}, {"id": "bh-wss", "name": "Backhaul WebSocket TLS", "kind": "backhaul", "via": "wss", "net": "tcp", "overhead": 0, "enc": true, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket داخل TLS.", "limit": "فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."}, {"id": "bh-wssmux", "name": "Backhaul WebSocket TLS Mux", "kind": "backhaul", "via": "wssmux", "net": "tcp", "overhead": 0, "enc": true, "group": "backhaul", "level": "beta", "deps": "", "fit": "WebSocket داخل TLS برای اتصال‌های زیاد.", "limit": "فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند."}, {"id": "bh-udp", "name": "Backhaul UDP", "kind": "backhaul", "via": "udp", "net": "udp", "overhead": 0, "enc": false, "group": "backhaul", "level": "beta", "deps": "", "fit": "فقط برای سرویس‌های UDP، وقتی مسیر UDP باز است.", "limit": "فقط UDP. رمزنگاری ندارد."}]""")}
 TYPES = tuple(PROTOCOLS)
+BACKHAUL = json.loads(r"""{"params": [{"key": "pool", "toml": "connection_pool", "side": "client", "mux": false, "tcp_only": false, "min": 1, "max": 128, "def": 8, "name": "Connection Pool", "help": "اتصال‌های آماده از سرور خارج. خود Backhaul در شلوغی آن را بیشتر می‌کند."}, {"key": "aggressive", "toml": "aggressive_pool", "side": "client", "mux": false, "tcp_only": false, "min": 0, "max": 1, "def": 0, "bool": true, "name": "Aggressive Pool", "help": "Pool زودتر و بیشتر بزرگ می‌شود."}, {"key": "retry", "toml": "retry_interval", "side": "client", "mux": false, "tcp_only": false, "min": 1, "max": 60, "def": 3, "name": "Retry Interval (ثانیه)", "help": "فاصله‌ی تلاش دوباره برای وصل شدن."}, {"key": "dial", "toml": "dial_timeout", "side": "client", "mux": false, "tcp_only": true, "min": 1, "max": 60, "def": 10, "name": "Dial Timeout (ثانیه)", "help": "مهلت برقراری هر اتصال."}, {"key": "keepalive", "toml": "keepalive_period", "side": "both", "mux": false, "tcp_only": true, "min": 5, "max": 600, "def": 75, "name": "TCP KeepAlive (ثانیه)", "help": "فاصله‌ی بررسی زنده بودن اتصال."}, {"key": "nodelay", "toml": "nodelay", "side": "both", "mux": false, "tcp_only": true, "min": 0, "max": 1, "def": 0, "bool": true, "name": "TCP_NODELAY", "help": "بسته‌های کوچک بدون مکث فرستاده می‌شوند."}, {"key": "heartbeat", "toml": "heartbeat", "side": "server", "mux": false, "tcp_only": false, "min": 5, "max": 300, "def": 40, "name": "Heartbeat (ثانیه)", "help": "ضربان کانال کنترل."}, {"key": "channel", "toml": "channel_size", "side": "server", "mux": false, "tcp_only": false, "min": 128, "max": 65536, "def": 2048, "name": "Channel Size", "help": "اتصال‌هایی که می‌توانند هم‌زمان منتظر بمانند."}, {"key": "mux_con", "toml": "mux_con", "side": "server", "mux": true, "tcp_only": true, "min": 1, "max": 256, "def": 8, "name": "Mux Concurrency", "help": "حداکثر Stream روی هر اتصال. عدد بزرگ یعنی گم شدن یک بسته، Streamهای بیشتری را معطل می‌کند."}, {"key": "mux_ver", "toml": "mux_version", "side": "both", "mux": true, "tcp_only": true, "min": 1, "max": 2, "def": 1, "name": "Mux Version", "help": "نسخه‌ی SMUX."}, {"key": "frame", "toml": "mux_framesize", "side": "both", "mux": true, "tcp_only": true, "min": 4096, "max": 65535, "def": 32768, "name": "Mux Frame Size", "help": "اندازه‌ی هر قاب (بایت)."}, {"key": "recvbuf", "toml": "mux_recievebuffer", "side": "both", "mux": true, "tcp_only": true, "min": 262144, "max": 33554432, "def": 4194304, "name": "Mux Receive Buffer", "help": "حافظه‌ی دریافت هر اتصال (بایت)."}, {"key": "streambuf", "toml": "mux_streambuffer", "side": "both", "mux": true, "tcp_only": true, "min": 4096, "max": 16777216, "def": 65536, "name": "Mux Stream Buffer", "help": "حافظه‌ی هر Stream (بایت). روی مسیر دور، عدد بزرگ‌تر سرعت هر اتصال را بیشتر می‌کند."}], "profiles": [{"id": "balanced", "name": "متعادل", "fit": "مقادیر پیش‌فرض خود Backhaul.", "set": {}}, {"id": "light", "name": "سبک", "fit": "VPS کوچک؛ حافظه و اتصال کمتر.", "set": {"pool": 4, "mux_con": 4, "channel": 1024, "recvbuf": 2097152}}, {"id": "speed", "name": "سرعت بالا", "fit": "سرور قوی و پهنای باند زیاد.", "set": {"pool": 16, "recvbuf": 8388608, "streambuf": 1048576}}, {"id": "concurrency", "name": "کاربر زیاد", "fit": "اتصال هم‌زمان زیاد.", "set": {"pool": 24, "aggressive": 1, "mux_con": 16, "channel": 4096}}, {"id": "latency", "name": "مسیر دور", "fit": "تأخیر زیاد؛ Buffer بزرگ‌تر و حافظه‌ی بیشتر.", "set": {"pool": 16, "aggressive": 1, "recvbuf": 8388608, "streambuf": 2097152}}]}""")
 
 
 # ------------------------------------------------------------------ live test protocol
@@ -2934,7 +3326,8 @@ class Node:
             rc, _, msg = cli_run("probe-up", str(t["id"]), str(req.get("type", "")), timeout=60)
             if rc != 0:
                 raise ValueError(last_error(msg))
-            self.probes[t["id"]] = ProbeServer(probe_net(t)[0])
+            if not is_forward(req.get("type")):   # a forwarding tunnel brings its own
+                self.probes[t["id"]] = ProbeServer(probe_net(t)[0])
             return {}
         if cmd == "probe_down":
             self.probe_down(t)
@@ -3028,10 +3421,10 @@ class Node:
         c = iface_counters(t["iface"])
         test = self.tests.get(t["id"])
         return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types, "installable": self.installable,
-                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"],
+                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"], "tune": t["tune"],
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
-                "listen": listening_ports() if load_global()["role"] == "foreign" else None,
+                "listen": listening_ports(is_forward(t["type"])) if load_global()["role"] == "foreign" else None,
                 "test": {k: v for k, v in test.items() if k != "code"} if test else None}
 
     def reconcile(self, t, want, memo):
@@ -3045,6 +3438,8 @@ class Node:
             args += ["--dial", want["dial"]]
         if "domain" in want and str(want["domain"]) != t["domain"]:
             args += ["--domain", str(want["domain"])]
+        if "tune" in want and str(want["tune"]) != t["tune"]:
+            args += ["--tune", str(want["tune"])]
         if want.get("mtu") and want["mtu"] != t["mtu"]:
             args += ["--mtu", str(want["mtu"])]
         key = json.dumps(args)
@@ -3357,14 +3752,17 @@ def probe_net(t):
 
 
 class ProbeServer:
-    """Counts or sends bytes for the speed test of one probe. Bound to the probe address, which only the peer can reach."""
+    """Counts or sends bytes for the speed test of one probe. Bound to the probe address, which only the peer can reach.
 
-    def __init__(self, addr):
+    A forwarding tunnel runs one for good on its Foreign end (idle=None), where it also echoes the health checks.
+    """
+
+    def __init__(self, addr, port=PROBE_PORT, idle=120):
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind((addr, PROBE_PORT))
-        self.sock.listen(4)
-        self.sock.settimeout(120)
+        self.sock.bind((addr, port))
+        self.sock.listen(32)
+        self.sock.settimeout(idle)
         threading.Thread(target=self.run, daemon=True).start()
 
     def close(self):
@@ -3387,26 +3785,35 @@ class ProbeServer:
         with c:
             try:
                 c.settimeout(20)
-                if c.recv(1) == b"D":
+                kind = c.recv(1)
+                if kind == b"E":
+                    while (b := c.recv(4096)):
+                        c.sendall(b)
+                elif kind == b"D":
                     pump_send(c, 12)
-                else:
+                elif kind == b"U":
                     pump_recv(c, 20)
+                elif kind == b"V":   # the same, for paths that close both ways at once (port forwarding)
+                    pump_recv(c, 20, until=b"\x01")
             except OSError:
                 pass
 
 
-def pump_send(sock, secs):
-    """Send until the time or the byte limit is reached, then wait for the receiver's count."""
+def pump_send(sock, secs, mark=None):
+    """Send until the time or the byte limit is reached; the end is a half-close, or `mark` on a forwarded path."""
     block, sent, end = b"\0" * 65536, 0, time.time() + secs
     while time.time() < end and sent < PROBE_MAX_BYTES:
         sock.sendall(block)
         sent += len(block)
-    sock.shutdown(socket.SHUT_WR)
+    if mark:
+        sock.sendall(mark)
+    else:
+        sock.shutdown(socket.SHUT_WR)
     return sent
 
 
-def pump_recv(sock, secs):
-    """Receive until the other end stops; returns bits per second."""
+def pump_recv(sock, secs, until=None):
+    """Receive until the other end stops (or sends `until`); returns bits per second."""
     got, start, last, end = 0, None, None, time.time() + secs
     while time.time() < end:
         b = sock.recv(262144)
@@ -3415,6 +3822,8 @@ def pump_recv(sock, secs):
         last = time.time()
         start = start or last
         got += len(b)
+        if until and until in b:
+            break
     span = (last - start) if start else 0
     bps = got * 8 / span if span > 0.02 else None
     try:
@@ -3424,9 +3833,22 @@ def pump_recv(sock, secs):
     return bps
 
 
-def probe_speed(addr, kind, secs):
-    """Measured by the receiving end. kind D: other end -> here, U: here -> other end."""
-    with socket.create_connection((addr, PROBE_PORT), timeout=8) as s:
+def echo_server(port):
+    """The Foreign end of a forwarding tunnel: speed tests and echoes on TCP, echoes on UDP. Loopback only."""
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", port))
+    server = ProbeServer("127.0.0.1", port, idle=None)
+    try:
+        while True:
+            data, who = udp.recvfrom(2048)
+            udp.sendto(data, who)
+    finally:
+        server.close()
+
+
+def probe_speed(addr, kind, secs, port=PROBE_PORT):
+    """Measured by the receiving end. kind D: other end -> here, U (V through a forwarder): here -> other end."""
+    with socket.create_connection((addr, port), timeout=8) as s:
         s.settimeout(secs + 15)
         s.sendall(kind.encode())
         if kind == "D":
@@ -3439,7 +3861,7 @@ def probe_speed(addr, kind, secs):
                 got += len(b)
             span = time.time() - start if start else 0
             return got * 8 / span if span > 0.02 else None
-        pump_send(s, secs)
+        pump_send(s, secs, b"\x01" if kind == "V" else None)
         return json.loads(s.recv(200).decode() or "{}").get("bps")
 
 
@@ -3481,6 +3903,20 @@ def system_info():
     return info
 
 
+def forward_connections(t):
+    """Open TCP connections on the forwarded ports of a forwarding tunnel (Iran end)."""
+    ports = set()
+    for spec in ([] if t["ports"] == "all" else t["ports"].split()):
+        m = re.fullmatch(r"(\d+)(?:([-:])(\d+))?", spec)
+        if m:
+            ports.update(range(int(m.group(1)), int(m.group(3)) + 1) if m.group(2) == "-" else [int(m.group(1))])
+    try:
+        rows = subprocess.run(["ss", "-Htn", "state", "established"], capture_output=True, text=True, timeout=10).stdout.splitlines()
+        return sum(int(row.split()[2].rsplit(":", 1)[1]) in ports for row in rows)
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return 0
+
+
 def tunnel_connections(tunnels):
     """Tracked connections per tunnel id, or None when the kernel does not list them. These are connections, not users."""
     if not os.path.exists("/proc/net/nf_conntrack"):
@@ -3490,7 +3926,7 @@ def tunnel_connections(tunnels):
         a, b = re.escape(t["local_tun"]), re.escape(t["peer_tun"])
         r = subprocess.run(["grep", "-cE", f"src=({a} dst={b}|{b} dst={a}) ", "/proc/net/nf_conntrack"], capture_output=True, text=True)
         # Our own pings add one or two entries.
-        res[t["id"]] = int(r.stdout.strip() or 0)
+        res[t["id"]] = forward_connections(t) if forward_info(t["iface"]) else int(r.stdout.strip() or 0)
     return res
 
 
@@ -3779,13 +4215,13 @@ def allows(role, need):
 RULES = [(m, re.compile(p), role) for m, p, role in (
     ("POST", r"/api/(logout|me/.*|account)", "viewer"),
     ("DELETE", r"/api/me/.*", "viewer"),
-    ("GET", r"/api/(state|me|protocols|events|history|metrics|health|openapi\.json|server|nodes|tunnels(/.*)?)", "viewer"),
+    ("GET", r"/api/(state|me|protocols|events|history|metrics|health|openapi\.json|server|nodes|cores|tunnels(/.*)?)", "viewer"),
     ("GET", r"/api/(alerts|invites)", "admin"),
     ("GET", r"/api/(audit|users|tokens|backups|backup)(/.*)?", "owner"),
-    ("POST", r"/api/tunnels/\d+/(test|benchmark|benchmark_stop|mtu|type|enable)", "operator"),
+    ("POST", r"/api/tunnels/\d+/(test|benchmark|benchmark_stop|mtu|type|tune|enable)", "operator"),
     ("POST", r"/api/service/restart", "operator"),
     ("POST", r"/api/update/check", "operator"),
-    ("POST", r"/api/(tunnels(/\d+/(ports|settings|update))?|invites|telegram(/test)?|update|alerts(/.*)?)", "admin"),
+    ("POST", r"/api/(cores|tunnels(/\d+/(ports|settings|update))?|invites|telegram(/test)?|update|alerts(/.*)?)", "admin"),
     ("DELETE", r"/api/(tunnels/\d+|invites/\w+|alerts/.*)", "admin"),
 )]
 
@@ -4057,7 +4493,8 @@ class Alerts:
 TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
 # Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
 FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp",
-                  "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns")
+                  "wg-h2", "wg-grpc", "wg-tcp", "wg-ws", "wg-ssh", "wg-phts", "wg-otls", "wg-ohttp", "wg-icmp", "dns",
+                  "bh-tcp", "bh-tcpmux", "bh-wsmux", "bh-wssmux", "bh-ws", "bh-wss", "bh-udp")
 BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
 FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
 DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
@@ -4238,7 +4675,8 @@ class Monitor:
 
     def want(self, tid):
         t = get_tunnel(tid) or {}
-        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", "")}
+        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", ""),
+                "tune": t.get("tune", "")}
 
     # --- sampling
     def st(self, tid):
@@ -4336,6 +4774,9 @@ class Monitor:
                 why = f" خطای نود: {a['error']}" if a.get("error") else ""
                 return res("type_mismatch", "نوع تانل در دو سرور یکی نیست",
                            f"این سرور {TYPE_NAMES[t['type']]} و سرور {there} {TYPE_NAMES.get(a.get('type'), '?')} است؛ نود باید خودکار هماهنگ شود.{why}")
+            if a and is_forward(t["type"]):
+                return res("forward_blocked", f"داده‌ای بین {there} و {here} روی {proto} رد نمی‌شود",
+                           f"سرور {there} باید به پورت {udp_port(t)} سرور {here} وصل شود. یا این پورت در مسیر فیلتر است، یا فایروال دیتاسنتر آن را بسته است.")
             if a:
                 # Both ends keep sending; each end's receive counter shows which direction gets through.
                 before = iface_counters(t["iface"])
@@ -4433,6 +4874,8 @@ class Monitor:
         iface = f"{PROBE_PREFIX}{tid}"
         r = {"type": ttype, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None, "error": None}
         start = time.time()
+        if is_forward(ttype) and here != "iran":
+            return dict(r, error="Backhaul فقط وقتی پنل روی سرور ایران است")
         try:
             self.node_call(t, "probe_up", 75, type=ttype)
             rc, _, msg = self.panel.cli("probe-up", str(tid), ttype, timeout=75)
@@ -4448,7 +4891,12 @@ class Monitor:
             r.update(ok=p["avg"] is not None, rtt=p["avg"], jitter=p["jitter"], loss=p["loss"])
             if speed_secs and r["ok"]:
                 cpu = cpu_times()
-                a, b = probe_speed(peer, "D", speed_secs), probe_speed(peer, "U", speed_secs)
+                forward = forward_info(iface)
+                to = (peer,) if not forward else ("127.0.0.1",)
+                port = forward[1] if forward else PROBE_PORT
+                a, b = None, None
+                if not forward or forward[2] == "tcp":   # a UDP-only forward has no stream to measure
+                    a, b = (probe_speed(to[0], kind, speed_secs, port) for kind in ("D", "V" if forward else "U"))
                 r["cpu"] = cpu_percent(cpu, cpu_times())
                 # "down" is always Foreign -> Iran, the direction users download in.
                 r["down"], r["up"] = (a, b) if here == "iran" else (b, a)
@@ -4470,6 +4918,11 @@ class Monitor:
         """Backup types to try, best first."""
         cfg, ready = self.settings.tunnel(t["id"]), self.ready_types(t["id"])
         order = [x for x in cfg["order"] if x in PROTOCOLS] or list(FAILOVER_ORDER)
+        if load_global()["role"] != "iran" or t["ports"] == "all":
+            order = [x for x in order if not is_forward(x)]
+        elif not cfg["order"]:
+            # Only bh-tcp keeps forwarding UDP; dropping it is for the user to decide.
+            order = [x for x in order if not is_forward(x) or x == "bh-tcp"]
         if not cfg["order"]:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
@@ -4510,7 +4963,12 @@ class Monitor:
                         r = self.probe(t, ttype)
                         if not r["ok"] or r["loss"] > 30:
                             continue
-                    if self.change_to(t, ttype, "failover", "تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد."):
+                    try:
+                        changed = self.change_to(t, ttype, "failover", "تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد.")
+                    except RuntimeError as e:   # refused here, for example a port that is taken: try the next one
+                        print(f"failover to {ttype}: {e}", file=sys.stderr)
+                        continue
+                    if changed:
                         s["rounds"], s["next_back"], s["back_ok"] = 0, time.time() + FAILBACK_EVERY, 0
                         # A first choice that fails again soon after going back must prove itself for longer next time.
                         again = time.time() - cfg.get("back_at", 0) < 6 * 3600
@@ -4678,6 +5136,36 @@ class Monitor:
         self.background("bench", t, go)
         return job
 
+    def apply_tune(self, t, tune):
+        """New Backhaul settings on both ends; the old ones come back when the tunnel no longer answers."""
+        s, tid = self.st(t["id"]), t["id"]
+        if not is_forward(t["type"]):
+            raise ValueError("این تنظیمات فقط برای تانل‌های Backhaul است")
+        if s["busy"] in ("switch", "probe", "bench", "mtu"):
+            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+        was_up, linked = s["up"], self.links.fresh(tid)
+        s["busy"] = "switch"
+        try:
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--tune", tune)
+            if rc != 0:
+                raise ValueError(last_error(msg))
+            if not linked:
+                return False
+            self.links.nudge(tid)
+            end = time.time() + 40
+            while time.time() < end:
+                if ping_stats(t["peer_tun"], count=1, iface=t["iface"])["avg"] is not None:
+                    self.store.event(t, "switch", "info", "تنظیمات Backhaul عوض شد", tune or "پیش‌فرض")
+                    return True
+                time.sleep(2)
+            if was_up:
+                self.panel.cli("tunnel-set", str(tid), "--tune", t["tune"])
+                self.links.nudge(tid)
+                raise ValueError("با تنظیمات تازه تانل جواب نداد؛ تنظیمات قبلی برگشت")
+            return True
+        finally:
+            s["busy"] = None
+
     def switch_type(self, t, ttype, port, dial=None, domain=None):
         """Change requested by the user. With a linked node a switch that does not answer is rolled back."""
         s, tid = self.st(t["id"]), t["id"]
@@ -4691,6 +5179,11 @@ class Monitor:
             raise ValueError(f"کرنل این سرور از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
         if port and not (str(port).isdigit() and 0 < int(port) < 65536):
             raise ValueError("شماره‌ی پورت درست نیست")
+        if is_forward(ttype):
+            if load_global()["role"] != "iran":
+                raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
+            if t["ports"] == "all":
+                raise ValueError("Backhaul «همه‌ی پورت‌ها» ندارد؛ اول در تنظیمات تانل فهرست پورت‌ها را بنویسید")
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))
@@ -5603,6 +6096,10 @@ API_DOC = (
     ("POST", "tunnels/{id}/ports", "Replace the forwarded ports", {"ports": ("string", "")}),
     ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign"), "domain": ("string", "DNS type only: delegated domain, empty for direct")}),
     ("POST", "tunnels/{id}/test", "Start the full test; read the result with GET", None), ("GET", "tunnels/{id}/test", "State and result of the last test", None),
+    ("POST", "tunnels/{id}/tune", "Change Backhaul settings on both servers", {"tune": ("string", "for example: profile=speed,pool=32; empty for the defaults")}),
+    ("GET", "tunnels/{id}/config", "The Backhaul config this server runs, token hidden", None),
+    ("GET", "cores", "The programs tunnel types run on: version, integrity, memory, tunnels using them", None),
+    ("POST", "cores", "Install or remove a core on this server", {"action": ("string", "install or remove"), "core": ("string", "gost, backhaul, wireguard, openvpn or iodine")}),
     ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
     ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),
     ("GET", "events", "Events. Filters: kind, level, tunnel", None),
@@ -5791,6 +6288,7 @@ class Panel:
         tg = mon.settings.get()["telegram"]
         return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
                                user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
+                "backhaul": BACKHAUL,
                 "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", "") if admin else "", "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
                 "tunnels": out, "invites": inv, "now": int(time.time())}
 
@@ -5847,7 +6345,10 @@ class Panel:
 
         def run():
             try:
-                if role == "iran" and linked:
+                if is_forward(t["type"]):
+                    job["kind"] = "quick"
+                    self.forward_test(t, job)
+                elif role == "iran" and linked:
                     full_from_iran()
                 elif role == "foreign" and self.mon.managed(t) and (linked or self.mon.st(tid)["up"]):
                     full_from_foreign()
@@ -5885,6 +6386,36 @@ class Panel:
                                      capture_output=True).returncode == 0
                 metrics["path_mtu"] = mtu if big else None
                 step("Path MTU", "ok" if big else "warn", f"{mtu} bytes (full size)" if big else f"packets of {mtu} bytes do not pass; use MTU tuning")
+        bad = [x["status"] for x in steps]
+        verdict = "fail" if "fail" in bad else "warn" if "warn" in bad else "ok"
+        if verdict == "fail":
+            job["diag"] = self.mon.diagnose(t)
+        job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
+
+    def forward_test(self, t, job):
+        """A Backhaul tunnel has no tunnel addresses: everything is measured through its own probe port."""
+        steps, metrics = job["steps"], {}
+
+        def step(name, status, detail=""):
+            steps.append({"name": name, "status": status, "detail": detail})
+        info = forward_info(t["iface"])
+        step("Backhaul on this server", "ok" if info else "fail", "running" if info else "not running")
+        pub = ping_stats(t["peer"], count=5)
+        step("Other server (public IP)", "ok" if pub["avg"] is not None else "warn",
+             f"avg {pub['avg']:.1f} ms  loss {pub['loss']:.0f}%" if pub["avg"] is not None else f"{t['peer']} does not answer ping")
+        if info:
+            p = ping_stats(None, count=15, iface=t["iface"])
+            metrics.update(ping_avg=p["avg"], ping_jitter=p["jitter"], ping_loss=p["loss"])
+            step("Round trip through the tunnel", "fail" if p["avg"] is None else "ok" if p["loss"] <= 2 else "warn",
+                 "no answer through the tunnel" if p["avg"] is None else f"avg {p['avg']:.1f} ms  jitter {p['jitter']:.1f} ms  loss {p['loss']:.0f}%")
+            if p["avg"] is not None and info[2] == "tcp":
+                for key, kind, name in (("down", "D", "Download (Foreign to Iran)"), ("up", "V", "Upload (Iran to Foreign)")):
+                    try:
+                        bps = probe_speed("127.0.0.1", kind, 3, info[1])
+                    except (OSError, ValueError):
+                        bps = None
+                    metrics[key] = bps
+                    step(name, "ok" if bps else "warn", f"{bps / 1e6:.1f} Mb/s" if bps else "could not be measured")
         bad = [x["status"] for x in steps]
         verdict = "fail" if "fail" in bad else "warn" if "warn" in bad else "ok"
         if verdict == "fail":
@@ -6131,6 +6662,17 @@ def run_panel():
                 for results in [latest] + [run["results"] for run in past]:
                     rank(results, policy)
                 return self.send_json(200, {"job": job, "latest": latest, "history": past, "policy": policy})
+            if r == "/api/cores":
+                rc, out, msg = panel.cli("cores-json")
+                if rc != 0:
+                    raise ValueError(last_error(msg))
+                return self.send_json(200, {"cores": json.loads(out)})
+            m = re.fullmatch(r"/api/tunnels/(\d+)/config", r)
+            if m:
+                rc, out, msg = panel.cli("tunnel-config", m.group(1))
+                if rc != 0:
+                    raise ValueError(last_error(msg))
+                return self.send_json(200, {"config": out + "\n"})
             if r == "/api/protocols":
                 return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
@@ -6215,6 +6757,8 @@ def run_panel():
                 if self.manage(r, b, ip):
                     return
                 ttype = b.get("type", "gre")
+                if is_forward(ttype) and load_global()["role"] != "iran":
+                    raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
                 if ttype not in TYPES:
                     raise ValueError("invalid tunnel type")
                 if r == "/api/tunnels":
@@ -6241,6 +6785,16 @@ def run_panel():
                     if not t:
                         return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
                     return self.tunnel_action(t, m.group(2), b)
+                if r == "/api/cores":
+                    action, core = b.get("action"), b.get("core")
+                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "wireguard", "openvpn", "iodine"):
+                        raise ValueError("درخواست درست نیست")
+                    rc, _, msg = panel.cli("core-" + action, core, timeout=900)
+                    if rc != 0:
+                        raise ValueError(last_error(msg))
+                    panel.mon.local_types = None
+                    panel.mon.types_here()
+                    return self.send_json(200, {"ok": True})
                 if r == "/api/telegram":
                     return self.save_telegram(b)
                 if r == "/api/telegram/test":
@@ -6392,6 +6946,11 @@ def run_panel():
                 linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"), domain)
                 return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
                                             panel.join_command_for(get_tunnel(tid))})
+            elif action == "tune":
+                tune = str(b.get("tune", ""))
+                if len(tune) > 400 or not re.fullmatch(r"([a-z_]+=[a-z0-9]+(,[a-z_]+=[a-z0-9]+)*)?", tune):
+                    raise ValueError("تنظیمات درست نیست")
+                return self.send_json(200, {"ok": True, "linked": mon.apply_tune(t, tune)})
             elif action == "benchmark":
                 types = [x for x in TYPES if x in (b.get("types") or [])]
                 if not types:
@@ -6665,6 +7224,7 @@ ASSETS = {
   <symbol id="i-events" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></symbol>
   <symbol id="i-usage" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
+  <symbol id="i-cores" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 10h4v4h-4zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7"/></symbol>
@@ -7034,11 +7594,20 @@ details summary{cursor:pointer;color:var(--muted)}details[open] summary{margin-b
   .events li{grid-template-columns:10px minmax(0,1fr)}.events time{grid-column:2}
   .form-row.three{grid-template-columns:minmax(0,1fr)}
   .testline .btn.small{min-height:40px}
+  table.cards,table.cards tbody,table.cards tr,table.cards td{display:block}
+  table.cards thead{display:none}
+  table.cards tr{padding:12px 0;border-bottom:1px solid var(--line)}table.cards tr:last-child{border:0}
+  table.cards td{border:0;padding:3px 0;white-space:normal}
+  table.cards td[data-label]{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+  table.cards td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12.5px}
+  table.cards td.act:empty{display:none}table.cards td .btn{width:100%;min-height:40px;margin-top:6px}
 }
 @media (max-width:1060px){
   .prow{grid-template-columns:38px minmax(0,1fr) 108px;gap:8px 12px;padding:12px 0}.prow .pres{grid-column:1/-1;grid-row:2}.prow .pres:empty{display:none}
   .pres.full{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.pres.full .sbar{grid-column:span 2}.pres.full>small{grid-column:1/-1}
 }
+.field.off{opacity:.55}.grid-fields{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
+pre.code{direction:ltr;text-align:left;margin:0;padding:12px;border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:55vh;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
 """.encode()),
     "app.js": ("application/javascript; charset=utf-8", r"""(function () {
 "use strict";
@@ -7336,7 +7905,7 @@ function historyCard(title, path, withLatency) {
 // ---------------- shared parts
 const STATUS = { online: "سالم", degraded: "دارای اختلال", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر" };
 const P = (id) => S.proto[id] || { id, name: id, net: "", enc: false, group: "kernel", level: "stable", fit: "", limit: "", deps: "", overhead: 0 };
-const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"]];
+const GROUPS = [["kernel", "کرنل", "بیشترین سرعت، بدون رمزنگاری"], ["encrypted", "رمزنگاری‌شده", "داده‌ها در مسیر رمز می‌شوند"], ["carrier", "داخل TLS، وب‌سوکت، QUIC و KCP", "WireGuard که GOST آن را حمل می‌کند"], ["emergency", "اضطراری", "برای وقتی که مسیرهای معمول فیلتر شده‌اند"], ["backhaul", "Backhaul", "پورت‌فوروارد با Multiplexing؛ آی‌پی داخلی و TUN ندارد"]];
 const POLICY = { balanced: "متعادل", speed: "بیشترین سرعت", latency: "کمترین تاخیر", stability: "بیشترین پایداری", secure: "فقط رمزنگاری‌شده" };
 const netLabel = (p) => ({ gre: "IP 47", ipip: "IP 4", udp: "UDP", tcp: "TCP", icmp: "ICMP", dns: "DNS 53" })[p.net] || "";
 const isIran = () => S.state.server.role === "iran";
@@ -7366,8 +7935,10 @@ const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخ�
 const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
   : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
+const isForward = (id) => P(id).kind === "backhaul";
 function route(t) {
-  const iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
+  let iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
+  if (isForward(t.type)) { iran = "پورت‌ها"; out = "127.0.0.1"; }   // no tunnel addresses: the ports are forwarded directly
   return h("div.route." + look(t), null, h("div.end", null, h("b", null, "ایران"), mono(iran)), h("div.wire", null, h("span", null, P(t.type).name)), h("div.end", null, h("b", null, "خارج"), mono(out)));
 }
 // Start the full test of one tunnel and show how it ended, without leaving the list.
@@ -7417,8 +7988,10 @@ function save(name, type, text) {
 const csv = (rows) => "\ufeff" + rows.map((r) => r.map((c) => '"' + String(c == null ? "" : c).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"').join(",")).join("\r\n");
 
 // ---------------- protocol picker
-function support(id, link) {
+function support(id, link, ports) {
   const sv = S.state.server, here = (sv.types || []).includes(id), later = (sv.installable || []).includes(id);
+  if (isForward(id) && !isIran()) return ["no", "فقط وقتی پنل روی سرور ایران است"];
+  if (isForward(id) && ports === "all") return ["no", "فهرست پورت می‌خواهد؛ «همه‌ی پورت‌ها» ندارد"];
   if (sv.types && !here && !later) return ["no", "کرنل این سرور پشتیبانی نمی‌کند"];
   if (link && link.up && link.types) {
     if (!link.types.includes(id) && !(link.installable || []).includes(id)) return ["no", "سرور مقابل پشتیبانی نمی‌کند"];
@@ -7426,19 +7999,20 @@ function support(id, link) {
   }
   return sv.types && !here ? ["install", "نیازهایش خودکار نصب می‌شود"] : ["ok", "آماده"];
 }
-function protoPicker(value, link, onpick) {
+const carries = (p) => p.kind !== "backhaul" || p.via === "tcp" ? "هر دو" : p.via === "udp" ? "فقط UDP" : "فقط TCP";
+function protoPicker(value, link, onpick, ports) {
   const e = h("div.picker"), info = h("div.proto-info");
   e.value = value;
   const draw = () => {
-    const p = P(e.value), s = support(e.value, link);
+    const p = P(e.value), s = support(e.value, link, ports);
     info.replaceChildren(); add(info, [h("h3", null, ltr(p.name), p.level === "beta" ? h("span.badge", null, "آزمایشی") : null), h("p", null, p.fit), h("p.hint", null, p.limit),
-      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", "هر دو"], ["سربار هر بسته", ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
+      h("dl.facts", null, [["انتقال", ltr(netLabel(p))], ["رمزنگاری", p.enc ? "دارد" : "ندارد"], ["عبور TCP و UDP", carries(p)], ["سربار هر بسته", p.kind === "backhaul" ? "بسته به تنظیمات" : ltr("~" + p.overhead + " B")], ["وضعیت", s[1]]].map(([a, b]) => [h("dt", null, a), h("dd", null, b)]))]);
   };
   for (const [g, title, sub] of GROUPS) {
     const list = Object.values(S.proto).filter((p) => p.group === g);
     e.append(h("div.pick-group", null, h("div.pick-title", null, h("b", null, title), h("span", null, sub)), h("div.chips", null, list.map((p) => {
-      const s = support(p.id, link)[0];
-      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link)[1], onclick: () => {
+      const s = support(p.id, link, ports)[0];
+      return h("button.chip", { type: "button", disabled: s === "no", "aria-pressed": String(p.id === value), "data-id": p.id, title: support(p.id, link, ports)[1], onclick: () => {
         e.value = p.id; e.querySelectorAll(".chip").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === p.id))); draw(); if (onpick) onpick(p.id);
       } }, p.enc ? icon("lock") : null, ltr(p.name));
     }))));
@@ -7479,6 +8053,7 @@ function addModal() {
       show([h("label.field", null, h("span", null, "پورت‌هایی که از ایران به خارج می‌روند"), ports), h("p.hint", null, PORT_HINT)], () => {
         const p = normPorts(ports.value);
         if (p !== "all" && !PORTS_RE.test(p)) throw new Error(p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه.");
+        if (p === "all" && isForward(d.type)) throw new Error("Backhaul فهرست پورت می‌خواهد؛ «all» ندارد.");
         d.ports = p; step++; draw();
       });
     } else if (step === 3) {
@@ -7703,12 +8278,12 @@ const Tunnel = {
   },
 
   // --- configuration
-  build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("mtu")))]); },
+  build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("mtu"))), this.box("bh")]); },
   update_config(t) {
     const b = this.boxes, sv = S.state.server, ro = [h("h2", null, "پیکربندی"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
     slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.domain, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
       if (t.node_of_other) return ro;
-      const pick = protoPicker(t.type, t.link, () => sync()), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
+      const pick = protoPicker(t.type, t.link, () => sync(), t.ports), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
       dial.value = t.dial;
       const domain = h("input", { dir: "ltr", value: t.domain || "", placeholder: "t.example.com", autocomplete: "off" });
       const domF = h("label.field", null, h("span", null, "دامنه‌ی DNS (اختیاری)"), domain, h("small.hint", null, "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند."));
@@ -7724,6 +8299,9 @@ const Tunnel = {
       if (t.busy || !can("operator")) ok.disabled = true;
       return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
     });
+    b.bh.classList.toggle("hidden", !isForward(t.type));
+    b.mtu.classList.toggle("hidden", isForward(t.type));
+    if (isForward(t.type) && !b.bh.contains(document.activeElement)) slot(b.bh, [t.type, t.tune, t.busy, t.node_of_other], () => t.node_of_other ? ro : backhaulSettings(t));
     if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : can("admin") ? this.settings(t) : [h("h2", null, "نام و سقف ترافیک"), h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.")]);
     slot(b.mtu, [t.mtu, t.iface_mtu, t.node_of_other, t.status, t.link.version, sv.version], () => [h("h2", null, "اندازه‌ی بسته و نسخه"), h("dl.facts", null, [["MTU فعلی", ltr(t.iface_mtu || "—")], ["تنظیم", t.mtu === "auto" ? "خودکار" : "اندازه‌گیری‌شده"], ["رابط شبکه", mono(t.iface)], ["نسخه‌ی سرور مقابل", ltr(t.link.version || "—")]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
       t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online" || !can("operator"), onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
@@ -7751,7 +8329,7 @@ const Tunnel = {
       const map = Object.fromEntries((t.services || []).map((x) => [x.iran, x]));
       const rows = t.ports === "all" ? [["همه‌ی پورت‌ها", "همان پورت", null]] : t.ports.split(" ").map((p) => [p.split(":")[0], p.split(":")[1] || p, map[parseInt(p, 10)]]);
       return [h("div.card-head", null, h("h2", null, "پورت‌های فوروارد شده"), t.node_of_other || !can("admin") ? null : button("ویرایش پورت‌ها", "", () => this.editPorts(t))), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["پورت روی ایران", "پورت روی خارج", "پروتکل", "سرویس مقصد"].map((x) => h("th", null, x)))),
-        h("tbody", null, rows.map(([a, b, x]) => h("tr", null, h("td", null, t.ports === "all" ? a : mono(a)), h("td", null, t.ports === "all" ? b : mono(b)), h("td", null, ltr("TCP + UDP")), h("td", null, x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "گوش می‌دهد" : "برنامه‌ای گوش نمی‌دهد") : h("span.hint", null, "نامشخص"))))))),
+        h("tbody", null, rows.map(([a, b, x]) => h("tr", null, h("td", null, t.ports === "all" ? a : mono(a)), h("td", null, t.ports === "all" ? b : mono(b)), h("td", null, ltr(!isForward(t.type) || P(t.type).via === "tcp" ? "TCP + UDP" : P(t.type).via === "udp" ? "UDP" : "TCP")), h("td", null, x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "گوش می‌دهد" : "برنامه‌ای گوش نمی‌دهد") : h("span.hint", null, "نامشخص"))))))),
         h("p.hint", null, "پورت SSH، پورت پنل و پورت‌های استثنا هیچ‌وقت فوروارد نمی‌شوند.")];
     });
   },
@@ -7773,7 +8351,7 @@ const Tunnel = {
   // --- failover
   build_failover() { add(this.body, [h("div.cols.wide-left", null, this.box("fo"), this.box("plan"))]); },
   update_failover(t) {
-    const b = this.boxes, ready = Object.keys(S.proto).filter((k) => k !== t.type && support(k, t.link)[0] !== "no");
+    const b = this.boxes, ready = Object.keys(S.proto).filter((k) => k !== t.type && support(k, t.link, t.ports)[0] !== "no");
     if (!b.fo.contains(document.activeElement)) slot(b.fo, [t.settings, t.type, t.node_of_other, ready], () => {
       if (!can("admin")) return h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.");
       if (t.node_of_other) return h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.");
@@ -7861,6 +8439,58 @@ const Tunnel = {
         h("td.n", null, ltr(x.metrics.upload_mbps == null ? "—" : x.metrics.upload_mbps.toFixed(0) + " Mb/s")))))))]);
   }
 };
+
+// ---------------- Backhaul settings of one tunnel (the same string is applied to both ends)
+const parseTune = (s) => Object.fromEntries((s || "").split(",").filter(Boolean).map((x) => x.split("=")));
+function backhaulSettings(t) {
+  const B = S.state.backhaul, via = P(t.type).via, cur = parseTune(t.tune);
+  const why = (p) => p.mux && !via.endsWith("mux") ? "فقط برای ترنسپورت‌های Mux" : p.tcp_only && via === "udp" ? "برای UDP معنی ندارد" : "";
+  const profile = h("select", null, B.profiles.map((x) => h("option", { value: x.id }, x.name)));
+  profile.value = cur.profile || "balanced";
+  const fit = h("small.hint"), preset = () => B.profiles.find((x) => x.id === profile.value);
+  const fields = B.params.map((p) => {
+    const no = why(p), input = p.bool
+      ? h("select", { dir: "ltr" }, h("option", { value: "" }, "پروفایل"), h("option", { value: "1" }, "on"), h("option", { value: "0" }, "off"))
+      : h("input", { dir: "ltr", inputmode: "numeric" });
+    input.value = cur[p.key] == null ? "" : cur[p.key];
+    input.disabled = !!no;
+    return { p, no, input, node: h("label.field" + (no ? ".off" : ""), { title: p.help }, h("span", null, p.name), input, h("small.hint", null, no || p.help)) };
+  });
+  const sync = () => {
+    fit.textContent = preset().fit;
+    for (const f of fields) {
+      const v = preset().set[f.p.key] == null ? f.p.def : preset().set[f.p.key];
+      if (f.p.bool) f.input.options[0].textContent = "پروفایل (" + (v ? "on" : "off") + ")"; else f.input.placeholder = String(v);
+    }
+  };
+  profile.addEventListener("change", sync); sync();
+  const tune = () => {
+    const out = profile.value === "balanced" ? [] : ["profile=" + profile.value];
+    for (const f of fields) {
+      const v = f.input.value.trim();
+      if (f.no || v === "") continue;
+      if (!/^\d+$/.test(v) || +v < f.p.min || +v > f.p.max) throw new Error(f.p.name + ": عددی بین " + f.p.min + " و " + f.p.max);
+      out.push(f.p.key + "=" + v);
+    }
+    return out.join(",");
+  };
+  const apply = button("اعمال روی هر دو سرور", "primary", () => {
+    let value;
+    try { value = tune(); } catch (e) { return toast(e.message, "err"); }
+    confirmBox("تنظیمات Backhaul", t.link.up ? "تانل‌ها چند ثانیه دوباره راه‌اندازی می‌شوند. اگر تانل جواب ندهد، تنظیمات قبلی برمی‌گردد."
+      : "سرور مقابل به پنل وصل نیست؛ تنظیمات آن طرف عوض نمی‌شود و تانل ممکن است قطع شود.", "اعمال", async () => { await api("POST", "tunnels/" + t.id + "/tune", { tune: value }); });
+  });
+  if (t.busy || !can("operator")) apply.disabled = true;
+  const preview = button("فایل کانفیگ این سرور", "", (b) => act(b, async () => {
+    const c = (await api("GET", "tunnels/" + t.id + "/config")).config;
+    openModal("کانفیگ Backhaul (توکن پنهان است)", h("pre.code", { dir: "ltr" }, c), h("div.actions", null, button("کپی", "", () => copyText(c)), button("دانلود", "", () => save("backhaul-" + t.id + ".toml", "text/plain", c))));
+  }));
+  return [h("div.card-head", null, h("h2", null, "تنظیمات Backhaul"), preview),
+    h("label.field", null, h("span", null, "پروفایل"), profile, fit),
+    h("details", null, h("summary", null, "تنظیمات پیشرفته"), h("p.hint", null, "خانه‌ی خالی یعنی مقدار پروفایل. فقط پارامترهایی که این ترنسپورت می‌خواند فعال‌اند."), h("div.grid-fields", null, fields.map((f) => f.node))),
+    h("p.hint", null, "همه‌ی ترنسپورت‌های Backhaul روی TCP یا UDP خام هستند و پروفایل «مسیر پرتلفات» ندارند؛ روی مسیر پرتلفات WireGuard + KCP را تست کنید."),
+    h("div.actions", null, apply)];
+}
 
 // ---------------- topology
 const TOPO_COLOR = { online: "var(--bar-ok)", degraded: "var(--bar-warn)", "no-reply": "var(--bar-bad)", down: "var(--bar-bad)", disabled: "var(--line2)", checking: "var(--line2)", switching: "var(--accent)" };
@@ -8237,12 +8867,53 @@ const CHANNEL = {
 };
 const browser = (a) => { const b = /Edg\//.test(a) ? "Edge" : /Firefox\//.test(a) ? "Firefox" : /Chrome\//.test(a) ? "Chrome" : /Safari\//.test(a) ? "Safari" : a.slice(0, 24) || "?", o = /Android/.test(a) ? "Android" : /iPhone|iPad/.test(a) ? "iOS" : /Windows/.test(a) ? "Windows" : /Mac OS/.test(a) ? "macOS" : /Linux/.test(a) ? "Linux" : ""; return b + (o ? " · " + o : ""); };
 
+// ---------------- the programs the tunnel types run on
+const CORES = {
+  kernel: ["کرنل لینوکس", "GPL-2.0", "https://kernel.org", "پروتکل‌های کرنل"], wireguard: ["WireGuard tools", "GPL-2.0", "https://git.zx2c4.com/wireguard-tools", "WireGuard و انواع wg"],
+  openvpn: ["OpenVPN", "GPL-2.0", "https://github.com/OpenVPN/openvpn", "OpenVPN"], iodine: ["iodine", "ISC", "https://github.com/yarrick/iodine", "DNS"],
+  gost: ["GOST", "MIT", "https://github.com/go-gost/gost", "WireGuard داخل TLS، وب‌سوکت و بقیه"], backhaul: ["Backhaul", "AGPL-3.0", "https://github.com/Musixal/Backhaul", "Backhaul (هفت ترنسپورت)"]
+};
+const INTEGRITY = { verified: ["ok", "SHA-256 تأیید شد"], mismatch: ["bad", "SHA-256 نمی‌خواند"], package: ["", "از مخزن سیستم‌عامل"], kernel: ["", "بخشی از سیستم‌عامل"], none: ["", "—"] };
+
+const Cores = {
+  title: "هسته‌ها",
+  build(root) {
+    this.list = h("section.card", null, h("p.hint", null, "در حال بررسی هسته‌ها…"));
+    add(root, [pageHead("هسته‌ها", button("بررسی دوباره", "", (b) => act(b, () => this.load(), "بررسی شد"))), this.list,
+      h("p.hint", null, "این فهرست مربوط به همین سرور است. نسخه‌ی GOST و Backhaul ثابت است و فقط فایلی با همان SHA-256 پذیرفته می‌شود. نصب بدون اینترنت گیت‌هاب: فایل را روی سرور کپی کنید و ", mono("mdtun core-install backhaul FILE"), " را بزنید."),
+      h("p.hint", null, "Backhaul Premium (UTCPMUX، UWSMUX، TCPTUN، FAKETCPTUN) سورس عمومی ندارد و پشتیبانی نمی‌شود.")]);
+    this.load().catch((e) => { if (this.list) this.list.replaceChildren(h("p.hint", null, "فهرست هسته‌ها خوانده نشد: " + e.message)); });
+  },
+  update() {},
+  destroy() { this.list = null; },
+  async load() {
+    const d = await api("GET", "cores"); if (!this.list) return;
+    const run = (b, action, core, done) => act(b, async () => { await api("POST", "cores", { action, core }); await this.load(); }, done);
+    const titles = ["هسته", "نسخه", "یکپارچگی", "مجوز و سورس", "تانل‌ها", "حافظه", ""];
+    const cell = (i, kind, ...kids) => h("td" + kind, { "data-label": titles[i] }, h("span", null, kids));
+    this.list.replaceChildren(h("div.scroll", null, h("table.cards", null, h("thead", null, h("tr", null, titles.map((x) => h("th", null, x)))),
+      h("tbody", null, d.cores.map((c) => {
+        const [name, license, src, use] = CORES[c.id], [cls, text] = INTEGRITY[c.integrity === "-" ? "none" : c.integrity] || INTEGRITY.none;
+        const own = c.id === "gost" || c.id === "backhaul";
+        const btn = !can("admin") || c.id === "kernel" ? null : !c.installed || c.integrity === "mismatch" ? button("نصب", "small", (b) => run(b, "install", c.id, "نصب شد"))
+          : own && !c.tunnels.length ? button("حذف", "small", () => confirmBox("حذف " + name, "فایل این هسته از این سرور پاک می‌شود؛ هر وقت لازم باشد دوباره نصب می‌شود.", "حذف", async () => { await api("POST", "cores", { action: "remove", core: c.id }); await this.load(); })) : null;
+        return h("tr", null, h("td", null, h("b", null, ltr(name)), h("div.hint", null, use)),
+          cell(1, ".n", c.installed ? ltr(c.version || "—") : h("span.hint", null, "نصب نیست")),
+          cell(2, "", h("span" + (cls ? ".tag-" + cls : ""), null, text)),
+          cell(3, "", ltr(license), " ", h("a", { href: src, target: "_blank", rel: "noreferrer noopener" }, "سورس")),
+          cell(4, ".n", c.tunnels.length ? c.tunnels.map((id) => h("a", { href: "#/t/" + id }, "#" + id, " ")) : "—"),
+          cell(5, ".n", c.rss ? ltr(bytes(c.rss)) : "—"),
+          h("td.act", null, btn));
+      })))));
+  }
+};
+
 // ---------------- shell, routing, polling
-const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, settings: Settings };
-const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "usage", "events"]], ["سیستم", ["settings"]]];
+const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, cores: Cores, settings: Settings };
+const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "usage", "events"]], ["سیستم", ["cores", "settings"]]];
 const link = (v) => h("a", { href: "#/" + (v === "home" ? "" : v), "data-v": v, title: VIEWS[v].title }, icon(v), h("span", null, VIEWS[v].title));
 add($("nav"), MENU.map(([g, vs]) => [h("h4", null, g), vs.map(link)]));
-add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "usage", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
+add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "usage", "cores", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
 
 function crumb(parts) {
   slot($("crumbs"), parts, () => parts.map(([t, href], i) => [i ? h("i", { "aria-hidden": "true" }, "/") : null, href ? h("a", { href }, t) : h("b", null, t)]));
@@ -8259,7 +8930,7 @@ function navigate() {
   crumb([[VIEWS[name].title]]);
   const cur = name === "tunnel" ? "tunnels" : name;
   document.querySelectorAll("#nav a,#tabs a").forEach((a) => { if (a.dataset.v === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-  $("more-btn").classList.toggle("on", ["nodes", "bench", "usage", "settings"].includes(cur));
+  $("more-btn").classList.toggle("on", ["nodes", "bench", "usage", "cores", "settings"].includes(cur));
   if (!keep) scrollTo(0, 0);
   if (S.state) VIEWS[name].update(S.state);
 }
@@ -9399,6 +10070,13 @@ def main(argv):
     if cmd == "redeem-iran":
         redeem_iran(*argv[2:8])
         return
+    if cmd == "bhecho":
+        echo_server(int(argv[2]))
+        return
+    if cmd == "bhping":   # bhping PORT COUNT tcp|udp -> "rtt_ms loss%"
+        r = echo_stats(("iran", int(argv[2]), argv[4]), int(argv[3]), 0.2, 1)
+        print("-" if r["avg"] is None else round(r["avg"], 3), round(r["loss"]))
+        return
     if cmd == "agent":
         run_agent()
         return
@@ -9429,6 +10107,8 @@ main() {
         tunnel-add-managed) shift; tunnel_add_managed "$@";;
         has-agent) has_agent;; ensure-tokens) ensure_tokens;; type-supported) root; type_supported "${2:-}";; types-json) root; types_json;; types) show_types;;
         type-install) root; ensure_type "${2:-}";; carrier-install) root; install_gost "${2:-}"; ok 'GOST is ready.';;
+        core-install) root; core_install "${2:-}" "${3:-}";; core-remove) root; core_remove "${2:-}";; cores-json) root; cores_json;;
+        tunnel-config) root; SUTAW_QUIET=1 load_config; tunnel_config "${2:-}";;
         probe-up) probe_up "${2:-}" "${3:-}";; probe-down) probe_down "${2:-}";; tunnel-rebuild) tunnel_rebuild "${2:-}";;
         tunnel-set) shift; tunnel_set "$@";; tunnel-enable) tunnel_enable "${2:-}" "${3:-}";; restore-dir) restore_dir "${2:-}";;
         tunnel-add) shift; tunnel_add "$@";; tunnel-del) tunnel_del "${2:-}" "${3:-}";;

@@ -158,6 +158,7 @@ class Panel:
         tg = mon.settings.get()["telegram"]
         return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
                                user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
+                "backhaul": BACKHAUL,
                 "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", "") if admin else "", "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
                 "tunnels": out, "invites": inv, "now": int(time.time())}
 
@@ -214,7 +215,10 @@ class Panel:
 
         def run():
             try:
-                if role == "iran" and linked:
+                if is_forward(t["type"]):
+                    job["kind"] = "quick"
+                    self.forward_test(t, job)
+                elif role == "iran" and linked:
                     full_from_iran()
                 elif role == "foreign" and self.mon.managed(t) and (linked or self.mon.st(tid)["up"]):
                     full_from_foreign()
@@ -252,6 +256,36 @@ class Panel:
                                      capture_output=True).returncode == 0
                 metrics["path_mtu"] = mtu if big else None
                 step("Path MTU", "ok" if big else "warn", f"{mtu} bytes (full size)" if big else f"packets of {mtu} bytes do not pass; use MTU tuning")
+        bad = [x["status"] for x in steps]
+        verdict = "fail" if "fail" in bad else "warn" if "warn" in bad else "ok"
+        if verdict == "fail":
+            job["diag"] = self.mon.diagnose(t)
+        job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
+
+    def forward_test(self, t, job):
+        """A Backhaul tunnel has no tunnel addresses: everything is measured through its own probe port."""
+        steps, metrics = job["steps"], {}
+
+        def step(name, status, detail=""):
+            steps.append({"name": name, "status": status, "detail": detail})
+        info = forward_info(t["iface"])
+        step("Backhaul on this server", "ok" if info else "fail", "running" if info else "not running")
+        pub = ping_stats(t["peer"], count=5)
+        step("Other server (public IP)", "ok" if pub["avg"] is not None else "warn",
+             f"avg {pub['avg']:.1f} ms  loss {pub['loss']:.0f}%" if pub["avg"] is not None else f"{t['peer']} does not answer ping")
+        if info:
+            p = ping_stats(None, count=15, iface=t["iface"])
+            metrics.update(ping_avg=p["avg"], ping_jitter=p["jitter"], ping_loss=p["loss"])
+            step("Round trip through the tunnel", "fail" if p["avg"] is None else "ok" if p["loss"] <= 2 else "warn",
+                 "no answer through the tunnel" if p["avg"] is None else f"avg {p['avg']:.1f} ms  jitter {p['jitter']:.1f} ms  loss {p['loss']:.0f}%")
+            if p["avg"] is not None and info[2] == "tcp":
+                for key, kind, name in (("down", "D", "Download (Foreign to Iran)"), ("up", "V", "Upload (Iran to Foreign)")):
+                    try:
+                        bps = probe_speed("127.0.0.1", kind, 3, info[1])
+                    except (OSError, ValueError):
+                        bps = None
+                    metrics[key] = bps
+                    step(name, "ok" if bps else "warn", f"{bps / 1e6:.1f} Mb/s" if bps else "could not be measured")
         bad = [x["status"] for x in steps]
         verdict = "fail" if "fail" in bad else "warn" if "warn" in bad else "ok"
         if verdict == "fail":
@@ -498,6 +532,17 @@ def run_panel():
                 for results in [latest] + [run["results"] for run in past]:
                     rank(results, policy)
                 return self.send_json(200, {"job": job, "latest": latest, "history": past, "policy": policy})
+            if r == "/api/cores":
+                rc, out, msg = panel.cli("cores-json")
+                if rc != 0:
+                    raise ValueError(last_error(msg))
+                return self.send_json(200, {"cores": json.loads(out)})
+            m = re.fullmatch(r"/api/tunnels/(\d+)/config", r)
+            if m:
+                rc, out, msg = panel.cli("tunnel-config", m.group(1))
+                if rc != 0:
+                    raise ValueError(last_error(msg))
+                return self.send_json(200, {"config": out + "\n"})
             if r == "/api/protocols":
                 return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
@@ -582,6 +627,8 @@ def run_panel():
                 if self.manage(r, b, ip):
                     return
                 ttype = b.get("type", "gre")
+                if is_forward(ttype) and load_global()["role"] != "iran":
+                    raise ValueError("Backhaul فقط وقتی پنل روی سرور ایران است")
                 if ttype not in TYPES:
                     raise ValueError("invalid tunnel type")
                 if r == "/api/tunnels":
@@ -608,6 +655,16 @@ def run_panel():
                     if not t:
                         return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
                     return self.tunnel_action(t, m.group(2), b)
+                if r == "/api/cores":
+                    action, core = b.get("action"), b.get("core")
+                    if action not in ("install", "remove") or core not in ("gost", "backhaul", "wireguard", "openvpn", "iodine"):
+                        raise ValueError("درخواست درست نیست")
+                    rc, _, msg = panel.cli("core-" + action, core, timeout=900)
+                    if rc != 0:
+                        raise ValueError(last_error(msg))
+                    panel.mon.local_types = None
+                    panel.mon.types_here()
+                    return self.send_json(200, {"ok": True})
                 if r == "/api/telegram":
                     return self.save_telegram(b)
                 if r == "/api/telegram/test":
@@ -759,6 +816,11 @@ def run_panel():
                 linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"), domain)
                 return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
                                             panel.join_command_for(get_tunnel(tid))})
+            elif action == "tune":
+                tune = str(b.get("tune", ""))
+                if len(tune) > 400 or not re.fullmatch(r"([a-z_]+=[a-z0-9]+(,[a-z_]+=[a-z0-9]+)*)?", tune):
+                    raise ValueError("تنظیمات درست نیست")
+                return self.send_json(200, {"ok": True, "linked": mon.apply_tune(t, tune)})
             elif action == "benchmark":
                 types = [x for x in TYPES if x in (b.get("types") or [])]
                 if not types:

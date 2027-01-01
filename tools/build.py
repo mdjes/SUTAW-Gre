@@ -52,8 +52,27 @@ def protocol_tables():
     return "\n".join(lines) + "\n"
 
 
+def backhaul():
+    return json.loads((SRC / "backhaul.json").read_text(encoding="utf-8"))
+
+
+def backhaul_tables():
+    """src/backhaul.json (tuning parameters and profiles of the bh-* types) as bash arrays."""
+    b = backhaul()
+    keys = " ".join(p["key"] for p in b["params"])
+    lines = ["# Generated from src/backhaul.json", f'BH_KEYS="{keys}"']
+    for var, key in (("TOML", "toml"), ("SIDE", "side"), ("MIN", "min"), ("MAX", "max"), ("DEF", "def")):
+        lines.append(f"declare -A BH_{var}=(" + " ".join(f"[{p['key']}]='{p[key]}'" for p in b["params"]) + ")")
+    for var, key in (("BOOL", "bool"), ("MUX", "mux"), ("TCPONLY", "tcp_only")):
+        lines.append(f"declare -A BH_{var}=(" + " ".join(f"[{p['key']}]='{1 if p.get(key) else ''}'" for p in b["params"]) + ")")
+    lines.append("declare -A BH_PROFILE=(" + " ".join(
+        f"[{p['id']}]='" + " ".join(f"{k}={v}" for k, v in p["set"].items()) + "'" for p in b["profiles"]) + ")")
+    return "\n".join(lines) + "\n"
+
+
 def protocol_dict():
-    return 'PROTOCOLS = {p["id"]: p for p in json.loads(r"""' + json.dumps(protocols(), ensure_ascii=False) + '""")}\nTYPES = tuple(PROTOCOLS)\n'
+    return ('PROTOCOLS = {p["id"]: p for p in json.loads(r"""' + json.dumps(protocols(), ensure_ascii=False) + '""")}\nTYPES = tuple(PROTOCOLS)\n'
+            'BACKHAUL = json.loads(r"""' + json.dumps(backhaul(), ensure_ascii=False) + '""")\n')
 
 
 def helper():
@@ -66,7 +85,7 @@ def build():
     parts = sorted((SRC / "cli").glob("*.sh"))
     body = [p.read_text(encoding="utf-8").rstrip("\n") + "\n" for p in parts]
     heredoc = "emit_helper() {\ncat <<'SUTAW_PY_EOF'\n" + helper() + "SUTAW_PY_EOF\n}\n"
-    return "\n".join(body[:1] + [protocol_tables()] + body[1:-1] + [heredoc, body[-1]])
+    return "\n".join(body[:1] + [protocol_tables(), backhaul_tables()] + body[1:-1] + [heredoc, body[-1]])
 
 
 if __name__ == "__main__":

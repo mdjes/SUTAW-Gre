@@ -186,6 +186,11 @@ check_config() {
         [[ " $nets " != *" ${T_LOCAL_TUN%.*} "* ]] || die "Tunnel $id: inner subnet already used."
         peers+=" $T_PEER_IP"; nets+=" ${T_LOCAL_TUN%.*}"
         [[ $ROLE == iran ]] || continue
+        if is_forward "$T_TYPE"; then
+            bh_ports >/dev/null || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\"."
+            [[ " $SSH_PORT $EXCLUDE_TCP $PANEL_PORT " != *" $T_UDP "* ]] || die "Tunnel $id: tunnel port $T_UDP is reserved (SSH/panel/excluded)."
+            lines+="$T_UDP $T_UDP $id"$'\n'
+        fi
         if [[ $T_PORTS == all ]]; then
             t_all=$((t_all+1))
         else

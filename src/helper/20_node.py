@@ -194,7 +194,8 @@ class Node:
             rc, _, msg = cli_run("probe-up", str(t["id"]), str(req.get("type", "")), timeout=60)
             if rc != 0:
                 raise ValueError(last_error(msg))
-            self.probes[t["id"]] = ProbeServer(probe_net(t)[0])
+            if not is_forward(req.get("type")):   # a forwarding tunnel brings its own
+                self.probes[t["id"]] = ProbeServer(probe_net(t)[0])
             return {}
         if cmd == "probe_down":
             self.probe_down(t)
@@ -288,10 +289,10 @@ class Node:
         c = iface_counters(t["iface"])
         test = self.tests.get(t["id"])
         return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types, "installable": self.installable,
-                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"],
+                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"], "tune": t["tune"],
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
-                "listen": listening_ports() if load_global()["role"] == "foreign" else None,
+                "listen": listening_ports(is_forward(t["type"])) if load_global()["role"] == "foreign" else None,
                 "test": {k: v for k, v in test.items() if k != "code"} if test else None}
 
     def reconcile(self, t, want, memo):
@@ -305,6 +306,8 @@ class Node:
             args += ["--dial", want["dial"]]
         if "domain" in want and str(want["domain"]) != t["domain"]:
             args += ["--domain", str(want["domain"])]
+        if "tune" in want and str(want["tune"]) != t["tune"]:
+            args += ["--tune", str(want["tune"])]
         if want.get("mtu") and want["mtu"] != t["mtu"]:
             args += ["--mtu", str(want["mtu"])]
         key = json.dumps(args)
