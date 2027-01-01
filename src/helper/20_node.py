@@ -112,7 +112,12 @@ def spawn_cli(*args):
 
 
 def supported_types():
-    return [x for x in TYPES if subprocess.run([CLI, "type-supported", x], capture_output=True).returncode == 0]
+    """(usable now, usable after installing packages)"""
+    try:
+        d = json.loads(subprocess.run([CLI, "types-json"], capture_output=True, text=True, timeout=60).stdout)
+        return [x for x in TYPES if x in d["ready"]], [x for x in TYPES if x in d["installable"]]
+    except (ValueError, KeyError, OSError, subprocess.TimeoutExpired):
+        return [], []
 
 
 def run_test_client(code, on_update):
@@ -150,7 +155,10 @@ class Node:
         self.lock = threading.Lock()
         self.threads = {}
         self.tests = {}
-        self.types = supported_types()
+        self.jobs = {}
+        self.probes = {}
+        self.sys, self.sys_at, self.cpu = {}, 0, None
+        self.types, self.installable = supported_types()
 
     def handle(self, t, req):
         cmd = req.get("cmd")
@@ -172,6 +180,19 @@ class Node:
             return {}
         if cmd == "repair":
             self.later("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
+            return {}
+        if cmd == "prepare":
+            self.prepare(t["id"], [x for x in req.get("types") or [] if x in TYPES])
+            return {}
+        if cmd == "probe_up":
+            self.probe_down(t)
+            rc, _, msg = cli_run("probe-up", str(t["id"]), str(req.get("type", "")), timeout=60)
+            if rc != 0:
+                raise ValueError(last_error(msg))
+            self.probes[t["id"]] = ProbeServer(probe_net(t)[0])
+            return {}
+        if cmd == "probe_down":
+            self.probe_down(t)
             return {}
         if cmd == "remove":
             self.later("tunnel-del", str(t["id"]), "--yes")
@@ -203,6 +224,38 @@ class Node:
             cli_run(*args)
         threading.Thread(target=go, daemon=True).start()
 
+    def probe_down(self, t):
+        srv = self.probes.pop(t["id"], None)
+        if srv:
+            srv.close()
+        cli_run("probe-down", str(t["id"]), timeout=60)
+
+    def prepare(self, tid, types):
+        """Install what the given types need. Takes minutes on a slow mirror, so the master follows it in the reports."""
+        job = self.jobs.get(tid)
+        if job and job["state"] == "running":
+            return
+        job = self.jobs[tid] = {"state": "running", "errors": {}}
+
+        def go():
+            for x in types:
+                try:
+                    rc, _, msg = cli_run("type-install", x, timeout=900)
+                    if rc != 0:
+                        job["errors"][x] = last_error(msg)
+                except Exception as e:
+                    job["errors"][x] = str(e)
+            self.types, self.installable = supported_types()
+            job["state"] = "done"
+        threading.Thread(target=go, daemon=True).start()
+
+    def system(self):
+        if time.time() - self.sys_at > 10:
+            now = cpu_times()
+            self.sys = dict(system_info(), cpu=cpu_percent(self.cpu, now))
+            self.cpu, self.sys_at = now, time.time()
+        return self.sys
+
     def run_test(self, tid, code):
         def update(steps, result, error):
             state = "done" if result else "error" if error else "running"
@@ -215,7 +268,8 @@ class Node:
     def report(self, t):
         c = iface_counters(t["iface"])
         test = self.tests.get(t["id"])
-        return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types,
+        return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types, "installable": self.installable,
+                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"],
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
                 "listen": listening_ports() if load_global()["role"] == "foreign" else None,
@@ -228,6 +282,8 @@ class Node:
             args += ["--type", want["type"]]
         if str(want.get("udp_port", "")) != t["udp_port"]:
             args += ["--udp-port", str(want.get("udp_port", ""))]
+        if want.get("dial") in ("iran", "foreign") and want["dial"] != t["dial"]:
+            args += ["--dial", want["dial"]]
         if want.get("mtu") and want["mtu"] != t["mtu"]:
             args += ["--mtu", str(want["mtu"])]
         key = json.dumps(args)

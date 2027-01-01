@@ -17,6 +17,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS counters(tid INT PRIMARY KEY, rx INT, tx INT, created INT);
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, t INT, end INT, tid INT, name TEXT, kind TEXT, level TEXT,
                                               title TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS benches(id INTEGER PRIMARY KEY, t INT, tid INT, data TEXT);
             CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY, t INT, tid INT, verdict TEXT, data TEXT);
         """)
 
@@ -41,7 +42,7 @@ class Store:
         self.run("DELETE FROM tests WHERE id NOT IN (SELECT id FROM tests ORDER BY id DESC LIMIT 200)")
 
     def forget(self, tid):
-        for table in ("minute", "hour", "counters", "tests"):
+        for table in ("minute", "hour", "counters", "tests", "benches"):
             self.run(f"DELETE FROM {table} WHERE tid=?", tid)
         self.run("UPDATE events SET tid=NULL, end=COALESCE(end, ?) WHERE tid=?", int(time.time()), tid)
 
@@ -95,6 +96,18 @@ class Store:
     def add_test(self, tid, result):
         self.run("INSERT INTO tests(t,tid,verdict,data) VALUES(?,?,?,?)", int(time.time()), tid, result.get("verdict"),
                  json.dumps(result.get("metrics") or {}))
+
+    def add_bench(self, tid, results):
+        self.run("INSERT INTO benches(t,tid,data) VALUES(?,?,?)", int(time.time()), tid, json.dumps(results))
+        self.run("DELETE FROM benches WHERE tid=? AND id NOT IN (SELECT id FROM benches WHERE tid=? ORDER BY id DESC LIMIT 20)", tid, tid)
+
+    def benches(self, tid):
+        return [{"t": t, "results": json.loads(d)} for t, d in self.q("SELECT t,data FROM benches WHERE tid=? ORDER BY id DESC LIMIT 20", tid)]
+
+    def usual_rtt(self, tid, now):
+        """Median latency of the last day, used to notice when it rises."""
+        v = [r for (r,) in self.q("SELECT rtt FROM minute WHERE tid=? AND t>=? AND rtt IS NOT NULL", tid, now - 86400)]
+        return statistics.median(v) if len(v) >= 30 else None
 
     def tests(self, tid):
         return [{"t": t, "verdict": v, "metrics": json.loads(d)} for t, v, d in

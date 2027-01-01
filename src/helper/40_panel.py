@@ -12,6 +12,7 @@ class Panel:
         self.fails = {}
         self.lock = threading.Lock()
         self.cli_lock = threading.Lock()
+        self.invite_lock = threading.Lock()  # one code must never register two servers
         self.tests = {}
         self.cert = os.path.join(CONF_DIR, "panel.crt")
         with open(self.cert) as f:
@@ -112,15 +113,17 @@ class Panel:
                 managed=mon.managed(t), node_of_other=bool(t["ctrl"]),
                 join=self.join_command_for(t) if g["role"] == "iran" and mon.managed(t) else None,
                 link={"up": link, "hostname": rep.get("hostname") or legacy.get("hostname"), "version": rep.get("version") or legacy.get("version"),
-                      "types": rep.get("types"), "error": rep.get("error"), "legacy": not link and bool(legacy)},
-                settings={k: cfg[k] for k in ("failover", "quota_gb", "quota_action")}, quota_paused=bool(cfg.get("quota_paused")))
+                      "types": rep.get("types"), "installable": rep.get("installable"), "sys": rep.get("sys"), "error": rep.get("error"), "legacy": not link and bool(legacy)},
+                health=mon.health(t) if t["enabled"] else {"score": None, "parts": []}, conns=(mon.conns or {}).get(t["id"]) if mon.conns is not None else None,
+                busy=s["busy"], primary=cfg["primary"] or t["type"], backups=mon.candidates(t)[:6] if link else [],
+                settings={k: cfg[k] for k in ("failover", "failback", "policy", "order", "degrade_loss", "quota_gb", "quota_action")}, quota_paused=bool(cfg.get("quota_paused")))
             out.append(item)
         inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"), "type": v.get("type", "gre"),
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
                for k, v in sorted(self.load_invites().items(), key=lambda kv: kv[1].get("created", 0))]
         tg = mon.settings.get()["telegram"]
         return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
-                               user=self.user, latest=mon.latest["version"], types=mon.local_types),
+                               user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
                 "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", ""), "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
                 "tunnels": out, "invites": inv, "now": int(time.time())}
 
@@ -319,7 +322,7 @@ def run_panel():
 
         def body(self, limit=65536):
             n = int(self.headers.get("Content-Length") or 0)
-            if n > limit:
+            if not 0 <= n <= limit:
                 raise ValueError("too large")
             self.raw = raw = self.rfile.read(n) if n else b"{}"
             obj = json.loads(raw.decode() or "{}")
@@ -375,6 +378,12 @@ def run_panel():
                 rng = query.get("range") if query.get("range") in ("24h", "7d", "30d") else "24h"
                 tid = int(m.group(1)) if m.group(1) else None
                 return self.send_json(200, dict(panel.mon.store.history(tid, rng), tests=panel.mon.store.tests(tid) if tid else []))
+            m = re.fullmatch(r"/api/tunnels/(\d+)/benchmark", r)
+            if m:
+                tid = int(m.group(1))
+                return self.send_json(200, {"job": panel.mon.benches.get(tid), "history": panel.mon.store.benches(tid)})
+            if r == "/api/protocols":
+                return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
                 return self.send_json(200, {"events": panel.mon.store.events(300)})
             if r == "/api/backup":
@@ -386,11 +395,13 @@ def run_panel():
             path = self.path.split("?", 1)[0]
             try:
                 if path == "/api/redeem":
-                    return self.redeem(ip)
+                    with panel.invite_lock:
+                        return self.redeem(ip)
                 if path == "/api/node/poll":
                     return self.node_poll()
                 if path == "/api/redeem-node":
-                    return self.redeem_node(ip)
+                    with panel.invite_lock:
+                        return self.redeem_node(ip)
                 r = self.route()
                 if r is None:
                     return self.send_error(404)
@@ -497,9 +508,20 @@ def run_panel():
                     mon.node_call(t, "set_ports", ports=ports)
                 rc, _, msg = panel.cli("tunnel-set-ports", str(tid), ports)
             elif action == "type":
-                linked = mon.switch_type(t, b.get("type"), b.get("port") or "")
+                if b.get("dial") not in (None, "iran", "foreign"):
+                    raise ValueError("جهت اتصال درست نیست")
+                linked = mon.switch_type(t, b.get("type"), b.get("port") or "", b.get("dial"))
                 return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
                                             panel.join_command_for(get_tunnel(tid))})
+            elif action == "benchmark":
+                types = [x for x in TYPES if x in (b.get("types") or [])]
+                if not types:
+                    raise ValueError("حداقل یک نوع تانل انتخاب کنید")
+                mon.benchmark(t, types, min(10, max(1, int(b.get("secs") or 3))))
+                rc, msg = 0, ""
+            elif action == "benchmark_stop":
+                (mon.benches.get(tid) or {})["stop"] = True
+                rc, msg = 0, ""
             elif action == "mtu":
                 mon.tune_mtu(t)
                 rc, msg = 0, ""
@@ -512,12 +534,17 @@ def run_panel():
                 quota = float(b.get("quota_gb") or 0)
                 if not 0 <= quota <= 1e6 or b.get("quota_action") not in ("notify", "pause"):
                     raise ValueError("سقف ترافیک درست نیست")
+                order = [x for x in (b.get("order") or []) if x in PROTOCOLS]
+                policy, degrade = b.get("policy", "balanced"), float(b.get("degrade_loss") or 20)
+                if policy not in POLICIES or not 5 <= degrade <= 90:
+                    raise ValueError("تنظیم مسیر پشتیبان درست نیست")
                 name = str(b.get("name", "")).strip()
                 rc, msg = 0, ""
                 if name and name != t["name"]:
                     rc, _, msg = panel.cli("tunnel-set", str(tid), "--name", name)
                 if rc == 0:
-                    mon.settings.set_tunnel(tid, failover=bool(b.get("failover")), quota_gb=quota, quota_action=b["quota_action"], quota_told=None)
+                    mon.settings.set_tunnel(tid, failover=bool(b.get("failover")), failback=bool(b.get("failback", True)), policy=policy,
+                                            order=list(dict.fromkeys(order)), degrade_loss=degrade, quota_gb=quota, quota_action=b["quota_action"], quota_told=None)
             elif action == "update":
                 mon.node_call(t, "update")
                 rc, msg = 0, ""
@@ -677,6 +704,9 @@ def last_error(msg):
     return lines[-1] if lines else ""
 
 
+SYS_KEYS = ("hostname", "version", "cpus", "kernel", "arch", "os", "uptime", "load", "mem_total", "mem_used", "disk", "conntrack", "conntrack_max", "cpu")
+
+
 def clean_report(b):
     """Keep only the expected fields and types of a node report; it is shown in the panel."""
     def text(v, n=80):
@@ -693,7 +723,14 @@ def clean_report(b):
             res = {"verdict": res.get("verdict") if res.get("verdict") in ("ok", "warn", "fail") else "fail", "checks": steps,
                    "metrics": {str(k)[:30]: v for k, v in m.items() if v is None or isinstance(v, (int, float))}, "time": int(time.time())}
         test = {"state": test.get("state"), "steps": steps, "result": res, "error": text(test.get("error"), 300)}
-    return {"version": text(b.get("version"), 20), "hostname": text(b.get("hostname")), "types": [x for x in TYPES if x in (b.get("types") or [])],
+    sysinfo = b.get("sys") if isinstance(b.get("sys"), dict) else {}
+    job = b.get("job") if isinstance(b.get("job"), dict) else None
+    if job:
+        err = job.get("errors") if isinstance(job.get("errors"), dict) else {}
+        job = {"state": "running" if job.get("state") == "running" else "done", "errors": {k: text(v, 300) for k, v in err.items() if k in TYPES}}
+    return {"installable": [x for x in TYPES if x in (b.get("installable") or [])], "job": job,
+            "sys": {k: text(v, 120) if isinstance(v, str) else v for k, v in sysinfo.items() if k in SYS_KEYS and isinstance(v, (str, int, float))},
+            "version": text(b.get("version"), 20), "hostname": text(b.get("hostname")), "types": [x for x in TYPES if x in (b.get("types") or [])],
             "type": b.get("type") if b.get("type") in TYPES else None, "iface": bool(b.get("iface")), "error": text(b.get("error"), 300),
             "counters": {k: c.get(k) if isinstance(c.get(k), int) else None for k in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")},
             "listen": {k: [p for p in (lst.get(k) or [])[:3000] if isinstance(p, int)] for k in ("tcp", "udp")} if lst else None,
