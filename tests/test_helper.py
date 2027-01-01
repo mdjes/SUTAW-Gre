@@ -152,7 +152,7 @@ class LinksTests(unittest.TestCase):
 class DiagnoseTests(unittest.TestCase):
     """The receive counters of both ends decide which direction is blocked."""
 
-    def diagnose(self, reports, local, peer_ping=10.0, here="iran", t=TUNNEL, fresh=True):
+    def diagnose(self, reports, local, peer_ping=10.0, here="iran", t=TUNNEL, fresh=True, full=False):
         mon = h.Monitor(FakePanel())
         mon.links.fresh = lambda tid: fresh
         mon.links.next_report = lambda tid, timeout=10: reports.pop(0) if reports else None
@@ -168,7 +168,8 @@ class DiagnoseTests(unittest.TestCase):
             sleep = staticmethod(lambda s: clock.__setitem__(0, clock[0] + 5))
         real, h.time = h.time, Clock
         try:
-            return mon.diagnose(t)["code"]
+            found = mon.diagnose(t)
+            return found if full else found["code"]
         finally:
             h.time = real
             h.iface_counters, h.ping_stats, h.load_global = saved
@@ -189,6 +190,16 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(self.diagnose([], [1], fresh=False), "peer_silent")
         self.assertEqual(self.diagnose([], [1], fresh=False, peer_ping=None), "no_internet")
 
+    def test_evidence_and_certainty(self):
+        d = self.diagnose([self.rep(5), self.rep(5)], [9, 9, 9], full=True)
+        self.assertEqual(d["sure"], "likely")
+        self.assertTrue(any("0 بسته" in f for f in d["facts"]), d["facts"])
+        self.assertEqual(self.diagnose([], [None], full=True)["sure"], "yes")
+        self.assertEqual(self.diagnose([], [1], fresh=False, full=True)["sure"], "unknown")
+        # A node that stops answering half way leaves the cause open instead of guessing.
+        d = self.diagnose([self.rep(5)], [9, 9, 9], full=True)
+        self.assertEqual((d["code"], d["sure"]), ("unknown", "unknown"))
+
     def test_another_live_tunnel_proves_that_this_server_is_online(self):
         saved, h.load_tunnels = h.load_tunnels, lambda: [TUNNEL, dict(TUNNEL, id=2)]
         init = h.Monitor.__init__
@@ -201,6 +212,55 @@ class DiagnoseTests(unittest.TestCase):
             self.assertEqual(self.diagnose([], [1], fresh=False, peer_ping=None), "peer_unreachable")
         finally:
             h.load_tunnels, h.Monitor.__init__ = saved, init
+
+
+class IncidentTests(unittest.TestCase):
+    def test_evidence_actions_and_the_minutes_around(self):
+        s, now = h.Store(":memory:"), int(time.time())
+        start = now - 3600
+        for i in range(-30, 20):
+            down = 0 <= i < 5
+            s.add_minute(1, start - start % 60 + i * 60, 20, 0 if down else 20, None if down else 80.0, 0 if down else 500, 0 if down else 50)
+        eid = s.event(TUNNEL, "down", "bad", "cut", open_=True)
+        s.run("UPDATE events SET t=?, end=? WHERE id=?", start, start + 300, eid)
+        s.event(TUNNEL, "switch", "info", "not an incident")
+        for text in ("rebuild", "rebuild", "switched"):
+            s.note_incident(eid, action=text)
+        s.note_incident(eid, code="return_blocked", sure="likely", facts=["a"], type="gre")
+        x = s.incident(eid)
+        self.assertEqual([(a["text"], a.get("n", 1)) for a in x["actions"]], [("rebuild", 2), ("switched", 1)])
+        self.assertEqual((x["code"], x["sure"], x["facts"], x["type"]), ("return_blocked", "likely", ["a"], "gre"))
+        self.assertEqual([i["id"] for i in s.incidents()], [eid])
+        around = s.around(1, x["t"], x["end"])
+        self.assertLessEqual(len(around["points"]), 92)
+        self.assertIn(0.0, [p["up"] for p in around["points"]])
+        self.assertIn(100.0, [p["up"] for p in around["points"]])
+        self.assertIsNone(s.around(2, x["t"], x["end"]))
+        for i in range(60):
+            s.note_incident(eid, action=f"step {i}")
+        steps = s.incident(eid)["actions"]
+        self.assertEqual((len(steps), steps[0]["text"], steps[-1]["text"]), (40, "rebuild", "step 59"))
+
+    def test_a_silent_port_is_one_incident_until_it_listens_again(self):
+        panel = FakePanel()
+        mon = h.Monitor(panel)
+        listening = [True]
+        mon.services = lambda t: [{"iran": 2080, "foreign": 443, "up": listening[0]}]
+        saved = h.load_global
+        h.load_global = lambda: {"role": "iran", "public_ip": "45.0.1.2"}
+        try:
+            mon.check_services(TUNNEL)
+            listening[0] = False
+            for _ in range(5):
+                mon.check_services(TUNNEL)
+            found = mon.store.incidents()
+            self.assertEqual([(x["kind"], x["end"], x["port"], x["sure"]) for x in found], [("service", None, 443, "yes")])
+            listening[0] = True
+            mon.check_services(TUNNEL)
+            self.assertIsNotNone(mon.store.incident(found[0]["id"])["end"])
+            self.assertTrue(mon.store.incident(found[0]["id"])["recovery"])
+        finally:
+            h.load_global = saved
 
 
 class ProtocolTests(unittest.TestCase):

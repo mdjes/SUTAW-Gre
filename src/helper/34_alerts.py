@@ -234,7 +234,8 @@ class Alerts:
             self.add("memory", f"حافظه‌ی سرور {mem:.0f}٪ پر است")
         for t in tunnels:
             s, tid = mon.st(t["id"]), t["id"]
-            loss = mon.loss(s) if s["up"] else None
+            # Right after an outage the window still holds its missed pings; that is the outage, not packet loss.
+            loss = mon.loss(s) if s["up"] and time.time() - (s["since"] or 0) >= s["rtt"].maxlen * PING_EVERY else None
             if self.over(("loss", tid), loss, r["loss"]):
                 self.add("loss", f"تانل «{t['name']}»: {loss:.0f}٪ بسته‌ها گم می‌شود", TYPE_NAMES[t["type"]], t)
                 mon.store.event(t, "loss", "warn", f"{loss:.0f}٪ بسته‌ها گم می‌شود", "بیشتر از حدی که در هشدارها تعیین شده است.")

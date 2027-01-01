@@ -17,6 +17,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS counters(tid INT PRIMARY KEY, rx INT, tx INT, created INT);
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, t INT, end INT, tid INT, name TEXT, kind TEXT, level TEXT,
                                               title TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS incidents(eid INTEGER PRIMARY KEY, data TEXT);
             CREATE TABLE IF NOT EXISTS benches(id INTEGER PRIMARY KEY, t INT, tid INT, data TEXT);
             CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, t INT, user TEXT, ip TEXT, action TEXT, status INT);
             CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY, t INT, tid INT, verdict TEXT, data TEXT);
@@ -40,6 +41,7 @@ class Store:
         self.run("DELETE FROM minute WHERE t<?", now - 8 * 86400)
         self.run("DELETE FROM hour WHERE t<?", now - 400 * 86400)
         self.run("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+        self.run("DELETE FROM incidents WHERE eid NOT IN (SELECT id FROM events)")
         self.run("DELETE FROM audit WHERE id NOT IN (SELECT id FROM audit ORDER BY id DESC LIMIT 5000)")
         self.run("DELETE FROM tests WHERE id NOT IN (SELECT id FROM tests ORDER BY id DESC LIMIT 200)")
 
@@ -57,6 +59,54 @@ class Store:
         rows = self.q("SELECT id,t,end,tid,name,kind,level,title,detail FROM events WHERE (? IS NULL OR tid=?) ORDER BY id DESC LIMIT ?",
                       tid, tid, limit)
         return [dict(zip(("id", "t", "end", "tid", "name", "kind", "level", "title", "detail"), r)) for r in rows]
+
+    # --- incidents: what is known about one outage, kept next to its event. A separate table, so an older version ignores it.
+    INCIDENT = ("SELECT e.id,e.t,e.end,e.tid,e.name,e.kind,e.level,e.title,e.detail,i.data FROM events e LEFT JOIN incidents i ON i.eid=e.id "
+                "WHERE (e.kind IN ('down','loss') OR (e.kind='service' AND e.level='warn'))")
+
+    @staticmethod
+    def incident_row(row):
+        r = dict(zip(("id", "t", "end", "tid", "name", "kind", "level", "title", "detail"), row))
+        r.update(json.loads(row[9]) if row[9] else {})
+        return r
+
+    def note_incident(self, eid, action=None, **known):
+        """Add what was found out, or one thing that was done, to the incident of an event."""
+        with self.lock:
+            row = self.db.execute("SELECT data FROM incidents WHERE eid=?", (eid,)).fetchone()
+            data = json.loads(row[0]) if row else {}
+            data.update(known)
+            if action:
+                done = data.setdefault("actions", [])
+                if done and done[-1]["text"] == action:   # a repair is retried every two minutes: counted, not listed again
+                    done[-1].update(last=int(time.time()), n=done[-1].get("n", 1) + 1)
+                else:
+                    done.append({"t": int(time.time()), "text": action})
+                    del done[1:-39]                        # the first step and the latest ones
+            self.db.execute("INSERT OR REPLACE INTO incidents(eid,data) VALUES(?,?)", (eid, json.dumps(data, ensure_ascii=False)))
+
+    def incidents(self, limit=200):
+        return [self.incident_row(r) for r in self.q(self.INCIDENT + " ORDER BY e.t DESC, e.id DESC LIMIT ?", limit)]
+
+    def incident(self, eid):
+        rows = self.q(self.INCIDENT + " AND e.id=?", eid)
+        return self.incident_row(rows[0]) if rows else None
+
+    def around(self, tid, start, end):
+        """The recorded minutes from before an incident to after it, in at most about 90 steps. None when nothing is kept."""
+        now = int(time.time())
+        first, last = start - 20 * 60, min((end or now) + 10 * 60, now)
+        step = 60 * max(1, -(-(last - first) // (90 * 60)))
+        first -= first % step
+        got = {b: v for b, *v in self.q("SELECT (t-?)/?, SUM(n), SUM(ok), AVG(rtt), SUM(rx), SUM(tx) FROM minute WHERE tid=? AND t>=? AND t<=? GROUP BY 1",
+                                        first, step, tid, first, last)}
+        if not got:
+            return None
+        points = []
+        for i in range((last - first) // step + 1):
+            n, ok, rtt, rx, tx = got.get(i) or (None, None, None, None, None)
+            points.append({"t": first + i * step, "up": 100.0 * ok / n if n else None, "rtt": rtt, "rx": rx, "tx": tx})
+        return {"step": step, "points": points}
 
     def add_audit(self, user, ip, action, status):
         self.run("INSERT INTO audit(t,user,ip,action,status) VALUES(?,?,?,?,?)", int(time.time()), user, ip, action, status)

@@ -71,6 +71,7 @@ API_DOC = (
     ("POST", "tunnels/{id}/benchmark", "Compare tunnel types on the real path", {"types": ("array", "tunnel type ids"), "secs": ("integer", "1-10")}),
     ("GET", "tunnels/{id}/benchmark", "Running and past comparisons", None), ("GET", "tunnels/{id}/history", "Traffic and latency. range: 24h, 7d, 30d", None),
     ("GET", "events", "Events. Filters: kind, level, tunnel", None),
+    ("GET", "incidents", "Outages and faults with what was measured and done", None), ("GET", "incidents/{id}", "One incident with the recorded minutes around it", None),
     ("GET", "alerts", "Alert rules and channels, without secrets", None), ("GET", "backups", "Backups on this server (owner)", None), ("POST", "backups", "Make a backup now (owner)", None),
 )
 

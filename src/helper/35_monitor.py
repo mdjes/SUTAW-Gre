@@ -164,6 +164,10 @@ class Monitor:
         self.alerts = Alerts(self)
         # Outages left open by a previous run are closed or reopened by what the pings show now.
         self.open_events = {tid: eid for eid, tid in self.store.q("SELECT id,tid FROM events WHERE end IS NULL AND kind='down'")}
+        self.closed_events = {}   # tid -> (event, time): a repair can still report after the tunnel answered again
+        for x in self.store.incidents(200):   # a port that was still silent before a restart stays the same incident
+            if x["kind"] == "service" and x["end"] is None and x["tid"] is not None and "port" in x:
+                self.st(x["tid"])["svc"][x["port"]] = {"up": False, "bad": 4, "eid": x["id"]}
         self.alerts.told.update(("down", tid) for tid in self.open_events)
 
     # --- node access
@@ -312,8 +316,12 @@ class Monitor:
         self.pool_refresh()
         eid = self.open_events.pop(t["id"], None)
         if eid:
+            self.closed_events[t["id"]] = (eid, time.time())
             start = self.store.q("SELECT t FROM events WHERE id=?", eid)[0][0]
             self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), eid)
+            was = (self.store.incident(eid) or {}).get("type")
+            self.store.note_incident(eid, recovery=f"تانل با تغییر نوع به {TYPE_NAMES[t['type']]} دوباره وصل شد" if was and was != t["type"]
+                                     else "تانل با همان نوع دوباره وصل شد")
             self.alerts.add("up", f"تانل «{t['name']}» دوباره وصل شد", f"مدت قطعی: {fmt_dur(time.time() - start)}\nنوع تانل: {TYPE_NAMES[t['type']]}", t)
         elif not was_known and not self.store.q("SELECT 1 FROM minute WHERE tid=? LIMIT 1", t["id"]):
             self.store.event(t, "up", "ok", "تانل برای اولین بار وصل شد", proto_label(t))
@@ -325,9 +333,21 @@ class Monitor:
         if t["id"] not in self.open_events:
             self.open_events[t["id"]] = self.store.event(t, "down", "bad", "تانل قطع شد", "در حال پیدا کردن علت...", open_=True)
             self.store.run("UPDATE events SET t=? WHERE id=?", int(s["since"]), self.open_events[t["id"]])
+            self.store.note_incident(self.open_events[t["id"]], type=t["type"], peer=t["peer"], via=t.get("via") or "",
+                                     here=load_global()["role"])
             s["announce"] = True
         else:
             s["since"] = self.store.q("SELECT t FROM events WHERE id=?", self.open_events[t["id"]])[0][0]
+
+    def note(self, tid, action):
+        """Record what was done about the outage that is open, or that ended a moment ago."""
+        eid = self.open_events.get(tid)
+        if not eid:
+            eid, at = self.closed_events.get(tid, (None, 0))
+            if time.time() - at > 90:
+                return
+        if eid:
+            self.store.note_incident(eid, action=action)
 
     def pool_refresh(self):
         """A server stopped or started answering: shared ports move at once, without waiting for the health timer."""
@@ -342,25 +362,42 @@ class Monitor:
             d["hint"] += f" این تانل از رله‌ی {t['via']} می‌گذرد: روشن بودن رله و دستور mdtun relay-list روی آن را هم بررسی کنید."
         return d
 
+    @staticmethod
+    def resources():
+        """Load and firewall table of this server at the moment of the outage."""
+        facts = [f"بار پردازنده‌ی این سرور: {os.getloadavg()[0]:.1f} روی {os.cpu_count()} هسته"]
+        used, limit = (read_int("/proc/sys/net/netfilter/" + x) for x in ("nf_conntrack_count", "nf_conntrack_max"))
+        if used is not None and limit:
+            facts.append(f"جدول اتصال‌های فایروال (conntrack) {100 * used / limit:.0f}٪ پر است")
+        return facts
+
     def find_cause(self, t):
         here, there = ("ایران", "خارج") if load_global()["role"] == "iran" else ("خارج", "ایران")
         proto = proto_label(t)
+        facts = self.resources()
 
-        def res(code, title, hint):
-            return {"code": code, "title": title, "hint": hint, "at": int(time.time())}
+        def res(code, title, hint, sure="likely"):
+            # sure: "yes" when the cause itself was observed, "likely" when it is the best reading of what was measured.
+            return {"code": code, "title": title, "hint": hint, "sure": sure, "facts": facts, "at": int(time.time())}
         before = iface_counters(t["iface"])
         if before["rx_packets"] is None:
+            facts.append("رابط تانل روی این سرور وجود ندارد")
             return res("local_down", f"تانل روی همین سرور ({here}) بالا نیست",
-                       "پنل سعی می‌کند آن را دوباره بسازد. اگر درست نشد، سرویس را از تنظیمات ری‌استارت کنید.")
+                       "پنل سعی می‌کند آن را دوباره بسازد. اگر درست نشد، سرویس را از تنظیمات ری‌استارت کنید.", "yes")
+        facts.append("رابط تانل روی این سرور بالا است")
         if self.links.fresh(t["id"]):
+            facts.append(f"سرور {there} روشن است و به پنل گزارش می‌دهد")
             a = self.links.next_report(t["id"])
             if a and not a.get("iface"):
-                return res("node_iface_down", f"تانل روی سرور {there} بالا نیست", "سرور مقابل روشن و به پنل وصل است؛ دستور ساخت دوباره‌ی تانل برایش فرستاده شد.")
+                facts.append(f"سرور {there} گزارش داد رابط تانلش وجود ندارد")
+                return res("node_iface_down", f"تانل روی سرور {there} بالا نیست", "سرور مقابل روشن و به پنل وصل است؛ دستور ساخت دوباره‌ی تانل برایش فرستاده شد.", "yes")
             if a and a.get("type") != t["type"]:
                 why = f" خطای نود: {a['error']}" if a.get("error") else ""
+                facts.append(f"نوع تانل این سرور: {TYPE_NAMES[t['type']]}، سرور {there}: {TYPE_NAMES.get(a.get('type'), '?')}")
                 return res("type_mismatch", "نوع تانل در دو سرور یکی نیست",
-                           f"این سرور {TYPE_NAMES[t['type']]} و سرور {there} {TYPE_NAMES.get(a.get('type'), '?')} است؛ نود باید خودکار هماهنگ شود.{why}")
+                           f"این سرور {TYPE_NAMES[t['type']]} و سرور {there} {TYPE_NAMES.get(a.get('type'), '?')} است؛ نود باید خودکار هماهنگ شود.{why}", "yes")
             if a and is_forward(t["type"]):
+                facts.append("داده‌ی آزمایشی از داخل تانل رد نشد")
                 return res("forward_blocked", f"داده‌ای بین {there} و {here} روی {proto} رد نمی‌شود",
                            f"سرور {there} باید به پورت {udp_port(t)} سرور {here} وصل شود. یا این پورت در مسیر فیلتر است، یا فایروال دیتاسنتر آن را بسته است.")
             if a:
@@ -375,18 +412,28 @@ class Monitor:
                 if b and b.get("iface") and after["rx_packets"] is not None:
                     arrived = (b["counters"].get("rx_packets") or 0) - (a["counters"].get("rx_packets") or 0)
                     returned = after["rx_packets"] - (before["rx_packets"] or 0)
+                    facts.append(f"در چند ثانیه پینگ داخل تانل، {max(arrived, 0)} بسته به سرور {there} رسید و {max(returned, 0)} بسته برگشت")
                     if arrived <= 2:
                         return res("forward_blocked", f"بسته‌های {proto} از {here} به {there} نمی‌رسند",
-                                   "هر دو سرور روشن‌اند و اینترنت دارند، پس این پروتکل در مسیر فیلتر شده است. ری‌استارت کمکی نمی‌کند؛ نوع تانل باید عوض شود.")
+                                   "هر دو سرور روشن‌اند، پس احتمالاً این پروتکل در مسیر فیلتر شده یا فایروالی جلوی آن است. ری‌استارت معمولاً کمکی نمی‌کند؛ نوع تانل را عوض کنید.")
                     if returned <= 2:
                         return res("return_blocked", f"جواب‌های {proto} از {there} به {here} برنمی‌گردند",
                                    f"بسته‌ها به سرور {there} می‌رسند ولی مسیر برگشت بسته است. نوع تانل باید عوض شود.")
                     return res("icmp_only", "بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد", f"فایروال سرور {there} را بررسی کنید.")
+                facts.append("اندازه‌گیری دوم کامل نشد")
+                return res("unknown", "علت قطعی مشخص نشد",
+                           f"سرور {there} بار اول جواب داد ولی اندازه‌گیری کامل نشد. پنل دو دقیقه‌ی دیگر دوباره بررسی می‌کند.", "unknown")
+        else:
+            facts.append(f"سرور {there} الان به پنل گزارش نمی‌دهد")
         pub = ping_stats(t["peer"], count=4, interval=0.3)
+        facts.append(f"پینگ آی‌پی {t['peer']} بیرون از تانل جواب نداد" if pub["avg"] is None
+                     else f"پینگ آی‌پی {t['peer']} بیرون از تانل: {pub['avg']:.0f} میلی‌ثانیه")
         if pub["avg"] is None:
             # Pings abroad are often filtered; another live tunnel or node proves that this server is online.
             online = any(x["id"] != t["id"] and (self.st(x["id"])["up"] or self.links.fresh(x["id"])) for x in load_tunnels())
             net = [1] if online else list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
+            facts.append("تانل یا سرور دیگری از همین سرور وصل است، پس اینترنت آن کار می‌کند" if online else
+                         "پینگ 1.1.1.1 و 8.8.8.8 و 4.2.2.4 هم جواب نداد" if not any(x is not None for x in net) else "پینگ مقصدهای دیگر اینترنت جواب داد")
             if not any(x is not None for x in net):
                 return res("no_internet", f"اینترنت بین‌الملل سرور {here} احتمالاً قطع است",
                            "نه سرور مقابل به پینگ جواب می‌دهد و نه هیچ مقصد خارجی دیگر. به احتمال زیاد مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
@@ -395,7 +442,7 @@ class Monitor:
         why = ("سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است."
                if self.links.report(t["id"]) else
                "برای تشخیص دقیق و تغییر خودکار نوع تانل، دستور اتصال این تانل را یک بار روی سرور مقابل اجرا کنید.")
-        return res("peer_silent", f"سرور {there} روشن است ولی تانل {proto} جواب نمی‌دهد", "یا این پروتکل در مسیر فیلتر شده یا سرویس تانل روی آن سرور متوقف است. " + why)
+        return res("peer_silent", f"سرور {there} روشن است ولی تانل {proto} جواب نمی‌دهد", "یا این پروتکل در مسیر فیلتر شده یا سرویس تانل روی آن سرور متوقف است. " + why, "unknown")
 
     def handle_down(self, t):
         """Runs in its own thread while a tunnel is down: diagnose, tell the user, repair or switch type."""
@@ -407,15 +454,22 @@ class Monitor:
             s["diag"] = d
             eid = self.open_events.get(t["id"])
             if eid:
+                old = (self.store.incident(eid) or {}).get("code")
                 self.store.run("UPDATE events SET title=?, detail=? WHERE id=?", d["title"], d["hint"], eid)
+                self.store.note_incident(eid, action=f"تشخیص تازه: {d['title']}" if old and old != d["code"] else None,
+                                         code=d["code"], sure=d["sure"], facts=d["facts"])
             if s.pop("announce", False):
                 self.alerts.add("down", f"تانل «{t['name']}» قطع شد", f"{d['title']}\n{d['hint']}", t)
+            switch = d["code"] in ("forward_blocked", "return_blocked", "icmp_only")
             if d["code"] == "local_down":
-                self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
+                rc = self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])[0]
+                self.note(t["id"], "ساخت دوباره‌ی تانل روی این سرور اجرا شد" if rc == 0 else "ساخت دوباره‌ی تانل روی این سرور ناموفق بود")
             elif d["code"] == "node_iface_down":
+                self.note(t["id"], "دستور ساخت دوباره‌ی تانل برای سرور مقابل فرستاده شد")
                 self.node_call(t, "repair")
-            elif d["code"] in ("forward_blocked", "return_blocked", "icmp_only") and self.settings.tunnel(t["id"])["failover"] \
-                    and time.time() >= s["next_failover"]:
+            elif switch and not self.settings.tunnel(t["id"])["failover"]:
+                self.note(t["id"], "تغییر خودکار نوع برای این تانل خاموش است")
+            elif switch and time.time() >= s["next_failover"]:
                 wait = FAILOVER_AFTER - (time.time() - (s["since"] or 0))
                 if wait > 0:
                     time.sleep(wait)
@@ -551,12 +605,15 @@ class Monitor:
                     if self.can_probe(t, ttype):
                         r = self.probe(t, ttype)
                         if not r["ok"] or r["loss"] > 30:
+                            self.note(tid, f"{TYPE_NAMES[ttype]} در کنار تانل آزمایش شد و جواب قابل قبولی نداد")
                             continue
                     try:
                         changed = self.change_to(t, ttype, "failover", "تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد.")
                     except RuntimeError as e:   # refused here, for example a port that is taken: try the next one
                         print(f"failover to {ttype}: {e}", file=sys.stderr)
+                        self.note(tid, f"تغییر به {TYPE_NAMES[ttype]} انجام نشد")
                         continue
+                    self.note(tid, f"نوع تانل به {TYPE_NAMES[ttype]} عوض شد" if changed else f"{TYPE_NAMES[ttype]} وصل نشد و تنظیم قبلی برگشت")
                     if changed:
                         s["rounds"], s["next_back"], s["back_ok"] = 0, time.time() + FAILBACK_EVERY, 0
                         # A first choice that fails again soon after going back must prove itself for longer next time.
@@ -567,6 +624,7 @@ class Monitor:
                 s["rounds"] += 1
                 s["next_failover"] = time.time() + wait
                 self.set_op(tid, "failover", "هیچ مسیر پشتیبانی جواب نداد", True, False)
+                self.note(tid, "هیچ مسیر پشتیبانی جواب نداد؛ بعداً دوباره آزمایش می‌شود")
                 if s["rounds"] == 1:
                     self.store.event(t, "failover", "bad", "هیچ مسیر پشتیبانی جواب نداد", f"همه‌ی نوع‌های آماده آزمایش شدند. تلاش بعدی {fmt_dur(wait)} دیگر است.")
             finally:
@@ -913,6 +971,11 @@ class Monitor:
 
     listen_here = None
 
+    def close_service(self, old, why):
+        if old.get("eid"):
+            self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), old["eid"])
+            self.store.note_incident(old.pop("eid"), recovery=why)
+
     def check_services(self, t):
         test = self.panel.tests.get(t["id"])
         if test and time.time() - test["started"] < 120:
@@ -924,11 +987,18 @@ class Monitor:
             old["bad"] = 0 if x["up"] else old["bad"] + 1
             if old["up"] and old["bad"] >= 4:
                 old["up"] = False
-                self.store.event(t, "service", "warn", f"سرویس پورت {x['foreign']} روی سرور خارج بالا نیست", "تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.")
+                old["eid"] = self.store.event(t, "service", "warn", f"سرویس پورت {x['foreign']} روی سرور خارج بالا نیست", "تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.", open_=True)
+                self.store.note_incident(old["eid"], port=x["foreign"], type=t["type"], peer=t["peer"], via=t.get("via") or "",
+                                         here=load_global()["role"], code="service", sure="yes",
+                                         facts=[f"چند بررسی پشت سر هم: هیچ برنامه‌ای روی پورت {x['foreign']} سرور خارج گوش نمی‌داد"])
                 self.alerts.add("service", f"تانل «{t['name']}»: سرویس پورت {x['foreign']} روی سرور خارج متوقف شده است", "", t, key=x["foreign"])
             elif not old["up"] and x["up"]:
                 old["up"] = True
                 self.store.event(t, "service", "ok", f"سرویس پورت {x['foreign']} دوباره بالا آمد")
+                self.close_service(old, "برنامه دوباره روی این پورت گوش می‌دهد")
+        if sv is not None:
+            for port in [p for p in mem if p not in {x["foreign"] for x in sv}]:
+                self.close_service(mem.pop(port), "این پورت از تنظیمات تانل حذف شد")
 
     def check_update(self):
         self.latest["checked"] = time.time()
@@ -985,9 +1055,13 @@ class Monitor:
                     if not t["enabled"]:
                         s = self.st(t["id"])
                         s.update(up=None, last_rtt=None, diag=None, fails=0, oks=0, prev=None, since=None)
+                        for old in s["svc"].values():
+                            self.close_service(old, "تانل متوقف شد، نه اینکه دوباره وصل شده باشد")
+                        s["svc"].clear()
                         eid = self.open_events.pop(t["id"], None)
                         if eid:
                             self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), eid)
+                            self.store.note_incident(eid, recovery="تانل متوقف شد، نه اینکه دوباره وصل شده باشد")
                 for tid in [x for x in self.s if x not in ids]:
                     self.s.pop(tid)
             except Exception as e:  # keep sampling no matter what
