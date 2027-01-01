@@ -290,7 +290,7 @@ def allows(role, need):
 RULES = [(m, re.compile(p), role) for m, p, role in (
     ("POST", r"/api/(logout|me/.*|account)", "viewer"),
     ("DELETE", r"/api/me/.*", "viewer"),
-    ("GET", r"/api/(state|me|protocols|events|history|metrics|health|openapi\.json|server|nodes|cores|tunnels(/.*)?)", "viewer"),
+    ("GET", r"/api/(state|me|protocols|events|incidents(/\d+)?|history|metrics|health|openapi\.json|server|nodes|cores|tunnels(/.*)?)", "viewer"),
     ("GET", r"/api/(alerts|invites)", "admin"),
     ("GET", r"/api/(audit|users|tokens|backups|backup)(/.*)?", "owner"),
     ("POST", r"/api/tunnels/\d+/(test|benchmark|benchmark_stop|mtu|type|tune|via|enable)", "operator"),

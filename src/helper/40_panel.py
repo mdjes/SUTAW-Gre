@@ -574,6 +574,15 @@ def run_panel():
                     return self.send_json(200, {"events": ev})
                 ev = [e for e in ev if all(str(e[k]) == query[q] for q, k in (("kind", "kind"), ("level", "level"), ("tunnel", "tid")) if q in query)]
                 return self.send_json(200, page(ev, query, ("id", "t", "name", "kind", "level")))
+            if r == "/api/incidents":
+                return self.send_json(200, {"incidents": panel.mon.store.incidents()})
+            m = re.fullmatch(r"/api/incidents/(\d+)", r)
+            if m:
+                x = panel.mon.store.incident(int(m.group(1)))
+                if not x:
+                    return self.send_json(404, {"ok": False, "error": "not found"})
+                around = panel.mon.store.around(x["tid"], x["t"], x["end"]) if x["tid"] is not None else None
+                return self.send_json(200, {"incident": x, "around": around})
             if r == "/api/backup":
                 return self.send_json(200, panel.backup(), {"Content-Disposition": f'attachment; filename="sutaw-backup-{time.strftime("%Y%m%d-%H%M")}.json"'})
             self.send_json(404, {"ok": False, "error": "not found"})

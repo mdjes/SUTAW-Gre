@@ -14,6 +14,7 @@
 /* headline numbers: one strip */
 .figures{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--line);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);gap:1px;overflow:hidden}
 .figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.figures.four{grid-template-columns:repeat(4,minmax(0,1fr))}
 .fig{background:var(--surface);padding:12px 16px;min-width:0}
 .fig span,.fig small{display:block;color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
 .fig b{display:block;font-size:20px;font-weight:700;line-height:1.55;white-space:nowrap}
@@ -174,6 +175,15 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 .topo-wrap .edge,.topo-wrap .node{cursor:pointer}.topo-wrap .edge:hover .tagbox,.topo-wrap .node:hover rect{stroke:var(--accent)}
 .topo-tools{position:absolute;top:12px;inset-inline-start:12px;display:grid;gap:6px}.topo-card:fullscreen .topo{height:100vh}
 
+.inc{display:grid;grid-template-columns:minmax(320px,440px) minmax(0,1fr);gap:16px;align-items:start}
+.inc-list{max-height:calc(100vh - 260px);min-height:180px;overflow:auto;gap:0}
+.inc-item{display:grid;grid-template-columns:10px minmax(0,1fr);gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
+.inc-item:last-child{border-bottom:0}.inc-item:hover{background:var(--surface2)}.inc-item[aria-current]{background:var(--accent-wash)}
+.inc-item>i{width:9px;height:9px;border-radius:50%;margin-top:8px;background:var(--bar-ok)}.inc-item.down>i{background:var(--bar-bad)}.inc-item.degraded>i{background:var(--bar-warn)}
+.inc-item div{display:grid;min-width:0}.inc-item span{overflow-wrap:anywhere}.inc-item small{color:var(--muted);font-size:12px}
+.inc-nums .m b{white-space:normal}.inc-side .seg{justify-self:start}
+.inc-back{display:none}.stack.tight{gap:8px}.span{direction:ltr;display:flex;justify-content:space-between;color:var(--muted);font-size:12px}.strip.around{height:30px}
+.inc-facts{margin:0;padding-inline-start:18px;display:grid;gap:6px}
 .events{list-style:none;margin:0;padding:0}
 .events li{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}.events li:last-child{border:0}
 .events i{width:9px;height:9px;border-radius:50%;margin-top:8px;background:var(--bar-none)}
@@ -215,12 +225,13 @@ details summary{cursor:pointer;color:var(--muted)}details[open] summary{margin-b
 @media (max-width:1240px){.figures{grid-template-columns:repeat(3,minmax(0,1fr))}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:1180px){.hero{grid-template-columns:minmax(0,1fr)}.hero-sum{border-inline-end:0;border-bottom:1px solid var(--line)}}
 @media (max-width:1060px){.cols,.cols.wide-left{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1060px){.inc{grid-template-columns:minmax(0,1fr)}.inc-list{max-height:none}.inc .inc-side+.stack{display:none}.inc.one .inc-side{display:none}.inc.one .inc-side+.stack{display:grid}.inc.one .inc-back{display:block}.inc:not(.one) .inc-item[aria-current]{background:none}}
 @media (max-width:860px){.chip{min-height:42px}.pitem{min-height:48px}.filters{flex-wrap:wrap}.filters input{flex-basis:100%}.filters select{flex:1;min-width:0}.seg button{min-height:40px}.bench-tools .seg{flex:1 1 100%}.bench-tools .seg button{flex:1}}
 @media (max-width:640px){
   .kpis{gap:10px}.kpi{grid-template-columns:minmax(0,1fr);padding:12px 13px 36px}.kpi-ic{width:32px;height:32px}.kpi b{font-size:18px}
   .hero-sum{padding:18px 16px}.hero-map{padding:12px}.hero-title{gap:14px}.hero-title h2{font-size:18px}.pill{min-width:90px;padding:6px 10px}.pill b{font-size:14px}
   .route{gap:6px}.route .node-ic{display:none}.wire .via{padding:1px 8px;font-size:11.5px}
-  .figures{grid-template-columns:1fr 1fr}.figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}.fig{padding:10px 13px}.fig b{font-size:17px}
+  .figures{grid-template-columns:1fr 1fr}.figures.four{grid-template-columns:1fr 1fr}.figures.three{grid-template-columns:repeat(3,minmax(0,1fr))}.fig{padding:10px 13px}.fig b{font-size:17px}
   .card{padding:14px}.card.flush{padding:0}.nums{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.m b{font-size:13.5px}
   .row{grid-template-columns:38px minmax(0,1fr) auto}.row .m:nth-child(n+4){display:none}
   .wizard span{display:none}.wizard .now span{display:inline}
