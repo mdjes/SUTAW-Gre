@@ -18,7 +18,7 @@ remove_chain() {
 # All SUTAW GRE interfaces: v4 sgreN plus the v2/v3 interface name.
 owned_ifaces() {
     ip -o link show 2>/dev/null | awk -F': ' '{split($2,a,"@"); print a[1]}' |
-        grep -E "^(${TUN_PREFIX}[0-9]{1,3}|${LEGACY_TUN})$" || :
+        grep -E "^((${TUN_PREFIX}|${PROBE_PREFIX})[0-9]{1,3}|${LEGACY_TUN})$" || :
 }
 # Removes only SUTAW-named chains/interfaces and the exact SUTAW rule; this also cleans v2/v3 leftovers
 # (the v2->v3 upgrade bug: old runtime stayed up and blocked the new install).
@@ -31,8 +31,9 @@ cleanup_runtime() {
     ip route del unreachable default metric 42760 table "$TABLE" 2>/dev/null || :
     for i in $(owned_ifaces); do
         ip route flush table "$TABLE" dev "$i" 2>/dev/null || :
-        ip link del "$i" 2>/dev/null || ip tunnel del "$i" 2>/dev/null || rc=1
+        drop_tunnel "$i" || rc=1
     done
+    for i in "$RUN_DIR"/carriers/*/; do [[ ! -d $i ]] || stop_carrier "$(basename "$i")"; done
     if (( rc == 0 )); then
         rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu"
         rm -rf "$STATE/tunnels"
@@ -54,8 +55,7 @@ tunnel_preflight() {
     wan_mtu=$(cat "/sys/class/net/$dev/mtu")
     route_mtu=$(awk '{for(i=1;i<NF;i++) if($i=="mtu"){print $(i+1);exit}}' <<< "$route")
     if [[ $route_mtu =~ ^[0-9]+$ ]] && (( route_mtu < wan_mtu )); then wan_mtu=$route_mtu; fi
-    local overhead
-    case $T_TYPE in ipip) overhead=20;; vxlan) overhead=50;; wireguard) overhead=60;; *) overhead=24;; esac
+    local overhead=${P_OVERHEAD[$T_TYPE]}
     TUN_MTU=$((wan_mtu-overhead))
     local want=$T_MTU
     [[ $want == auto ]] && want=$MTU
@@ -64,77 +64,6 @@ tunnel_preflight() {
     elif (( want < TUN_MTU )); then TUN_MTU=$want; fi
     (( TUN_MTU >= 576 )) || { warn "Tunnel $T_ID: underlying MTU too small."; return 1; }
     MSS=$((TUN_MTU-40))
-}
-# WireGuard keys are derived from the tunnel's 256-bit token, which both ends already share,
-# so changing the tunnel type never needs a key exchange.
-wg_priv() { printf 'sutaw-wg|%s|%s' "$1" "$T_AGENT_TOKEN" | openssl dgst -sha256 -binary | base64 -w0; }
-wg_pub() {
-    { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; base64 -d <<< "$1"; } |
-        openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64 -w0
-}
-make_wireguard() {
-    local other=foreign keys rc=0
-    [[ $ROLE == foreign ]] && other=iran
-    keys=$(mktemp -d)
-    wg_priv "$ROLE" > "$keys/priv"; wg_priv psk > "$keys/psk"
-    ip link add "$T_IF" type wireguard &&
-        wg set "$T_IF" listen-port "$T_UDP" private-key "$keys/priv" peer "$(wg_pub "$(wg_priv "$other")")" \
-            preshared-key "$keys/psk" endpoint "$T_PEER_IP:$T_UDP" allowed-ips 0.0.0.0/0 persistent-keepalive 15 || rc=1
-    rm -rf "$keys"
-    return "$rc"
-}
-# Installs what a tunnel type needs and checks that this kernel supports it.
-ensure_type() {
-    local t=$1
-    if [[ $t == wireguard ]] && ! command -v wg >/dev/null; then
-        log 'Installing wireguard-tools...'
-        timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools >/dev/null 2>&1 ||
-            { timeout 120 apt-get update && timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools; } >/dev/null 2>&1 || :
-        command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
-    fi
-    type_supported "$t" || die "This server's kernel does not support $t tunnels."
-}
-type_supported() {
-    local probe=sgrechk
-    local -a opts=()
-    case $1 in
-        gre|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
-        vxlan) opts=(id 1 dstport 4789);;
-        wireguard) ;;
-        *) return 1;;
-    esac
-    ip link del "$probe" 2>/dev/null || :
-    ip link add "$probe" type "$1" "${opts[@]}" 2>/dev/null || return 1
-    ip link del "$probe" 2>/dev/null || :
-}
-make_tunnel() {
-    case $T_TYPE in
-        gre) ip tunnel add "$T_IF" mode gre local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 || return 1;;
-        ipip) ip tunnel add "$T_IF" mode ipip local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 || return 1;;
-        # A fixed source port keeps both directions in one UDP flow, which stateful firewalls on the path accept.
-        vxlan) ip link add "$T_IF" type vxlan id "$T_VNI" local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 \
-                   dstport "$T_UDP" srcport "$T_UDP" "$((T_UDP+1))" nolearning || return 1;;
-        wireguard) make_wireguard || return 1;;
-    esac
-    ip link set dev "$T_IF" mtu "$TUN_MTU"
-    ip -4 addr add "$T_LOCAL_TUN/30" dev "$T_IF"
-    ip link set dev "$T_IF" up
-    printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
-}
-# Rules for the encapsulated packets themselves. They are the only ones that depend on the tunnel type.
-tunnel_outer_rules() {
-    local -a match
-    case $T_TYPE in
-        gre) match=(-p 47);;
-        ipip) match=(-p 4);;
-        *) match=(-p udp --dport "$T_UDP");;
-    esac
-    ipt -I "$C_INPUT" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j ACCEPT
-    # An "all ports" tunnel must not forward the UDP packets that carry a tunnel.
-    if [[ $ROLE == iran && ( $T_TYPE == vxlan || $T_TYPE == wireguard ) ]]; then
-        ipt -t mangle -I "$C_MANGLE" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j RETURN
-        ipt -t nat -I "$C_NAT_PRE" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j RETURN
-    fi
 }
 del_rules_matching() { # TABLE CHAIN PATTERN
     local line
@@ -147,22 +76,17 @@ del_rules_matching() { # TABLE CHAIN PATTERN
 }
 # Rebuild one tunnel's interface (new type, MTU or a repair) without touching the other tunnels.
 tunnel_swap() {
-    local id=$1 peer
+    local id=$1
     lock_runtime
     load_tunnel "$id"
     [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
     preflight_global
-    peer=${T_PEER_IP//./\\.}
-    ip link del "$T_IF" 2>/dev/null || ip tunnel del "$T_IF" 2>/dev/null || :
-    del_rules_matching filter "$C_INPUT" "-s $peer/32 .*-i $WAN_IF "
+    probe_clean "$id"
+    drop_tunnel "$T_IF" || :
+    drop_outer_rules "$T_IF"
     del_rules_matching mangle "$C_MSS_FWD" "-[io] $T_IF "
     del_rules_matching mangle "$C_MSS_OUT" "-o $T_IF "
-    if [[ $ROLE == iran ]]; then
-        del_rules_matching mangle "$C_MANGLE" "-s $peer/32 .*-j RETURN"
-        del_rules_matching nat "$C_NAT_PRE" "-s $peer/32 .*-j RETURN"
-    fi
     if ! tunnel_preflight || ! make_tunnel; then
-        ip link del "$T_IF" 2>/dev/null || :
         printf 'error\n' > "$STATE/tunnels/$id"
         return 1
     fi
@@ -264,7 +188,6 @@ apply() {
         if ! tunnel_preflight; then printf 'error\n' > "$STATE/tunnels/$id"; continue; fi
         if ! make_tunnel; then
             warn "Tunnel $id: could not create a $T_TYPE interface."
-            ip link del "$T_IF" 2>/dev/null || :
             printf 'error\n' > "$STATE/tunnels/$id"; continue
         fi
         tunnel_outer_rules
@@ -294,17 +217,6 @@ stop_runtime() {
     cleanup_runtime || die 'Cleanup incomplete.'
     ok 'SUTAW-Gre runtime stopped.'
 }
-tunnel_ok() {
-    local link
-    link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
-    case $T_TYPE in
-        wireguard) [[ $link == *wireguard* ]] || return 1;;
-        vxlan) [[ $link == *"vxlan id $T_VNI remote $T_PEER_IP "* ]] || return 1;;
-        *) [[ $link == *"$T_TYPE"*"remote $T_PEER_IP "* ]] || return 1;;
-    esac
-    ip -o link show dev "$T_IF" | grep -Eq '<[^>]*\bUP\b' || return 1
-    ip -o -4 addr show dev "$T_IF" | grep -Fq "$T_LOCAL_TUN/30"
-}
 local_health() {
     local t p c id
     [[ -f $STATE/active ]] || return 1
@@ -312,15 +224,15 @@ local_health() {
         if [[ $ROLE == foreign ]] && iran_only_chain "$c"; then continue; fi
         ipt -t "$t" -C "$p" -j "$c" >/dev/null 2>&1 || return 1
     done < <(chain_specs)
-    for id in $(tunnel_ids); do
-        load_tunnel "$id"
-        [[ $T_ENABLED == yes && $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]] || continue
-        tunnel_ok || return 1
-    done
     if [[ $ROLE == iran ]]; then
         [[ $(sysctl -n net.ipv4.ip_forward) == 1 ]] || return 1
         ip -4 rule show priority "$PRIORITY" | grep -q "lookup $TABLE" || return 1
     fi
+    for id in $(tunnel_ids); do
+        load_tunnel "$id"
+        [[ $T_ENABLED == yes && $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]] || continue
+        tunnel_ok || return 2
+    done
 }
 # Per-tunnel ICMP probe; writes "state rtt_ms loss% unix_time" for status/panel.
 probe_tunnel() {
@@ -341,12 +253,32 @@ health() {
         return 0
     fi
     SUTAW_QUIET=1 load_config
-    if ! local_health; then
-        warn 'Local tunnel configuration damaged; restarting service once.'
+    local id old rc=0
+    local_health || rc=$?
+    if (( rc == 1 )); then
+        warn 'Firewall or routing rules are damaged; restarting the service once.'
         systemctl try-restart "$SERVICE"
         return 0
     fi
-    local id old
+    # Repair a single broken tunnel, or one that could not start at boot, without interrupting the others.
+    for id in $(tunnel_ids); do
+        load_tunnel "$id"
+        [[ $T_ENABLED == yes ]] || continue
+        if [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) != up* ]]; then
+            # It has no forwarding rules yet, so this needs a full start; tried once, and only when the peer is routable now.
+            if [[ ! -f $STATE/retried-$id ]] && ( preflight_global && tunnel_preflight && type_supported "$T_TYPE" ) >/dev/null 2>&1; then
+                touch "$STATE/retried-$id"
+                warn "Tunnel $id can start now; restarting the service once."
+                systemctl try-restart "$SERVICE"
+                return 0
+            fi
+        elif ! tunnel_ok; then
+            warn "Tunnel $id is damaged; rebuilding it."
+            "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
+        else rm -f "$STATE/retried-$id"; fi
+        # A test tunnel left behind by an interrupted test.
+        if [[ -n $(find "/sys/class/net/$PROBE_PREFIX$id/" -maxdepth 0 -mmin +5 2>/dev/null) ]]; then "$INSTALL_PATH" probe-down "$id" || :; fi
+    done
     mkdir -p "$STATE/health"
     for id in $(tunnel_ids); do
         load_tunnel "$id"

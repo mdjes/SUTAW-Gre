@@ -2,59 +2,75 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>SUTAW-Gre | پنل مدیریت تانل</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%2710%27 fill=%27%231f6fca%27/%3E%3Cpath d=%27M10 26c0-9 20-3 20-12%27 fill=%27none%27 stroke=%27%23fff%27 stroke-width=%273.4%27/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>SUTAW Tunnel</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%279%27 fill=%27%23111a29%27/%3E%3Cpath d=%27M8 27c7 0 7-14 12-14s5 14 12 14%27 fill=%27none%27 stroke=%27%2338bdf8%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3Cpath d=%27M8 27h24%27 stroke=%27%23818cf8%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <svg class="hidden">
-  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
-  <symbol id="i-list" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9z"/></symbol>
-  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
+  <symbol id="logo" viewBox="0 0 40 40"><path class="l1" d="M5 29c9 0 8-18 15-18s6 18 15 18"/><path class="l2" d="M5 29h30"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"/></symbol>
+  <symbol id="i-tunnels" viewBox="0 0 24 24"><path d="M3 8h13M12 4l4 4-4 4M21 16H8M12 12l-4 4 4 4"/></symbol>
+  <symbol id="i-nodes" viewBox="0 0 24 24"><path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01"/></symbol>
+  <symbol id="i-topology" viewBox="0 0 24 24"><path d="M12 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM5 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM19 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM11 8.3l-4.6 7.5M13 8.3l4.6 7.5"/></symbol>
+  <symbol id="i-bench" viewBox="0 0 24 24"><path d="M4 18a8.5 8.5 0 1 1 16 0M12 15l4-5"/></symbol>
+  <symbol id="i-events" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></symbol>
+  <symbol id="i-usage" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7"/></symbol>
   <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></symbol>
-  <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM20 20l-4.8-4.8"/></symbol>
+  <symbol id="i-side" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM15 5v14"/></symbol>
+  <symbol id="i-cards" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></symbol>
+  <symbol id="i-rows" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
 <section id="login" class="login hidden">
   <form id="login-form" class="login-card">
-    <div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10"/><path d="M10 26c0-9 20-3 20-12"/><circle cx="10" cy="26" r="3.6"/><circle cx="30" cy="14" r="3.6"/></svg><b>SUTAW-Gre</b></div>
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
     <label class="field"><span>نام کاربری</span><input id="lu" name="username" autocomplete="username" dir="ltr" required value="admin"></label>
     <label class="field"><span>رمز عبور</span><input id="lp" name="password" type="password" autocomplete="current-password" dir="ltr" required></label>
     <div id="login-err" class="form-err" role="alert"></div>
-    <button class="btn primary block" type="submit" id="login-btn">ورود به پنل</button>
+    <button class="btn primary block" type="submit" id="login-btn">ورود</button>
     <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
   </form>
 </section>
 
 <div id="app" class="shell hidden">
   <aside class="side">
-    <div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10"/><path d="M10 26c0-9 20-3 20-12"/><circle cx="10" cy="26" r="3.6"/><circle cx="30" cy="14" r="3.6"/></svg><b>SUTAW-Gre</b></div>
-    <nav id="nav" aria-label="بخش‌های پنل">
-      <a href="#/" data-v="home"><svg class="ic"><use href="#i-home"/></svg><span>تانل‌ها</span></a>
-      <a href="#/events" data-v="events"><svg class="ic"><use href="#i-list"/></svg><span>رویدادها</span></a>
-      <a href="#/usage" data-v="usage"><svg class="ic"><use href="#i-chart"/></svg><span>مصرف</span></a>
-      <a href="#/settings" data-v="settings"><svg class="ic"><use href="#i-gear"/></svg><span>تنظیمات</span></a>
-    </nav>
-    <div class="side-foot">
-      <div id="side-server"></div>
-      <div class="side-btns">
-        <button class="btn quiet" id="theme-btn" aria-label="تغییر حالت روشن و تاریک"><svg class="ic"><use href="#i-theme"/></svg></button>
-        <button class="btn quiet" id="logout-btn"><svg class="ic"><use href="#i-out"/></svg>خروج</button>
-      </div>
-    </div>
+    <div class="brand"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><b>SUTAW <span>Tunnel</span></b></div>
+    <nav id="nav" aria-label="بخش‌های پنل"></nav>
+    <div class="side-foot" id="side-server"></div>
   </aside>
-  <main id="view" tabindex="-1"></main>
+  <div class="page">
+    <header class="top">
+      <button class="btn quiet icon wide-only" id="side-btn" aria-label="جمع کردن منو"><svg class="ic"><use href="#i-side"/></svg></button>
+      <svg class="logo narrow-only" aria-hidden="true"><use href="#logo"/></svg>
+      <div class="crumbs" id="crumbs"></div>
+      <button class="find" id="find-btn"><svg class="ic"><use href="#i-search"/></svg><span>جستجو و فرمان</span><kbd>Ctrl K</kbd></button>
+      <button class="btn quiet icon" id="bell-btn" aria-label="اعلان‌ها"><svg class="ic"><use href="#i-bell"/></svg><i id="bell-n" class="hidden"></i></button>
+      <button class="btn quiet icon" id="theme-btn" aria-label="تغییر حالت روشن و تاریک"><svg class="ic"><use href="#i-theme"/></svg></button>
+      <button class="btn quiet icon wide-only" id="logout-btn" aria-label="خروج از پنل"><svg class="ic"><use href="#i-out"/></svg></button>
+    </header>
+    <div id="stale" class="stale hidden" role="status"></div>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <nav id="tabs" class="tabs" aria-label="منوی پایین"></nav>
 </div>
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
   <div class="modal-card">
-    <div class="modal-head"><h2 id="modal-title"></h2><button class="btn quiet" id="modal-close" aria-label="بستن"><svg class="ic"><use href="#i-close"/></svg></button></div>
+    <div class="modal-head"><h2 id="modal-title"></h2><button class="btn quiet icon" id="modal-close" aria-label="بستن"><svg class="ic"><use href="#i-close"/></svg></button></div>
     <div id="modal-body"></div>
   </div>
 </div>

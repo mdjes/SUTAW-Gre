@@ -25,7 +25,7 @@ remove_all() {
     systemctl stop "$SERVICE" 2>/dev/null || :
     stop_runtime
     systemctl disable "$SERVICE" 2>/dev/null || :
-    rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$UNIT_DIR/$AGENT_SERVICE" "$CONFIG" "$INSTALL_PATH" "$SHORTCUT"
+    rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$UNIT_DIR/$AGENT_SERVICE" "$UNIT_DIR/$CARRIER_UNIT" "$CONFIG" "$INSTALL_PATH" "$SHORTCUT"
     rm -rf "$CONF_DIR" "$LIB_DIR" "$STATE" 2>/dev/null || :
     systemctl daemon-reload
     systemctl reset-failed "$SERVICE" 2>/dev/null || :
@@ -35,11 +35,11 @@ install_deps() {
     root
     command -v apt-get >/dev/null || die 'Debian/Ubuntu only.'
     apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y iproute2 iptables iputils-ping python3 curl ca-certificates util-linux openssl
+    DEBIAN_FRONTEND=noninteractive apt-get install -y iproute2 kmod iptables iputils-ping python3 curl ca-certificates util-linux openssl
 }
 banner() {
     printf '\n%s╔══════════════════════════════════════════════╗%s\n' "$C" "$N"
-    printf '%s║%s  %sSUTAW-Gre v%-6s%s  Multi-tunnel manager     %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
+    printf '%s║%s  %sSUTAW Tunnel v%-6s%s  by MDJE              %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
     printf '%s╚══════════════════════════════════════════════╝%s\n' "$C" "$N"
     if [[ -f $CONFIG ]]; then
         ( SUTAW_QUIET=1 load_config 2>/dev/null && printf '  %s%s%s server | %s | tunnels: %s | service: %s\n' "$B" "$ROLE" "$N" "$PUBLIC_IP" "$(tunnel_ids | wc -l)" "$(systemctl is-active "$SERVICE" 2>/dev/null || :)" ) || :
@@ -66,7 +66,7 @@ menu() {
    5) List tunnels / join commands
    6) Add Foreign server (Iran only)
    7) Remove a tunnel
-   8) Change ports of a tunnel        17) Change tunnel type (GRE / IPIP / VXLAN / WireGuard)
+   8) Change ports of a tunnel        17) Change tunnel type
   ${B}Diagnostics${N}
    9) Live tunnel test (Iran: get code / Foreign: paste code)
   10) Status
@@ -99,8 +99,11 @@ Usage: sutaw-gre.sh [command]
   install-iran | install-foreign
   join <code>                  connect this Foreign server using a code from Iran / panel
   tunnel-add [--peer IP] [--ports "2050 2080:443 3000-3100|all"] [--name N]
-             [--type gre|ipip|vxlan|wireguard] [--udp-port P] [--yes]
-  tunnel-set <id> [--type T] [--udp-port P] [--mtu M] [--name N]
+             [--type T] [--udp-port P] [--yes]
+  tunnel-set <id> [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N]
+  types                        tunnel types and whether this server can run them
+  type-install <type>          install what a tunnel type needs
+  carrier-install [file]       install GOST (wg-tls, wg-wss, wg-quic, wg-kcp), also from a local file
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands
@@ -109,4 +112,12 @@ Usage: sutaw-gre.sh [command]
   panel-install | panel-info | panel-passwd | panel-remove
   start | stop | restart | deps | update | upgrade-local | remove | version
 EOF
+}
+show_types() {
+    root
+    local t st
+    for t in $TYPES; do
+        if type_supported "$t"; then st="${G}ready${N}"; elif type_supported "$t" --installable; then st="${Y}needs: ${P_DEPS[$t]}${N}"; else st="${D}not supported by this kernel${N}"; fi
+        printf '  %-12s %-18s %s\n' "$t" "${P_NAME[$t]}" "$st"
+    done
 }

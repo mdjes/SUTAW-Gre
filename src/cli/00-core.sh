@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# SUTAW-Gre | Multi-tunnel manager (GRE, IPIP, VXLAN, WireGuard) for Ubuntu/Debian
+# SUTAW Tunnel (SUTAW-Gre) | Multi-protocol tunnel manager for Ubuntu/Debian
 # Built from src/ by tools/build.py - edit the files there, not this one.
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="5.0.0"
+VERSION="5.9.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -13,6 +13,7 @@ TUN_DIR=$CONF_DIR/tunnels
 PANEL_CONF=$CONF_DIR/panel.conf
 LIB_DIR=/usr/local/lib/sutaw-gre
 HELPER=$LIB_DIR/sutaw_helper.py
+BACKUP_DIR=/var/backups/sutaw-gre
 STATE=/var/lib/sutaw-gre
 UNIT_DIR=/etc/systemd/system
 SERVICE=sutaw-gre.service
@@ -27,10 +28,10 @@ PRIORITY=10500
 MARK=0x535554
 MASK=0xffffffff
 TUN_PREFIX=sgre
+PROBE_PREFIX=sgpr
 LEGACY_TUN=SUTAW-Gre
 LEGACY_NET=10.200.200
 MAX_TUNNELS=199
-TYPES="gre ipip vxlan wireguard"
 C_INPUT=SUTAWG_IN
 C_FORWARD=SUTAWG_FWD
 C_MANGLE=SUTAWG_MPR

@@ -13,7 +13,7 @@ jobs:
       - name: Single-file installer matches src/
         run: python3 tools/build.py --check
       - name: Shell lint
-        run: bash -n sutaw-gre.sh && shellcheck -S warning sutaw-gre.sh tests/lab/lab.sh
+        run: bash -n sutaw-gre.sh && shellcheck -S warning sutaw-gre.sh tests/lab/*.sh tools/*.sh
       - name: Unit tests
         run: python3 -m unittest discover tests
       - name: JavaScript syntax

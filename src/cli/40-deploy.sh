@@ -99,6 +99,16 @@ deploy() (
     for path in "${paths[@]}"; do if [[ -f $path ]]; then cp -a "$path" "$backup/$(basename "$path")"; fi; done
     if [[ -d $CONF_DIR ]]; then cp -a "$CONF_DIR" "$backup/conf.d"; fi
     cp "$candidate" "$backup/candidate"
+    # Another version: keep the old script and configs (one copy per version) so it can be put back by hand.
+    if [[ -f $INSTALL_PATH ]]; then
+        old=$(bash "$INSTALL_PATH" version 2>/dev/null || :)
+        if [[ $old =~ ^[0-9.]+$ && $old != "$(bash "$backup/candidate" version)" ]]; then
+            keep=$BACKUP_DIR/v$old
+            (umask 077; mkdir -p "$keep"; cp -a "$INSTALL_PATH" "$keep/sutaw-gre.sh"
+             if [[ -f $CONFIG ]]; then cp -a "$CONFIG" "$keep/"; fi; if [[ -d $CONF_DIR ]]; then cp -a "$CONF_DIR" "$keep/"; fi)
+            log "Previous version and settings saved in $keep"
+        fi
+    fi
     systemctl is-active --quiet "$SERVICE" && old_active=1
     systemctl is-enabled --quiet "$SERVICE" 2>/dev/null && old_enabled=1
     systemctl is-enabled --quiet "$TIMER" 2>/dev/null && old_timer=1
@@ -151,6 +161,7 @@ deploy() (
     [[ -f $CONFIG ]] || die 'No configuration; install a role first.'
     "$INSTALL_PATH" check-config
     write_units
+    if [[ -f $UNIT_DIR/$CARRIER_UNIT ]]; then write_carrier_unit force; fi
     if [[ -f $PANEL_CONF ]]; then write_panel_unit; fi
     if "$INSTALL_PATH" has-agent; then write_agent_unit; else rm -f "$UNIT_DIR/$AGENT_SERVICE"; fi
     systemctl daemon-reload

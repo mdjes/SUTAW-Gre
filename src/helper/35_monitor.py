@@ -1,16 +1,21 @@
 # ------------------------------------------------------------------ monitoring, diagnosis, failover
-TYPE_NAMES = {"gre": "GRE", "ipip": "IPIP", "vxlan": "VXLAN", "wireguard": "WireGuard"}
-FAILOVER_ORDER = ("vxlan", "wireguard", "gre", "ipip")
+TYPE_NAMES = {k: p["name"] for k, p in PROTOCOLS.items()}
+# Order in which backups are tried when the user did not choose one: kernel types first, then encrypted, then carried in TCP.
+FAILOVER_ORDER = ("vxlan", "gre-udp", "wireguard", "gre", "openvpn-udp", "ipip", "openvpn-tcp", "wg-tls", "wg-wss", "geneve", "gue", "ipip-udp", "gretap", "wg-quic", "wg-kcp")
+BACKOFF = (120, 300, 600, 1200, 1800)   # wait after each failover round in which nothing connected
+FAILBACK_EVERY, FAILBACK_NEED = int(os.environ.get("SUTAW_FAILBACK_EVERY", "300")), 3  # the first choice must pass this many checks in a row before going back
+DEGRADED_FOR = 180                      # seconds of heavy loss before a better type is looked for
 PING_EVERY = 3
 DOWN_AFTER = 4          # failed pings in a row before a tunnel counts as down
-FAILOVER_AFTER = 45     # seconds down before the tunnel type is changed automatically
+FAILOVER_AFTER = 20     # seconds down before the tunnel type is changed automatically
 LINK_FRESH = 40         # a node that reported within this many seconds is connected to the panel
 
 
 def proto_label(t):
-    if t["type"] in ("gre", "ipip"):
-        return f"{TYPE_NAMES[t['type']]} (پروتکل {'47' if t['type'] == 'gre' else '4'})"
-    return f"{TYPE_NAMES[t['type']]} (UDP {udp_port(t)})"
+    net = PROTOCOLS[t["type"]]["net"]
+    if net in ("gre", "ipip"):
+        return f"{TYPE_NAMES[t['type']]} (پروتکل {'47' if net == 'gre' else '4'})"
+    return f"{TYPE_NAMES[t['type']]} ({net.upper()} {udp_port(t)})"
 
 
 def udp_port(t):
@@ -119,7 +124,8 @@ class Settings:
         return s
 
     def tunnel(self, tid):
-        return dict({"failover": True, "quota_gb": 0, "quota_action": "notify"}, **self.get()["tunnels"].get(str(tid), {}))
+        return dict({"failover": True, "failback": True, "policy": "balanced", "order": [], "primary": "", "degrade_loss": 20,
+                     "quota_gb": 0, "quota_action": "notify"}, **self.get()["tunnels"].get(str(tid), {}))
 
     def update(self, fn):
         with self.lock:
@@ -140,7 +146,10 @@ class Monitor:
         self.settings = Settings()
         self.s = {}
         self.server_info = {}
-        self.local_types = None
+        self.local_types, self.local_installable = None, []
+        self.cpu = None
+        self.benches = {}
+        self.conns = None
         self.latest = {"version": None, "checked": 0}
         self.switch_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=16)
@@ -167,14 +176,14 @@ class Monitor:
 
     def want(self, tid):
         t = get_tunnel(tid) or {}
-        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu")}
+        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial")}
 
     # --- sampling
     def st(self, tid):
         return self.s.setdefault(tid, {
             "rtt": deque(maxlen=80), "rx_rate": deque(maxlen=80), "tx_rate": deque(maxlen=80), "loss": deque(maxlen=20),
             "last_rtt": None, "fails": 0, "oks": 0, "up": None, "since": None, "prev": None, "busy": None, "op": None, "diag": None,
-            "min": None, "acc": [0, 0, 0.0, 0, 0], "next_failover": 0, "next_diag": 0, "svc": {}, "rx": None, "tx": None})
+            "min": None, "acc": [0, 0, 0.0, 0, 0], "next_failover": 0, "next_diag": 0, "rounds": 0, "bad_since": None, "next_improve": 0, "next_back": 0, "back_ok": 0, "base": None, "svc": {}, "rx": None, "tx": None})
 
     def sample(self, t):
         s, now = self.st(t["id"]), time.time()
@@ -286,10 +295,12 @@ class Monitor:
                     return res("icmp_only", "بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد", f"فایروال سرور {there} را بررسی کنید.")
         pub = ping_stats(t["peer"], count=4, interval=0.3)
         if pub["avg"] is None:
-            net = list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
+            # Pings abroad are often filtered; another live tunnel or node proves that this server is online.
+            online = any(x["id"] != t["id"] and (self.st(x["id"])["up"] or self.links.fresh(x["id"])) for x in load_tunnels())
+            net = [1] if online else list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
             if not any(x is not None for x in net):
-                return res("no_internet", f"اینترنت بین‌الملل سرور {here} قطع است",
-                           "هیچ مقصد خارجی به پینگ جواب نمی‌دهد. مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
+                return res("no_internet", f"اینترنت بین‌الملل سرور {here} احتمالاً قطع است",
+                           "نه سرور مقابل به پینگ جواب می‌دهد و نه هیچ مقصد خارجی دیگر. به احتمال زیاد مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
             return res("peer_unreachable", f"سرور {there} ({t['peer']}) در دسترس نیست",
                        "این سرور اینترنت دارد ولی آی‌پی مقابل جواب نمی‌دهد: سرور خاموش است، آی‌پی فیلتر شده، یا پینگ آن بسته است.")
         why = ("سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است."
@@ -314,7 +325,7 @@ class Monitor:
                 self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
             elif d["code"] == "node_iface_down":
                 self.node_call(t, "repair")
-            elif d["code"] in ("forward_blocked", "return_blocked") and self.settings.tunnel(t["id"])["failover"] \
+            elif d["code"] in ("forward_blocked", "return_blocked", "icmp_only") and self.settings.tunnel(t["id"])["failover"] \
                     and time.time() >= s["next_failover"]:
                 wait = FAILOVER_AFTER - (time.time() - (s["since"] or 0))
                 if wait > 0:
@@ -332,12 +343,12 @@ class Monitor:
     # --- tunnel type
     def types_here(self):
         if self.local_types is None:
-            self.local_types = supported_types()
+            self.local_types, self.local_installable = supported_types()
         return self.local_types
 
-    def apply_type(self, t, ttype, port, wait=35):
+    def apply_type(self, t, ttype, port, wait=35, dial=None):
         """Switch both ends and wait for a ping. Returns True when the tunnel answers."""
-        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""))
+        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"])
         if rc != 0:
             raise RuntimeError(last_error(msg))
         self.links.nudge(t["id"])
@@ -351,45 +362,267 @@ class Monitor:
     def set_op(self, tid, kind, text, done=False, ok=None):
         self.st(tid)["op"] = {"kind": kind, "text": text, "done": done, "ok": ok, "at": int(time.time())}
 
+    # --- probes, failover, failback
+    def probe(self, t, ttype, speed_secs=0, wait=14):
+        """Bring up a second tunnel of another type on both ends, measure it and remove it. The live tunnel is not touched."""
+        tid, here = t["id"], load_global()["role"]
+        local, peer = probe_net(t)
+        iface = f"{PROBE_PREFIX}{tid}"
+        r = {"type": ttype, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None, "error": None}
+        start = time.time()
+        try:
+            self.node_call(t, "probe_up", 75, type=ttype)
+            rc, _, msg = self.panel.cli("probe-up", str(tid), ttype, timeout=75)
+            if rc != 0:
+                raise RuntimeError(last_error(msg))
+            end = time.time() + wait
+            while ping_stats(peer, count=1, iface=iface)["avg"] is None:
+                if time.time() > end:
+                    r["error"] = "no answer"
+                    return r
+            r["setup"] = round(time.time() - start, 1)
+            p = ping_stats(peer, count=20, interval=0.1, iface=iface)
+            r.update(ok=p["avg"] is not None, rtt=p["avg"], jitter=p["jitter"], loss=p["loss"])
+            if speed_secs and r["ok"]:
+                cpu = cpu_times()
+                a, b = probe_speed(peer, "D", speed_secs), probe_speed(peer, "U", speed_secs)
+                r["cpu"] = cpu_percent(cpu, cpu_times())
+                # "down" is always Foreign -> Iran, the direction users download in.
+                r["down"], r["up"] = (a, b) if here == "iran" else (b, a)
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+            r["error"] = str(e)
+        finally:
+            self.panel.cli("probe-down", str(tid), timeout=60)
+            try:
+                self.node_call(t, "probe_down", 30)
+            except (RuntimeError, OSError, ValueError):
+                pass  # the node removes an abandoned probe by itself
+        return r
+
+    def ready_types(self, tid):
+        node = (self.links.report(tid) or {}).get("types") or []
+        return [x for x in TYPES if x in node and x in self.types_here()]
+
+    def candidates(self, t):
+        """Backup types to try, best first."""
+        cfg, ready = self.settings.tunnel(t["id"]), self.ready_types(t["id"])
+        order = [x for x in cfg["order"] if x in PROTOCOLS] or list(FAILOVER_ORDER)
+        if not cfg["order"]:
+            # Another kind of packet gets past a filter; the same kind usually does not.
+            order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
+            # A recent comparison on this very path says more than the general order.
+            last = next(iter(self.store.benches(t["id"])), None)
+            if last and time.time() - last["t"] < 14 * 86400:
+                best = [r["type"] for r in rank(last["results"], cfg["policy"])]
+                order = [x for x in best if x in order] + [x for x in order if x not in best]
+            if cfg["policy"] == "secure":
+                order = [x for x in order if PROTOCOLS[x]["enc"]]
+        return [x for x in order if x != t["type"] and x in ready]
+
+    @staticmethod
+    def can_probe(t, ttype):
+        return not (PROTOCOLS[t["type"]].get("dev") == "ipip" == PROTOCOLS[ttype].get("dev"))
+
+    def change_to(self, t, ttype, kind, why, port=""):
+        """Switch both ends; go back to the previous type when the new one does not answer."""
+        tid, old = t["id"], TYPE_NAMES[t["type"]]
+        self.set_op(tid, kind, f"در حال تغییر از {old} به {TYPE_NAMES[ttype]}...")
+        if self.apply_type(t, ttype, port):
+            self.set_op(tid, kind, f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
+            self.store.event(t, kind, "ok", f"نوع تانل خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد", why)
+            self.notify(f"🔁 نوع تانل «{t['name']}» خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد.\n{why}")
+            return True
+        self.apply_type(t, t["type"], t["udp_port"], wait=5)
+        return False
+
     def failover(self, t):
         s, tid = self.st(t["id"]), t["id"]
-        node_types = (self.links.report(tid) or {}).get("types") or []
-        usable = [x for x in FAILOVER_ORDER if x != t["type"] and x in node_types and x in self.types_here()]
+        cfg = self.settings.tunnel(tid)
         with self.switch_lock:
             s["busy"] = "switch"
             try:
-                for ttype in usable:
-                    self.set_op(tid, "failover", f"در حال امتحان {TYPE_NAMES[ttype]} به جای {TYPE_NAMES[t['type']]}...")
-                    try:
-                        works = self.apply_type(t, ttype, "")
-                    except RuntimeError as e:
-                        print("failover:", e, file=sys.stderr)
-                        continue
-                    if works:
-                        self.set_op(tid, "failover", f"تانل با {TYPE_NAMES[ttype]} دوباره وصل شد", True, True)
-                        self.store.event(t, "failover", "ok", f"نوع تانل خودکار از {TYPE_NAMES[t['type']]} به {TYPE_NAMES[ttype]} عوض شد", "تانل دوباره وصل است.")
-                        self.notify(f"🔁 نوع تانل «{t['name']}» خودکار از {TYPE_NAMES[t['type']]} به {TYPE_NAMES[ttype]} عوض شد و دوباره وصل است.")
+                for ttype in self.candidates(t):
+                    if s["up"]:
+                        return self.set_op(tid, "failover", "تانل خودش دوباره وصل شد", True, True)
+                    self.set_op(tid, "failover", f"در حال آزمایش {TYPE_NAMES[ttype]} در کنار {TYPE_NAMES[t['type']]}...")
+                    if self.can_probe(t, ttype):
+                        r = self.probe(t, ttype)
+                        if not r["ok"] or r["loss"] > 30:
+                            continue
+                    if self.change_to(t, ttype, "failover", "تانل قبلی قطع بود؛ مسیر تازه قبل از تغییر آزمایش شد."):
+                        s["rounds"], s["next_back"], s["back_ok"] = 0, time.time() + FAILBACK_EVERY, 0
+                        # A first choice that fails again soon after going back must prove itself for longer next time.
+                        again = time.time() - cfg.get("back_at", 0) < 6 * 3600
+                        self.settings.set_tunnel(tid, primary=cfg["primary"] or t["type"], back_need=min(48, cfg.get("back_need", FAILBACK_NEED) * 3) if again else FAILBACK_NEED)
                         return
-                self.apply_type(t, t["type"], t["udp_port"], wait=5)
-                s["next_failover"] = time.time() + 1800
-                self.set_op(tid, "failover", "هیچ‌کدام از انواع تانل وصل نشد", True, False)
-                self.store.event(t, "failover", "bad", "هیچ‌کدام از انواع تانل وصل نشد", f"تنظیم به {TYPE_NAMES[t['type']]} برگشت. ۳۰ دقیقه دیگر دوباره امتحان می‌شود.")
+                wait = BACKOFF[min(s["rounds"], len(BACKOFF) - 1)]
+                s["rounds"] += 1
+                s["next_failover"] = time.time() + wait
+                self.set_op(tid, "failover", "هیچ مسیر پشتیبانی جواب نداد", True, False)
+                if s["rounds"] == 1:
+                    self.store.event(t, "failover", "bad", "هیچ مسیر پشتیبانی جواب نداد", f"همه‌ی نوع‌های آماده آزمایش شدند. تلاش بعدی {fmt_dur(wait)} دیگر است.")
             finally:
                 s["busy"] = None
 
-    def switch_type(self, t, ttype, port):
+    def background(self, kind, t, fn):
+        s = self.st(t["id"])
+        if s["busy"]:
+            return
+        s["busy"] = kind
+
+        def go():
+            try:
+                fn()
+            except Exception as e:
+                print(f"{kind}:", repr(e), file=sys.stderr)
+            finally:
+                s["busy"] = None
+        threading.Thread(target=go, daemon=True).start()
+
+    def look_after(self, t):
+        """For a tunnel that is up: return to the first choice once it works again, or leave a type that loses packets."""
+        s, cfg, now = self.st(t["id"]), self.settings.tunnel(t["id"]), time.time()
+        if s["up"] is not True or s["busy"] or not self.managed(t) or not self.links.fresh(t["id"]):
+            return
+        first = cfg["primary"]
+        if cfg["failback"] and first in PROTOCOLS and first != t["type"] and now >= s["next_back"] and self.can_probe(t, first):
+            s["next_back"] = now + FAILBACK_EVERY
+
+            def back():
+                r = self.probe(t, first)
+                s["back_ok"] = s["back_ok"] + 1 if r["ok"] and r["loss"] <= 5 else 0
+                if s["back_ok"] >= cfg.get("back_need", FAILBACK_NEED):
+                    s["back_ok"] = 0
+                    self.settings.set_tunnel(t["id"], back_at=time.time())
+                    self.change_to(t, first, "failback", "انتخاب اول چند بار پشت سر هم آزمایش شد و دوباره سالم است.", cfg.get("primary_port", ""))
+            return self.background("probe", t, back)
+        loss = self.loss(s, 40)
+        if loss is None or loss < cfg["degrade_loss"] or not cfg["failover"]:
+            s["bad_since"] = None
+            return
+        s["bad_since"] = s["bad_since"] or now
+        if now - s["bad_since"] < DEGRADED_FOR or now < s["next_improve"]:
+            return
+        s["next_improve"] = now + 1800
+
+        def improve():
+            for ttype in [x for x in self.candidates(t) if self.can_probe(t, x)][:4]:
+                r = self.probe(t, ttype)
+                if r["ok"] and r["loss"] <= min(5, loss / 3):
+                    if self.change_to(t, ttype, "failover", f"تانل قبلی {loss:.0f}٪ بسته‌ها را گم می‌کرد."):
+                        self.settings.set_tunnel(t["id"], primary=cfg["primary"] or t["type"])
+                        s["next_back"] = time.time() + FAILBACK_EVERY
+                        return
+            self.store.event(t, "loss", "warn", f"تانل {loss:.0f}٪ بسته‌ها را گم می‌کند", "نوع‌های پشتیبان هم بهتر نبودند؛ مشکل از خود مسیر است.")
+        self.background("probe", t, improve)
+
+    # --- health score
+    @staticmethod
+    def loss(s, n=80):
+        last = list(s["rtt"])[-n:]
+        return 100.0 * sum(x is None for x in last) / len(last) if len(last) >= 10 else None
+
+    def health(self, t):
+        """0-100 from measured values; every deduction is listed, so the number can be explained."""
+        s = self.st(t["id"])
+        if s["up"] is not True:
+            return {"score": 0 if s["up"] is False else None, "parts": []}
+        rtts = [x for x in s["rtt"] if x is not None]
+        loss = self.loss(s)
+        parts = []
+
+        def take(key, value, points):
+            if points >= 1:
+                parts.append({"key": key, "value": round(value, 1), "points": round(points)})
+        if loss:
+            take("loss", loss, min(60, loss * 3))
+        if len(rtts) > 5:
+            jitter = statistics.mean(abs(a - b) for a, b in zip(rtts, rtts[1:]))
+            take("jitter", jitter, min(15, max(0, jitter - 5) * 0.75))
+            if s["base"]:
+                now = statistics.median(rtts)
+                take("rtt", now, min(20, max(0, now / s["base"] - 1.3) * 25))
+        down = [x for x in self.services(t) or [] if not x["up"]]
+        take("service", len(down), min(30, 15 * len(down)))
+        i = self.server_info
+        if i.get("conntrack_max") and i["conntrack"] / i["conntrack_max"] > 0.8:
+            take("conntrack", 100 * i["conntrack"] / i["conntrack_max"], 20)
+        if (i.get("cpu") or 0) > 90:
+            take("cpu", i["cpu"], 15)
+        return {"score": max(1, 100 - sum(p["points"] for p in parts)), "parts": parts}
+
+    # --- benchmark
+    def prepare(self, t, types):
+        """Install what the types need on both ends; returns {type: error} for what could not be installed."""
+        here, node = [x for x in types if x not in self.types_here()], self.links.report(t["id"]) or {}
+        errors, there = {}, [x for x in types if x not in (node.get("types") or [])]
+        if there:
+            self.node_call(t, "prepare", types=there)
+        for x in here:
+            rc, _, msg = self.panel.cli("type-install", x, timeout=900)
+            if rc != 0:
+                errors[x] = last_error(msg)
+        if here:
+            self.local_types = None
+        end = time.time() + 900
+        while there and time.time() < end:
+            job = (self.links.next_report(t["id"]) or {}).get("job")
+            if job and job["state"] == "done":
+                errors.update({k: "سرور مقابل: " + v for k, v in job["errors"].items()})
+                break
+            time.sleep(1)
+        return errors
+
+    def benchmark(self, t, types, secs):
+        tid, s = t["id"], self.st(t["id"])
+        if not self.links.fresh(tid):
+            raise ValueError("برای مقایسه، سرور مقابل باید به پنل وصل باشد؛ دستور اتصال را یک بار روی آن اجرا کنید")
+        if s["busy"] or (self.benches.get(tid) or {}).get("state") == "running":
+            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+        job = self.benches[tid] = {"state": "running", "now": None, "stage": "install", "types": types, "results": [], "at": int(time.time()), "stop": False}
+
+        def go():
+            try:
+                errors = self.prepare(t, types)
+                for x in types:
+                    if job["stop"] or s["up"] is False:
+                        job["error"] = "متوقف شد" if job["stop"] else "تانل اصلی وسط آزمایش قطع شد"
+                        break
+                    job.update(now=x, stage="test")
+                    empty = {"type": x, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None}
+                    if x in errors:
+                        job["results"].append(dict(empty, error=errors[x]))
+                    elif not self.can_probe(t, x):
+                        job["results"].append(dict(empty, error="کنار تانل IPIP فعلی قابل آزمایش نیست"))
+                    else:
+                        job["results"].append(self.probe(t, x, secs))
+                if any(r["ok"] for r in job["results"]):
+                    self.store.add_bench(tid, job["results"])
+            except Exception as e:
+                job["error"] = str(e)
+            finally:
+                job.update(state="done", now=None)
+        self.background("bench", t, go)
+        return job
+
+    def switch_type(self, t, ttype, port, dial=None):
         """Change requested by the user. With a linked node a switch that does not answer is rolled back."""
         s, tid = self.st(t["id"]), t["id"]
         linked = self.links.fresh(tid)
-        if linked and ttype not in ((self.links.report(tid) or {}).get("types") or [ttype]):
+        rep = self.links.report(tid) or {}
+        if ttype not in TYPES:
+            raise ValueError("نوع تانل درست نیست")
+        if linked and rep.get("types") and ttype not in rep["types"] + (rep.get("installable") or []):
             raise ValueError(f"سرور مقابل از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
-        rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--check")
-        if rc != 0:
-            raise ValueError(last_error(msg))
-        if s["busy"] == "switch":
-            raise ValueError("تغییر دیگری روی این تانل در حال انجام است")
+        if ttype not in self.types_here() + self.local_installable:
+            raise ValueError(f"کرنل این سرور از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
+        if port and not (str(port).isdigit() and 0 < int(port) < 65536):
+            raise ValueError("شماره‌ی پورت درست نیست")
+        if s["busy"] in ("switch", "probe", "bench", "mtu"):
+            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+        self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))
         if not linked:
-            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""))
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"])
             if rc != 0:
                 raise ValueError(last_error(msg))
             self.store.event(t, "switch", "info", f"نوع تانل روی این سرور {TYPE_NAMES[ttype]} شد", "سرور مقابل باید با دستور اتصال هماهنگ شود.")
@@ -400,17 +633,24 @@ class Monitor:
         def go():
             with self.switch_lock:
                 try:
+                    if ttype not in self.ready_types(tid):
+                        self.set_op(tid, "switch", f"در حال نصب نیازهای {TYPE_NAMES[ttype]} روی دو سرور...")
+                        err = self.prepare(t, [ttype]).get(ttype)
+                        if err:
+                            raise RuntimeError(err)
                     self.set_op(tid, "switch", f"در حال تغییر هر دو سرور به {TYPE_NAMES[ttype]}...")
-                    if self.apply_type(t, ttype, port):
+                    if self.apply_type(t, ttype, port, dial=dial):
                         self.set_op(tid, "switch", f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
                         self.store.event(t, "switch", "ok", f"نوع تانل به {TYPE_NAMES[ttype]} تغییر کرد")
                     elif was_up:
                         self.apply_type(t, t["type"], t["udp_port"])
+                        self.settings.set_tunnel(tid, primary=t["type"], primary_port=t["udp_port"])
                         self.set_op(tid, "switch", f"{TYPE_NAMES[ttype]} وصل نشد؛ به {TYPE_NAMES[t['type']]} برگشت", True, False)
                         self.store.event(t, "switch", "warn", f"{TYPE_NAMES[ttype]} وصل نشد", f"تنظیم به {TYPE_NAMES[t['type']]} برگشت.")
                     else:
                         self.set_op(tid, "switch", f"{TYPE_NAMES[ttype]} هم جواب نداد", True, False)
-                except RuntimeError as e:
+                except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                    self.settings.set_tunnel(tid, primary=t["type"], primary_port=t["udp_port"])
                     self.set_op(tid, "switch", str(e), True, False)
                 finally:
                     s["busy"] = None
@@ -626,6 +866,9 @@ class Monitor:
             try:
                 role = load_global()["role"]
                 self.server_info = self.collect_server()
+                self.conns = tunnel_connections([t for t in load_tunnels() if t["enabled"]])
+                if self.local_types is None:
+                    self.types_here()
                 self.listen_here = listening_ports() if role == "foreign" else None
                 now = int(time.time())
                 for t in load_tunnels():
@@ -636,6 +879,9 @@ class Monitor:
                         s["up24"] = self.store.uptime(t["id"], now - 86400)
                         s["up7"] = self.store.uptime(t["id"], now - 7 * 86400)
                     self.check_services(t)
+                    if tick % 40 == 0:
+                        s["base"] = self.store.usual_rtt(t["id"], now)
+                    self.look_after(t)
                     if self.legacy(t) and s["up"]:
                         self.adopt(t)
                 if tick % 60 == 0:
@@ -659,20 +905,9 @@ class Monitor:
             agent_call(t, "set_ctrl", timeout=20, ctrl=f"{g['public_ip']}:{self.panel.port}:{self.panel.fp}")
 
     def collect_server(self):
-        info = {"hostname": socket.gethostname(), "version": HELPER_VERSION, "cpus": os.cpu_count() or 1}
-        try:
-            with open("/proc/uptime") as f:
-                info["uptime"] = int(float(f.read().split()[0]))
-            with open("/proc/loadavg") as f:
-                info["load"] = float(f.read().split()[0])
-            with open("/proc/meminfo") as f:
-                mem = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in f)}
-            info["mem_total"] = mem.get("MemTotal", 0) * 1024
-            info["mem_used"] = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) * 1024
-            d = os.statvfs("/")
-            info["disk"] = 100.0 * (d.f_blocks - d.f_bavail) / (d.f_blocks or 1)
-        except (OSError, ValueError, IndexError):
-            pass
+        now = cpu_times()
+        info = dict(system_info(), cpu=cpu_percent(self.cpu, now))
+        self.cpu = now
         r = subprocess.run(["systemctl", "is-active", "sutaw-gre.service"], capture_output=True, text=True)
         info["service"] = r.stdout.strip() or "unknown"
         return info

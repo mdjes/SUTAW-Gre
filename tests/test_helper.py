@@ -155,6 +155,75 @@ class DiagnoseTests(unittest.TestCase):
         self.assertEqual(self.diagnose([], [1], fresh=False), "peer_silent")
         self.assertEqual(self.diagnose([], [1], fresh=False, peer_ping=None), "no_internet")
 
+    def test_another_live_tunnel_proves_that_this_server_is_online(self):
+        saved, h.load_tunnels = h.load_tunnels, lambda: [TUNNEL, dict(TUNNEL, id=2)]
+        init = h.Monitor.__init__
+
+        def with_second_tunnel(mon, panel):
+            init(mon, panel)
+            mon.st(2)["up"] = True
+        h.Monitor.__init__ = with_second_tunnel
+        try:
+            self.assertEqual(self.diagnose([], [1], fresh=False, peer_ping=None), "peer_unreachable")
+        finally:
+            h.load_tunnels, h.Monitor.__init__ = saved, init
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_registry_is_complete(self):
+        self.assertEqual(len(h.TYPES), 15)
+        for p in h.PROTOCOLS.values():
+            for key in ("id", "name", "kind", "net", "overhead", "enc", "group", "level", "fit", "limit"):
+                self.assertIn(key, p, p["id"])
+        self.assertTrue({"gre", "ipip", "vxlan", "wireguard"} <= set(h.TYPES), "types of v5 must stay")
+
+    def test_shell_and_panel_share_the_list(self):
+        r = subprocess.run(["bash", "-c", f'source {ROOT}/sutaw-gre.sh; echo $TYPES; echo "${{P_OVERHEAD[vxlan]}} ${{P_DIAL[openvpn-tcp]}}"'],
+                           env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(r[0].split(), list(h.TYPES))
+        self.assertEqual(r[1].split()[0], str(h.PROTOCOLS["vxlan"]["overhead"]))
+
+    def test_ranking_follows_the_policy(self):
+        def res(t, speed, rtt, loss=0, ok=True):
+            return {"type": t, "ok": ok, "down": speed, "up": speed, "rtt": rtt, "jitter": 0, "loss": loss}
+        rs = [res("gre", 900e6, 90, 8), res("wireguard", 300e6, 60), res("vxlan", 0, 0, ok=False)]
+        self.assertEqual([r["type"] for r in h.rank(rs, "speed")], ["gre", "wireguard"])
+        self.assertEqual(h.rank(rs, "latency")[0]["type"], "wireguard")
+        self.assertEqual(h.rank(rs, "stability")[0]["type"], "wireguard")
+        self.assertEqual([r["type"] for r in h.rank(rs, "secure")], ["wireguard"])
+        self.assertIsNone(rs[2]["score"])
+
+
+class EngineTests(unittest.TestCase):
+    def monitor(self, **cfg):
+        mon = h.Monitor(FakePanel())
+        mon.ready_types = lambda tid: list(h.TYPES)
+        base = mon.settings.tunnel(1)
+        mon.settings.tunnel = lambda tid: dict(base, **cfg)
+        mon.services = lambda t: []
+        mon.server_info = {}
+        return mon
+
+    def test_backups(self):
+        auto = self.monitor().candidates(TUNNEL)
+        self.assertNotIn("gre", auto)
+        self.assertNotEqual(h.PROTOCOLS[auto[0]]["net"], "gre", "the first backup must not use the blocked kind of packet")
+        self.assertEqual(self.monitor(order=["wg-wss", "gre", "vxlan"]).candidates(TUNNEL), ["wg-wss", "vxlan"])
+        self.assertTrue(all(h.PROTOCOLS[x]["enc"] for x in self.monitor(policy="secure").candidates(TUNNEL)))
+
+    def test_health_score(self):
+        mon = self.monitor()
+        self.assertIsNone(mon.health(TUNNEL)["score"])
+        s = mon.st(1)
+        s["up"] = True
+        s["rtt"].extend([50.0] * 40)
+        self.assertEqual(mon.health(TUNNEL), {"score": 100, "parts": []})
+        s["rtt"].extend([None] * 10)
+        r = mon.health(TUNNEL)
+        self.assertEqual((r["score"], r["parts"][0]["key"]), (40, "loss"))
+        s["up"] = False
+        self.assertEqual(mon.health(TUNNEL)["score"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
