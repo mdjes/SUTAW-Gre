@@ -1,0 +1,20 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Single-file installer matches src/
+        run: python3 tools/build.py --check
+      - name: Shell lint
+        run: bash -n sutaw-gre.sh && shellcheck -S warning sutaw-gre.sh tests/lab/lab.sh
+      - name: Unit tests
+        run: python3 -m unittest discover tests
+      - name: JavaScript syntax
+        run: cat src/web/js/*.js > /tmp/app.js && node --check /tmp/app.js

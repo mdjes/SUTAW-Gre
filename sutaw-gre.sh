@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# SUTAW-Gre v4.0.0 | Multi-tunnel IPv4 GRE manager for Ubuntu/Debian
+# SUTAW-Gre | Multi-tunnel manager (GRE, IPIP, VXLAN, WireGuard) for Ubuntu/Debian
+# Built from src/ by tools/build.py - edit the files there, not this one.
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="4.1.0"
+VERSION="5.0.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -29,6 +30,7 @@ TUN_PREFIX=sgre
 LEGACY_TUN=SUTAW-Gre
 LEGACY_NET=10.200.200
 MAX_TUNNELS=199
+TYPES="gre ipip vxlan wireguard"
 C_INPUT=SUTAWG_IN
 C_FORWARD=SUTAWG_FWD
 C_MANGLE=SUTAWG_MPR
@@ -99,6 +101,15 @@ valid_ports() {
 valid_mtu() { [[ ${1:-} == auto ]] || { [[ ${1:-} =~ ^[1-9][0-9]{2,3}$ ]] && (( 10#$1 >= 576 && 10#$1 <= 9000 )); }; }
 valid_name() { [[ ${#1} -le 40 && $1 != *[\'\"\\\$\`\|\;\<\>\&]* && $1 != *[[:cntrl:]]* ]]; }
 valid_id() { [[ ${1:-} =~ ^[1-9][0-9]{0,2}$ ]] && (( 10#$1 <= 250 )); }
+valid_type() { [[ " $TYPES " == *" ${1:-} "* && -n ${1:-} ]]; }
+valid_token() { [[ ${1:-} =~ ^[0-9a-f]{64}$ ]]; }
+# Control channel of a node: master_ip:panel_port:certificate_sha256
+valid_ctrl() {
+    local ip port
+    [[ ${1:-} =~ ^([0-9.]+):([0-9]+):[0-9a-f]{64}$ ]] || return 1
+    ip=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
+    valid_ip "$ip" && valid_port "$port"
+}
 # Port spec: P (same port), A-B (same-port range), P:Q (Iran P -> Foreign Q). Applies to TCP and UDP.
 valid_spec() {
     local s=$1 a b
@@ -169,7 +180,8 @@ save_global() {
 }
 save_tunnel() {
     write_kv "$1" "ID=$T_ID" "NAME=$T_NAME" "PEER_IP=$T_PEER_IP" "LOCAL_TUN=$T_LOCAL_TUN" \
-        "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN"
+        "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN" \
+        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}"
 }
 load_config() {
     parse_kv "$CONFIG" '' ROLE PUBLIC_IP IRAN_IP FOREIGN_IP SSH_PORT EXCLUDE_TCP EXCLUDE_UDP MTU
@@ -192,7 +204,7 @@ migrate_legacy() {
     valid_ip "$IRAN_IP" && valid_ip "$FOREIGN_IP" || die 'Invalid legacy endpoint addresses.'
     if [[ -z $(tunnel_ids) ]]; then
         # TARGET=public keeps v3 behaviour (DNAT to the Foreign public IP) so an old Foreign peer keeps accepting it.
-        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN=
+        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL=''
         if [[ $ROLE == iran ]]; then T_PEER_IP=$FOREIGN_IP T_LOCAL_TUN=$LEGACY_NET.1 T_PEER_TUN=$LEGACY_NET.2
         else T_PEER_IP=$IRAN_IP T_LOCAL_TUN=$LEGACY_NET.2 T_PEER_TUN=$LEGACY_NET.1; fi
         save_tunnel "$TUN_DIR/1.conf"
@@ -219,18 +231,28 @@ tunnel_ids() {
     done | sort -n
 }
 load_tunnel_file() {
-    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN
+    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL
 }
 load_tunnel() {
     local id=$1
-    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN
+    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL
     T_ID=$id; T_IF=$TUN_PREFIX$id; T_TARGET=${T_TARGET:-tun}
-    [[ -z $T_AGENT_TOKEN || $T_AGENT_TOKEN =~ ^[0-9a-f]{64}$ ]] || die "Tunnel $id: invalid AGENT_TOKEN."
+    [[ -z $T_AGENT_TOKEN ]] || valid_token "$T_AGENT_TOKEN" || die "Tunnel $id: invalid AGENT_TOKEN."
+    T_TYPE=${T_TYPE:-gre}
+    valid_type "$T_TYPE" || die "Tunnel $id: invalid TYPE."
+    [[ -z $T_PORT ]] || valid_port "$T_PORT" || die "Tunnel $id: invalid PORT."
+    [[ -z $T_CTRL ]] || valid_ctrl "$T_CTRL" || die "Tunnel $id: invalid CTRL."
+    [[ $T_TYPE != wireguard || -n $T_AGENT_TOKEN ]] || die "Tunnel $id: WireGuard needs a tunnel token; run the join command again."
     T_MTU=${T_MTU:-auto}; T_ENABLED=${T_ENABLED:-yes}; T_PORTS=${T_PORTS:-all}; T_CREATED=${T_CREATED:-0}
     valid_ip "$T_PEER_IP" && valid_ip "$T_LOCAL_TUN" && valid_ip "$T_PEER_TUN" || die "Tunnel $id: invalid addresses."
     valid_specs "$T_PORTS" && valid_mtu "$T_MTU" && valid_name "$T_NAME" || die "Tunnel $id: invalid ports/MTU/name."
     [[ $T_ENABLED == yes || $T_ENABLED == no ]] || die "Tunnel $id: invalid ENABLED."
     [[ $T_TARGET == tun || $T_TARGET == public ]] || die "Tunnel $id: invalid TARGET."
+    # Both ends derive the VXLAN id and the default UDP port from the shared inner subnet (10.B.C.0/30).
+    local -a o
+    IFS=. read -ra o <<< "$T_LOCAL_TUN"
+    T_VNI=$(( o[1]*256 + o[2] ))
+    T_UDP=${T_PORT:-$(( 21000 + o[2] + (o[1] == 201 ? 256 : 0) ))}
     # Where Iran sends forwarded traffic. The Foreign tunnel IP (default) makes UDP replies from
     # services bound to 0.0.0.0 leave with the right source address; "public" is the v3 behaviour.
     if [[ $T_TARGET == tun ]]; then T_DEST=$T_PEER_TUN; else T_DEST=$T_PEER_IP; fi
@@ -244,7 +266,10 @@ b64url_dec() {
     while (( ${#s} % 4 )); do s+='='; done
     base64 -d <<< "$s" 2>/dev/null
 }
-# Join code: SGJ-<base64url("j|iran_ip|foreign_ip|iran_tun|foreign_tun|ports|mtu")>
+# v4 join code, still accepted: SGJ-<base64url("j|iran_ip|foreign_ip|iran_tun|foreign_tun|ports|mtu")>
+# v5 join code adds the tunnel type and the control channel to the master panel ("-" = empty):
+#   SGJ-<base64url("k|iran|foreign|iran_tun|foreign_tun|ports|mtu|type|udp_port|token|panel_port|cert_sha256")>
+make_join_code_v5() { printf 'SGJ-%s' "$(local IFS='|'; printf 'k|%s' "$*" | b64url)"; }
 make_join_code() {
     local iran=$1 foreign=$2 itun=$3 ftun=$4 ports=$5 mtu=$6
     printf 'SGJ-%s' "$(printf 'j|%s|%s|%s|%s|%s|%s' "$iran" "$foreign" "$itun" "$ftun" "$ports" "$mtu" | b64url)"
@@ -258,10 +283,18 @@ decode_code() {
     raw=$(b64url_dec "$body") || return 1
     [[ $raw != *$'\n'* ]] || return 1
     J_TYPE=${raw%%|*}
+    J_TTYPE=gre J_UDP='' J_TOKEN='' J_PPORT='' J_FP=''
     case $J_TYPE in
         j) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU <<< "$raw"
            valid_ip "$J_IRAN" && valid_ip "$J_FOREIGN" && valid_ip "$J_ITUN" && valid_ip "$J_FTUN" &&
                valid_specs "$J_PORTS" && valid_mtu "$J_MTU";;
+        k) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU J_TTYPE J_UDP J_TOKEN J_PPORT J_FP <<< "$raw"
+           J_TYPE=j
+           J_UDP=${J_UDP#-} J_TOKEN=${J_TOKEN#-} J_PPORT=${J_PPORT#-} J_FP=${J_FP#-}
+           valid_ip "$J_IRAN" && valid_ip "$J_FOREIGN" && valid_ip "$J_ITUN" && valid_ip "$J_FTUN" &&
+               valid_specs "$J_PORTS" && valid_mtu "$J_MTU" && valid_type "$J_TTYPE" &&
+               { [[ -z $J_UDP ]] || valid_port "$J_UDP"; } && { [[ -z $J_TOKEN ]] || valid_token "$J_TOKEN"; } &&
+               { [[ -z $J_PPORT ]] || valid_ctrl "$J_IRAN:$J_PPORT:$J_FP"; };;
         i) IFS='|' read -r _ J_IRAN J_PPORT J_TOKEN J_FP <<< "$raw"
            valid_ip "$J_IRAN" && valid_port "$J_PPORT" && [[ $J_TOKEN =~ ^[0-9a-f]{32}$ && $J_FP =~ ^[0-9a-f]{64}$ ]];;
         r) IFS='|' read -r _ J_FOREIGN J_PPORT J_TOKEN J_FP J_PORTS <<< "$raw"
@@ -327,30 +360,132 @@ tunnel_preflight() {
     wan_mtu=$(cat "/sys/class/net/$dev/mtu")
     route_mtu=$(awk '{for(i=1;i<NF;i++) if($i=="mtu"){print $(i+1);exit}}' <<< "$route")
     if [[ $route_mtu =~ ^[0-9]+$ ]] && (( route_mtu < wan_mtu )); then wan_mtu=$route_mtu; fi
-    TUN_MTU=$((wan_mtu-24))
+    local overhead
+    case $T_TYPE in ipip) overhead=20;; vxlan) overhead=50;; wireguard) overhead=60;; *) overhead=24;; esac
+    TUN_MTU=$((wan_mtu-overhead))
     local want=$T_MTU
     [[ $want == auto ]] && want=$MTU
     if [[ $want == auto ]]; then
-        if (( TUN_MTU > 1476 )); then TUN_MTU=1476; fi
+        if (( TUN_MTU > 1500-overhead )); then TUN_MTU=$((1500-overhead)); fi
     elif (( want < TUN_MTU )); then TUN_MTU=$want; fi
     (( TUN_MTU >= 576 )) || { warn "Tunnel $T_ID: underlying MTU too small."; return 1; }
     MSS=$((TUN_MTU-40))
 }
+# WireGuard keys are derived from the tunnel's 256-bit token, which both ends already share,
+# so changing the tunnel type never needs a key exchange.
+wg_priv() { printf 'sutaw-wg|%s|%s' "$1" "$T_AGENT_TOKEN" | openssl dgst -sha256 -binary | base64 -w0; }
+wg_pub() {
+    { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; base64 -d <<< "$1"; } |
+        openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64 -w0
+}
+make_wireguard() {
+    local other=foreign keys rc=0
+    [[ $ROLE == foreign ]] && other=iran
+    keys=$(mktemp -d)
+    wg_priv "$ROLE" > "$keys/priv"; wg_priv psk > "$keys/psk"
+    ip link add "$T_IF" type wireguard &&
+        wg set "$T_IF" listen-port "$T_UDP" private-key "$keys/priv" peer "$(wg_pub "$(wg_priv "$other")")" \
+            preshared-key "$keys/psk" endpoint "$T_PEER_IP:$T_UDP" allowed-ips 0.0.0.0/0 persistent-keepalive 15 || rc=1
+    rm -rf "$keys"
+    return "$rc"
+}
+# Installs what a tunnel type needs and checks that this kernel supports it.
+ensure_type() {
+    local t=$1
+    if [[ $t == wireguard ]] && ! command -v wg >/dev/null; then
+        log 'Installing wireguard-tools...'
+        timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools >/dev/null 2>&1 ||
+            { timeout 120 apt-get update && timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools; } >/dev/null 2>&1 || :
+        command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
+    fi
+    type_supported "$t" || die "This server's kernel does not support $t tunnels."
+}
+type_supported() {
+    local probe=sgrechk
+    local -a opts=()
+    case $1 in
+        gre|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
+        vxlan) opts=(id 1 dstport 4789);;
+        wireguard) ;;
+        *) return 1;;
+    esac
+    ip link del "$probe" 2>/dev/null || :
+    ip link add "$probe" type "$1" "${opts[@]}" 2>/dev/null || return 1
+    ip link del "$probe" 2>/dev/null || :
+}
 make_tunnel() {
-    ip tunnel add "$T_IF" mode gre local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255
+    case $T_TYPE in
+        gre) ip tunnel add "$T_IF" mode gre local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 || return 1;;
+        ipip) ip tunnel add "$T_IF" mode ipip local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 || return 1;;
+        # A fixed source port keeps both directions in one UDP flow, which stateful firewalls on the path accept.
+        vxlan) ip link add "$T_IF" type vxlan id "$T_VNI" local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 \
+                   dstport "$T_UDP" srcport "$T_UDP" "$((T_UDP+1))" nolearning || return 1;;
+        wireguard) make_wireguard || return 1;;
+    esac
     ip link set dev "$T_IF" mtu "$TUN_MTU"
     ip -4 addr add "$T_LOCAL_TUN/30" dev "$T_IF"
     ip link set dev "$T_IF" up
     printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
 }
+# Rules for the encapsulated packets themselves. They are the only ones that depend on the tunnel type.
+tunnel_outer_rules() {
+    local -a match
+    case $T_TYPE in
+        gre) match=(-p 47);;
+        ipip) match=(-p 4);;
+        *) match=(-p udp --dport "$T_UDP");;
+    esac
+    ipt -I "$C_INPUT" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j ACCEPT
+    # An "all ports" tunnel must not forward the UDP packets that carry a tunnel.
+    if [[ $ROLE == iran && ( $T_TYPE == vxlan || $T_TYPE == wireguard ) ]]; then
+        ipt -t mangle -I "$C_MANGLE" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j RETURN
+        ipt -t nat -I "$C_NAT_PRE" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j RETURN
+    fi
+}
+del_rules_matching() { # TABLE CHAIN PATTERN
+    local line
+    local -a words
+    while read -r line; do
+        [[ $line == "-A $2 "* ]] || continue
+        read -ra words <<< "${line#-A }"
+        ipt -t "$1" -D "${words[@]}"
+    done < <(ipt -t "$1" -S "$2" 2>/dev/null | grep -E -- "$3" || :)
+}
+# Rebuild one tunnel's interface (new type, MTU or a repair) without touching the other tunnels.
+tunnel_swap() {
+    local id=$1 peer
+    lock_runtime
+    load_tunnel "$id"
+    [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
+    preflight_global
+    peer=${T_PEER_IP//./\\.}
+    ip link del "$T_IF" 2>/dev/null || ip tunnel del "$T_IF" 2>/dev/null || :
+    del_rules_matching filter "$C_INPUT" "-s $peer/32 .*-i $WAN_IF "
+    del_rules_matching mangle "$C_MSS_FWD" "-[io] $T_IF "
+    del_rules_matching mangle "$C_MSS_OUT" "-o $T_IF "
+    if [[ $ROLE == iran ]]; then
+        del_rules_matching mangle "$C_MANGLE" "-s $peer/32 .*-j RETURN"
+        del_rules_matching nat "$C_NAT_PRE" "-s $peer/32 .*-j RETURN"
+    fi
+    if ! tunnel_preflight || ! make_tunnel; then
+        ip link del "$T_IF" 2>/dev/null || :
+        printf 'error\n' > "$STATE/tunnels/$id"
+        return 1
+    fi
+    tunnel_outer_rules
+    tunnel_mss_rules
+    if [[ $ROLE == iran ]]; then ip -4 route replace "$T_DEST/32" dev "$T_IF" table "$TABLE"; fi
+    printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
+}
+# Iran node of a Foreign master created by v4.1+: also reachable through its in-tunnel agent.
+tunnel_agent_managed() { [[ $ROLE == iran && -n $T_AGENT_TOKEN && $T_LOCAL_TUN == "$MOTHER_NET".* ]]; }
 tunnel_input_rules() {
     local proto
-    ipt -A "$C_INPUT" -i "$WAN_IF" -p 47 -s "$T_PEER_IP" -d "$PUBLIC_IP" -j ACCEPT
     ipt -A "$C_INPUT" -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -p icmp -j ACCEPT
     # Replies to connections this server opens over the tunnel (live test, diagnostics).
     ipt -A "$C_INPUT" -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     # Iran managed by a mother panel: its agent answers only the Foreign tunnel IP (requests are also HMAC-signed).
-    if [[ $ROLE == iran && -n $T_AGENT_TOKEN ]]; then
+    if tunnel_agent_managed; then
         ipt -A "$C_INPUT" -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -p tcp --dport "$AGENT_PORT" -j ACCEPT
     fi
     if [[ $ROLE == foreign ]]; then
@@ -365,6 +500,8 @@ tunnel_input_rules() {
 tunnel_mss_rules() {
     ipt -t mangle -A "$C_MSS_FWD" -i "$T_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$MSS"
     ipt -t mangle -A "$C_MSS_FWD" -o "$T_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$MSS"
+    # VXLAN routes its outer packets with the inner packet's mark, which would send them to our own table.
+    if [[ $ROLE == iran ]]; then ipt -t mangle -A "$C_MSS_FWD" -o "$T_IF" -j MARK --set-xmark "0x0/$MASK"; fi
     ipt -t mangle -A "$C_MSS_OUT" -o "$T_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$MSS"
 }
 # Iran: mark + DNAT selected public ports (or all non-excluded ports) to this tunnel's Foreign server.
@@ -431,13 +568,18 @@ apply() {
         load_tunnel "$id"
         if [[ $T_ENABLED != yes ]]; then printf 'disabled\n' > "$STATE/tunnels/$id"; continue; fi
         if ! tunnel_preflight; then printf 'error\n' > "$STATE/tunnels/$id"; continue; fi
-        make_tunnel
+        if ! make_tunnel; then
+            warn "Tunnel $id: could not create a $T_TYPE interface."
+            ip link del "$T_IF" 2>/dev/null || :
+            printf 'error\n' > "$STATE/tunnels/$id"; continue
+        fi
+        tunnel_outer_rules
         tunnel_input_rules
         tunnel_mss_rules
         [[ $ROLE == iran ]] && tunnel_iran_rules
         printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
         up=$((up+1))
-        log "Tunnel $id ($T_NAME): $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
+        log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
     done
     # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
     [[ $ROLE == iran ]] && ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
@@ -460,8 +602,12 @@ stop_runtime() {
 }
 tunnel_ok() {
     local link
-    link=$(ip -4 tunnel show "$T_IF" 2>/dev/null) || return 1
-    [[ $link == *"remote $T_PEER_IP"* ]] || return 1
+    link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
+    case $T_TYPE in
+        wireguard) [[ $link == *wireguard* ]] || return 1;;
+        vxlan) [[ $link == *"vxlan id $T_VNI remote $T_PEER_IP "* ]] || return 1;;
+        *) [[ $link == *"$T_TYPE"*"remote $T_PEER_IP "* ]] || return 1;;
+    esac
     ip -o link show dev "$T_IF" | grep -Eq '<[^>]*\bUP\b' || return 1
     ip -o -4 addr show dev "$T_IF" | grep -Fq "$T_LOCAL_TUN/30"
 }
@@ -525,7 +671,7 @@ status() {
     printf 'Service: %s (%s)\n' "$(systemctl is-active "$SERVICE" 2>/dev/null || :)" "$(systemctl is-enabled "$SERVICE" 2>/dev/null || :)"
     [[ -n $PANEL_PORT ]] && printf 'Web panel: %s (port %s)\n' "$(systemctl is-active "$PANEL_SERVICE" 2>/dev/null || :)" "$PANEL_PORT"
     if local_health; then ok 'Local configuration check passed.'; else warn 'Local configuration not healthy (service stopped or damaged).'; fi
-    printf '\n%s%-4s %-14s %-16s %-14s %-12s %-22s %s%s\n' "$B" ID NAME PEER TUNNEL-IP STATE LATENCY/LOSS PORTS "$N"
+    printf '\n%s%-4s %-14s %-10s %-16s %-14s %-12s %-22s %s%s\n' "$B" ID NAME TYPE PEER TUNNEL-IP STATE LATENCY/LOSS PORTS "$N"
     for id in $(tunnel_ids); do
         load_tunnel "$id"
         st=$(cut -d' ' -f1 "$STATE/tunnels/$id" 2>/dev/null || echo down)
@@ -536,7 +682,7 @@ status() {
             if [[ $ps == reachable ]]; then st="${G}online${N}"; lat="${pr} ms / ${pl}%"; else st="${R}no-reply${N}"; lat="loss ${pl}%"; fi
         elif [[ $st == disabled ]]; then st="${D}disabled${N}"
         else st="${R}down${N}"; fi
-        printf '%-4s %-14s %-16s %-14s %-21b %-22s %s\n' "$id" "${T_NAME:0:14}" "$T_PEER_IP" "$T_LOCAL_TUN" "$st" "$lat" "$T_PORTS"
+        printf '%-4s %-14s %-10s %-16s %-14s %-21b %-22s %s\n' "$id" "${T_NAME:0:14}" "$T_TYPE" "$T_PEER_IP" "$T_LOCAL_TUN" "$st" "$lat" "$T_PORTS"
     done
     [[ -n $(tunnel_ids) ]] || warn 'No tunnels configured yet.'
     echo
@@ -550,7 +696,7 @@ probe_mtu() {
     log "Testing DF ping to $T_PEER_TUN over $T_IF; nothing will be changed."
     while (( lo <= hi )); do
         mid=$(( (lo+hi)/2 ))
-        if ping -4 -I "$T_IF" -M do -s "$((mid-28))" -c 2 -W 1 "$T_PEER_TUN" >/dev/null 2>&1; then best=$mid; lo=$((mid+1)); else hi=$((mid-1)); fi
+        if ping -4 -I "$T_IF" -M "do" -s "$((mid-28))" -c 2 -W 1 "$T_PEER_TUN" >/dev/null 2>&1; then best=$mid; lo=$((mid+1)); else hi=$((mid-1)); fi
     done
     (( best > 0 )) || die 'No DF probe succeeded; check peer connectivity.'
     ok "Largest successful packet through tunnel $id: $best bytes (interface MTU $hi)."
@@ -560,7 +706,7 @@ probe_mtu() {
 write_units() {
     cat > "$UNIT_DIR/$SERVICE" <<EOF
 [Unit]
-Description=SUTAW-Gre IPv4 GRE tunnels
+Description=SUTAW-Gre tunnels
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=180
@@ -615,7 +761,7 @@ EOF
 write_agent_unit() {
     cat > "$UNIT_DIR/$AGENT_SERVICE" <<EOF
 [Unit]
-Description=SUTAW-Gre agent (remote management by the mother panel)
+Description=SUTAW-Gre agent (connects this node to the master panel)
 After=network-online.target $SERVICE
 [Service]
 ExecStart=/usr/bin/env python3 -I $HELPER agent
@@ -630,9 +776,11 @@ EOF
 has_agent() {
     [[ -f $CONFIG ]] || return 1
     SUTAW_QUIET=1 load_config
-    [[ $ROLE == iran ]] || return 1
     local id
-    for id in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$id"; [[ -n $T_AGENT_TOKEN ]] && return 0; done
+    for id in $(tunnel_ids); do
+        SUTAW_QUIET=1 load_tunnel "$id"
+        if [[ -n $T_CTRL ]] || tunnel_agent_managed; then return 0; fi
+    done
     return 1
 }
 validate_core() {
@@ -691,6 +839,8 @@ deploy() (
     # Clean any runtime the stop above did not (v2/v3 runtime left up by an in-place file swap).
     "$INSTALL_PATH" stop-runtime >/dev/null
     bash "$INSTALL_PATH" emit-helper > "$HELPER.new"
+    helper_changed=0
+    cmp -s "$HELPER.new" "$HELPER" || helper_changed=1
     chmod 0644 "$HELPER.new"; mv -f "$HELPER.new" "$HELPER"
     if [[ -n $stage ]]; then
         if [[ -f $stage/sutaw-gre.conf ]]; then install -m 0600 "$stage/sutaw-gre.conf" "$CONFIG"; fi
@@ -715,6 +865,8 @@ deploy() (
     if [[ -f $UNIT_DIR/$AGENT_SERVICE ]]; then systemctl enable --now "$AGENT_SERVICE" >/dev/null 2>&1 || warn 'Agent failed to start.'
     else systemctl disable --now "$AGENT_SERVICE" >/dev/null 2>&1 || :; fi
     committed=1
+    # Running panel/agent keep the old code until restarted. --no-block: this deploy may be their own child.
+    if (( helper_changed )); then systemctl --no-block try-restart "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :; fi
     ok 'Deployment complete; tunnels started and health timer enabled.'
 )
 check_config() {
@@ -837,18 +989,22 @@ summary() {
     printf '\n  Open this menu any time by typing:  %s%smdtun%s\n' "$B" "$G" "$N"
     printf '%s%s%s\n\n' "$G" "$line" "$N"
 }
-# stage_new_tunnel PEER PORTS NAME -> writes $STAGE/tunnels/<id>.conf and sets NEW_ID.
+new_token() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+# stage_new_tunnel PEER PORTS NAME [TYPE] [UDP_PORT] -> writes $STAGE/tunnels/<id>.conf and sets NEW_ID.
 stage_new_tunnel() {
     local peer=$1 ports name=${3:-} id i
     ports=$(norm_specs "${2:-all}")
     valid_ip "$peer" || die "Invalid Foreign IPv4: $peer"
+    valid_type "${4:-gre}" || die "Invalid tunnel type: $4 (one of: $TYPES)"
+    [[ -z ${5:-} ]] || valid_port "$5" || die "Invalid UDP port: $5"
     [[ $peer != "$PUBLIC_IP" ]] || die 'Foreign IP cannot be this server.'
     valid_specs "$ports" || die "Invalid ports: $ports (examples: 2050  2080:443  3000-3100  all)"
     valid_name "$name" || die 'Invalid name (max 40 chars, no quotes or shell symbols).'
     for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ $T_PEER_IP != "$peer" ]] || die "A tunnel to $peer already exists (id $i)."; done
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
-    T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=
+    T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
+    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL=
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
     validate_stage || die 'Tunnel rejected.'
@@ -892,20 +1048,23 @@ tunnel_set_ports() (
 tunnel_add_managed() (
     root; deps; SUTAW_QUIET=1 load_config
     [[ $ROLE == foreign ]] || die 'Managed tunnels are created on the Foreign (mother) server.'
-    local peer='' ltun='' ptun='' ports='all' name='' token='' id i existing=''
+    local peer='' ltun='' ptun='' ports='all' name='' token='' type=gre udp='' id i existing=''
     while (( $# )); do
         case $1 in
             --peer) peer=$2;; --local-tun) ltun=$2;; --peer-tun) ptun=$2;; --ports) ports=$2;; --name) name=$2;; --agent-token) token=$2;;
+            --type) type=$2;; --udp-port) udp=$2;;
             *) die "Unknown option $1";;
         esac
         shift 2
     done
-    valid_ip "$peer" && valid_ip "$ltun" && valid_ip "$ptun" && valid_specs "$ports" && valid_name "$name" && [[ $token =~ ^[0-9a-f]{64}$ ]] || die 'Invalid managed tunnel parameters.'
+    valid_ip "$peer" && valid_ip "$ltun" && valid_ip "$ptun" && valid_specs "$ports" && valid_name "$name" && valid_token "$token" && valid_type "$type" || die 'Invalid managed tunnel parameters.'
     for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ $T_PEER_IP == "$peer" ]] && existing=$i; done
+    ensure_type "$type" >&2
     id=${existing:-$(free_tunnel_id)}
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
     T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
+    T_TYPE=$type T_PORT=$udp T_CTRL=
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Tunnel rejected.'
     deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -915,7 +1074,13 @@ used_nets() { local i; for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"
 join_code_for() {
     local id=$1
     SUTAW_QUIET=1 load_tunnel "$id"
-    make_join_code "$PUBLIC_IP" "$T_PEER_IP" "$T_LOCAL_TUN" "$T_PEER_TUN" "$T_PORTS" "$T_MTU"
+    local pport=- fp=-
+    if [[ -n $PANEL_PORT && -f $CONF_DIR/panel.crt ]]; then
+        pport=$PANEL_PORT
+        fp=$(openssl x509 -in "$CONF_DIR/panel.crt" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+    fi
+    make_join_code_v5 "$PUBLIC_IP" "$T_PEER_IP" "$T_LOCAL_TUN" "$T_PEER_TUN" "$T_PORTS" "$T_MTU" \
+        "$T_TYPE" "${T_PORT:--}" "${T_AGENT_TOKEN:--}" "$pport" "$fp"
 }
 print_join() {
     local id=$1 code
@@ -935,10 +1100,11 @@ show_join_codes() {
 tunnel_add() (
     root; deps; SUTAW_QUIET=1 load_config
     [[ $ROLE == iran ]] || die 'On a Foreign (mother) server add Iran servers from the web panel (+ button).'
-    local peer='' ports='' name='' yes=0 code_only=0
+    local peer='' ports='' name='' type='' udp='' yes=0 code_only=0
     while (( $# )); do
         case $1 in
             --peer) peer=${2:-}; shift 2;; --ports) ports=${2:-}; shift 2;; --name) name=${2:-}; shift 2;;
+            --type) type=${2:-}; shift 2;; --udp-port) udp=${2:-}; shift 2;;
             --yes|-y) yes=1; shift;; --code-only) code_only=1; yes=1; shift;;
             *) die "Unknown option $1";;
         esac
@@ -946,8 +1112,12 @@ tunnel_add() (
     [[ -n $peer ]] || ask peer 'Foreign public IPv4' ''
     [[ -n $ports ]] || ask ports 'Ports to forward (e.g. 2050 2080:443 3000-3100, or all)' 'all'
     (( yes )) || [[ -n $name ]] || ask name 'Name' "foreign-$(free_tunnel_id)"
+    (( yes )) || [[ -n $type ]] || ask type "Tunnel type ($TYPES)" gre
+    type=${type:-gre}
+    valid_type "$type" || die "Invalid tunnel type: $type (one of: $TYPES)"
+    ensure_type "$type" >&2
     new_stage; trap 'rm -rf "$STAGE"' EXIT
-    stage_new_tunnel "$peer" "$ports" "$name"
+    stage_new_tunnel "$peer" "$ports" "$name" "$type" "$udp"
     (( yes )) || confirm "Create tunnel $NEW_ID to $peer?" || exit 0
     if (( code_only )); then
         deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -956,6 +1126,79 @@ tunnel_add() (
         deploy "$INSTALL_PATH" "$STAGE"
         print_join "$NEW_ID"
     fi
+)
+# tunnel-set ID [--type T] [--udp-port P] [--mtu M] [--name N] [--ctrl C] [--check]
+# Changes one tunnel in place; if the new setup cannot be created the old one is put back.
+tunnel_set() (
+    root; deps; SUTAW_QUIET=1 load_config
+    local id=${1:-} check=0 swap=0 conf old
+    valid_id "$id" && [[ -f $TUN_DIR/$id.conf ]] || die 'Unknown tunnel id.'
+    shift
+    SUTAW_QUIET=1 load_tunnel "$id"
+    while (( $# )); do
+        case $1 in
+            --type) valid_type "${2:-}" || die "Invalid tunnel type (one of: $TYPES)"; T_TYPE=$2 swap=1; shift 2;;
+            --udp-port) [[ -z ${2:-} ]] || valid_port "$2" || die 'Invalid UDP port.'; T_PORT=${2:-} swap=1; shift 2;;
+            --mtu) valid_mtu "${2:-}" || die 'Invalid MTU (576-9000 or auto).'; T_MTU=$2 swap=1; shift 2;;
+            --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
+            --ctrl) valid_ctrl "${2:-}" || die 'Invalid control address.'; T_CTRL=$2; shift 2;;
+            --check) check=1; shift;;
+            *) die "Unknown option $1";;
+        esac
+    done
+    if [[ $T_TYPE == wireguard && -z $T_AGENT_TOKEN ]]; then die 'This tunnel has no token yet; run its join command on the other server once.'; fi
+    (( swap )) && ensure_type "$T_TYPE" >&2
+    (( check )) && exit 0
+    conf=$TUN_DIR/$id.conf old=$(mktemp)
+    cp "$conf" "$old"
+    save_tunnel "$conf"
+    if (( swap )) && ! tunnel_swap "$id"; then
+        install -m 0600 "$old" "$conf"; rm -f "$old"
+        tunnel_swap "$id" || warn 'The previous tunnel could not be restored either.'
+        die "Could not create the $T_TYPE tunnel; the previous settings were restored."
+    fi
+    rm -f "$old"
+    ok "Tunnel $id updated."
+)
+tunnel_enable() (
+    root; deps; SUTAW_QUIET=1 load_config
+    local id=${1:-}
+    valid_id "$id" && [[ -f $TUN_DIR/$id.conf ]] || die 'Unknown tunnel id.'
+    [[ ${2:-} == yes || ${2:-} == no ]] || die 'Use yes or no.'
+    SUTAW_QUIET=1 load_tunnel "$id"
+    [[ $T_ENABLED != "$2" ]] || exit 0
+    T_ENABLED=$2
+    new_stage; trap 'rm -rf "$STAGE"' EXIT
+    save_tunnel "$STAGE/tunnels/$id.conf"
+    deploy "$INSTALL_PATH" "$STAGE" >&2
+)
+# Tunnels made before v5 on a master have no token; the node needs one to report to the panel.
+ensure_tokens() {
+    root; SUTAW_QUIET=1 load_config
+    local id
+    [[ $ROLE == iran && -f $PANEL_CONF ]] || return 0
+    for id in $(tunnel_ids); do
+        SUTAW_QUIET=1 load_tunnel "$id"
+        [[ -z $T_AGENT_TOKEN && -z $T_CTRL ]] || continue
+        T_AGENT_TOKEN=$(new_token)
+        save_tunnel "$TUN_DIR/$id.conf"
+    done
+}
+# restore-dir DIR: replace all tunnels with DIR/tunnels/*.conf (validated, with rollback).
+restore_dir() (
+    root; deps; SUTAW_QUIET=1 load_config
+    local dir=${1:-} id f
+    [[ -d $dir/tunnels ]] || die 'No backup to restore.'
+    new_stage; trap 'rm -rf "$STAGE"' EXIT
+    for f in "$dir"/tunnels/*.conf; do
+        [[ -f $f ]] || continue
+        id=${f##*/}; id=${id%.conf}
+        valid_id "$id" || die 'Invalid tunnel id in backup.'
+        install -m 0600 "$f" "$STAGE/tunnels/$id.conf"
+    done
+    tunnel_ids > "$STAGE/remove"
+    validate_stage || die 'Backup rejected.'
+    deploy "$INSTALL_PATH" "$STAGE" >&2
 )
 tunnel_del() (
     root; deps; SUTAW_QUIET=1 load_config
@@ -972,10 +1215,10 @@ tunnel_del() (
 )
 list_tunnels() {
     local id
-    printf '\n%s%-4s %-16s %-16s %-15s %s%s\n' "$B" ID NAME PEER TUNNEL-IP PORTS "$N"
+    printf '\n%s%-4s %-16s %-10s %-16s %-15s %s%s\n' "$B" ID NAME TYPE PEER TUNNEL-IP PORTS "$N"
     for id in $(tunnel_ids); do
         SUTAW_QUIET=1 load_tunnel "$id"
-        printf '%-4s %-16s %-16s %-15s %s%s\n' "$id" "${T_NAME:0:16}" "$T_PEER_IP" "$T_LOCAL_TUN" "$T_PORTS" "$([[ $T_ENABLED == no ]] && echo ' (disabled)')"
+        printf '%-4s %-16s %-10s %-16s %-15s %s%s\n' "$id" "${T_NAME:0:16}" "$T_TYPE" "$T_PEER_IP" "$T_LOCAL_TUN" "$T_PORTS" "$([[ $T_ENABLED == no ]] && echo ' (disabled)')"
     done
     echo
 }
@@ -1028,7 +1271,9 @@ join_cmd() (
         for i in $(tunnel_ids); do SUTAW_QUIET=1 load_tunnel "$i"; [[ ${T_LOCAL_TUN%.*} != "${J_FTUN%.*}" ]] || die "Inner subnet ${J_FTUN%.*}.0/30 already used by tunnel $i."; done
     fi
     T_ID=$id T_NAME=iran-$id T_PEER_IP=$J_IRAN T_LOCAL_TUN=$J_FTUN T_PEER_TUN=$J_ITUN T_PORTS=$J_PORTS
-    T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=
+    T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$J_TOKEN
+    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP}
+    ensure_type "$T_TYPE"
     save_tunnel "$STAGE/tunnels/$id.conf"
     src=$(source_file)
     deploy "$src" "$STAGE"
@@ -1036,13 +1281,13 @@ join_cmd() (
     SUTAW_QUIET=1 load_config; load_tunnel "$id"
     probe_tunnel 4
     if [[ ${PROBE%% *} == reachable ]]; then ok "Connected! Tunnel to Iran $J_IRAN is up (latency $(cut -d' ' -f2 <<< "$PROBE") ms)."
-    else warn "Tunnel created but Iran $J_IRAN does not answer yet. Make sure the tunnel exists on Iran and GRE (protocol 47) is not blocked."; fi
-    ok 'For a full check run "Live tunnel test" on the Iran server and paste its code here.'
+    else warn "Tunnel created but Iran $J_IRAN does not answer yet. The panel shows why and can switch the tunnel type."; fi
+    [[ -z $T_CTRL ]] || ok 'This server now reports to the panel; tests and changes are done there.'
     printf '\n  Open the menu any time by typing:  %s%smdtun%s\n\n' "$B" "$G" "$N"
 )
 # Iran side of a mother-panel invite (SGR- code): register with the Foreign panel, then build the tunnel.
 join_mother() {
-    local helper resp itun ftun name token src
+    local helper resp itun ftun name token type udp src
     ROLE=iran PUBLIC_IP='' SSH_PORT='' EXCLUDE_TCP='' EXCLUDE_UDP='' MTU=auto
     if [[ -f $CONFIG ]]; then
         SUTAW_QUIET=1 load_config
@@ -1062,11 +1307,14 @@ join_mother() {
     helper=$(mktemp); helper_src > "$helper"
     resp=$(python3 -I "$helper" redeem-iran "$J_FOREIGN" "$J_PPORT" "$J_TOKEN" "$J_FP" "$PUBLIC_IP" "$(used_nets)") || { rm -f "$helper"; die 'Registration failed.'; }
     rm -f "$helper"
-    read -r itun ftun token name <<< "$resp"
-    valid_ip "$itun" && valid_ip "$ftun" && [[ $token =~ ^[0-9a-f]{64}$ ]] || die 'Mother panel returned invalid data.'
+    read -r itun ftun token name type udp <<< "$resp"
+    type=${type:-gre}
+    valid_ip "$itun" && valid_ip "$ftun" && valid_token "$token" && valid_type "$type" && { [[ -z $udp ]] || valid_port "$udp"; } || die 'Mother panel returned invalid data.'
     [[ -n $name ]] && valid_name "$name" || name=mother
     SUTAW_QUIET=1 load_tunnel_file "$STAGE/tunnels/$NEW_ID.conf"
     T_LOCAL_TUN=$itun T_PEER_TUN=$ftun T_AGENT_TOKEN=$token T_NAME=$name
+    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP
+    ensure_type "$type"
     save_tunnel "$STAGE/tunnels/$NEW_ID.conf"
     validate_stage || die 'Tunnel rejected.'
     src=$(source_file)
@@ -1075,7 +1323,7 @@ join_mother() {
     SUTAW_QUIET=1 load_config; load_tunnel "$NEW_ID"
     probe_tunnel 4
     if [[ ${PROBE%% *} == reachable ]]; then ok "Connected to mother panel server $J_FOREIGN (latency $(cut -d' ' -f2 <<< "$PROBE") ms). Manage it from the panel."
-    else warn "Tunnel created but $J_FOREIGN does not answer yet; check that GRE (protocol 47) is not blocked."; fi
+    else warn "Tunnel created but $J_FOREIGN does not answer yet; the panel shows why and can switch the tunnel type."; fi
     printf '\n  Open the menu any time by typing:  %s%smdtun%s\n\n' "$B" "$G" "$N"
 }
 setup_foreign() (
@@ -1135,7 +1383,7 @@ live_test() {
 # ---------------------------------------------------------------- web panel
 panel_install() (
     root; deps; SUTAW_QUIET=1 load_config
-    local port user pass base salt hash fp auto=0
+    local port user pass base hash auto=0
     [[ ${1:-} == --auto ]] && auto=1
     if [[ -f $PANEL_CONF ]]; then
         (( auto )) && exit 0
@@ -1146,7 +1394,7 @@ panel_install() (
     (( auto )) || ask port 'Panel port' "$port"
     valid_port "$port" || die 'Invalid port.'
     [[ $port != "$SSH_PORT" ]] || die 'Port is the SSH port.'
-    user=admin
+    user='admin'
     pass=$(head -c 64 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 16)
     base=$(head -c 64 /dev/urandom | tr -dc 'a-z0-9' | head -c 10)
     mkdir -p "$CONF_DIR"; chmod 700 "$CONF_DIR"
@@ -1215,11 +1463,9 @@ update_core() (
     warn "Downloaded $remote from GitHub."
     [[ ${1:-} == --yes ]] || confirm 'Install downloaded version?' || exit 0
     deploy "$tmp"
-    systemctl --no-block try-restart "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :
 )
 upgrade_local() {
     deploy "$(source_file)"
-    systemctl --no-block try-restart "$PANEL_SERVICE" "$AGENT_SERVICE" 2>/dev/null || :
 }
 remove_all() {
     root; deps
@@ -1244,7 +1490,7 @@ install_deps() {
 }
 banner() {
     printf '\n%s╔══════════════════════════════════════════════╗%s\n' "$C" "$N"
-    printf '%s║%s  %sSUTAW-Gre v%-6s%s  Multi-tunnel GRE manager %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
+    printf '%s║%s  %sSUTAW-Gre v%-6s%s  Multi-tunnel manager     %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
     printf '%s╚══════════════════════════════════════════════╝%s\n' "$C" "$N"
     if [[ -f $CONFIG ]]; then
         ( SUTAW_QUIET=1 load_config 2>/dev/null && printf '  %s%s%s server | %s | tunnels: %s | service: %s\n' "$B" "$ROLE" "$N" "$PUBLIC_IP" "$(tunnel_ids | wc -l)" "$(systemctl is-active "$SERVICE" 2>/dev/null || :)" ) || :
@@ -1271,7 +1517,7 @@ menu() {
    5) List tunnels / join commands
    6) Add Foreign server (Iran only)
    7) Remove a tunnel
-   8) Change ports of a tunnel
+   8) Change ports of a tunnel        17) Change tunnel type (GRE / IPIP / VXLAN / WireGuard)
   ${B}Diagnostics${N}
    9) Live tunnel test (Iran: get code / Foreign: paste code)
   10) Status
@@ -1289,6 +1535,8 @@ EOF
         5) root; SUTAW_QUIET=1 load_config; list_tunnels; [[ $ROLE == iran ]] && show_join_codes;;
         6) tunnel_add;; 7) tunnel_del;;
         8) SUTAW_QUIET=1 load_config; id=$(pick_tunnel ''); ask p 'New ports (e.g. 2050 2080:443, or all)' ''; tunnel_set_ports "$id" "$p";;
+        17) SUTAW_QUIET=1 load_config; id=$(pick_tunnel ''); ask p "New type ($TYPES)" vxlan
+            tunnel_set "$id" --type "$p"; warn 'The other server must use the same type (automatic when it is linked to the panel).';;
         9) live_test;; 10) status;; 11) probe_mtu;;
         12) systemctl restart "$SERVICE"; status;; 13) systemctl stop "$SERVICE";;
         14) update_core;; 15) upgrade_local;; 16) remove_all;; 0) return 0;;
@@ -1301,7 +1549,10 @@ Usage: sutaw-gre.sh [command]
   menu                         interactive menu (default)
   install-iran | install-foreign
   join <code>                  connect this Foreign server using a code from Iran / panel
-  tunnel-add [--peer IP] [--ports "2050 2080:443 3000-3100|all"] [--name N] [--yes]
+  tunnel-add [--peer IP] [--ports "2050 2080:443 3000-3100|all"] [--name N]
+             [--type gre|ipip|vxlan|wireguard] [--udp-port P] [--yes]
+  tunnel-set <id> [--type T] [--udp-port P] [--mtu M] [--name N]
+  tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands
   test [id | <code>]           live test: on Iran prints a code, on Foreign paste it
@@ -1314,7 +1565,8 @@ EOF
 emit_helper() {
 cat <<'SUTAW_PY_EOF'
 #!/usr/bin/env python3
-# SUTAW-Gre helper: live tunnel test (server/client), web panel, invite redemption.
+# SUTAW-Gre helper: live tunnel test, web panel with monitoring, node agent, invite redemption.
+# Built from src/helper and src/web by tools/build.py.
 HELPER_VERSION = "__VERSION__"
 
 import base64
@@ -1327,19 +1579,26 @@ import re
 import secrets
 import signal
 import socket
+import sqlite3
 import ssl
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONFIG = os.environ.get("SUTAW_CONFIG", "/etc/sutaw-gre.conf")
 CONF_DIR = os.environ.get("SUTAW_CONF_DIR", "/etc/sutaw-gre")
 TUN_DIR = os.path.join(CONF_DIR, "tunnels")
 PANEL_CONF = os.path.join(CONF_DIR, "panel.conf")
+SETTINGS = os.path.join(CONF_DIR, "settings.json")
 INVITES = os.path.join(CONF_DIR, "invites.json")
 STATE = os.environ.get("SUTAW_STATE", "/var/lib/sutaw-gre")
 CLI = os.environ.get("SUTAW_CLI", "/usr/local/sbin/sutaw-gre.sh")
@@ -1348,6 +1607,8 @@ C_INPUT = "SUTAWG_IN"
 AGENT_PORT = 7420
 MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
+TYPES = ("gre", "ipip", "vxlan", "wireguard")
+TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
 
 TTY = sys.stdout.isatty()
 def _c(code):
@@ -1396,7 +1657,8 @@ def load_tunnels():
                     "local_tun": t.get("LOCAL_TUN", ""), "peer_tun": t.get("PEER_TUN", ""),
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
                     "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
-                    "agent_token": t.get("AGENT_TOKEN", "")})
+                    "agent_token": t.get("AGENT_TOKEN", ""), "ctrl": t.get("CTRL", ""),
+                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "mtu": t.get("MTU", "") or "auto"})
     res.sort(key=lambda x: x["id"])
     return res
 
@@ -1462,6 +1724,59 @@ def ping_stats(target, count=10, interval=0.2, iface=None, timeout=1):
     return {"loss": float(loss.group(1)) if loss else 100.0,
             "min": float(rtt.group(1)) if rtt else None, "avg": float(rtt.group(2)) if rtt else None,
             "max": float(rtt.group(3)) if rtt else None, "jitter": float(rtt.group(4)) if rtt else None}
+
+
+def iface_counters(iface):
+    base = f"/sys/class/net/{iface}/statistics/"
+    return {k: read_int(base + k) for k in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")}
+
+
+def listening_ports():
+    """Ports with a service reachable from outside (loopback-only listeners are left out)."""
+    out = {"tcp": set(), "udp": set()}
+    for proto in ("tcp", "udp"):
+        for fam in ("", "6"):
+            try:
+                with open(f"/proc/net/{proto}{fam}") as f:
+                    rows = f.read().splitlines()[1:]
+            except OSError:
+                continue
+            for row in rows:
+                p = row.split()
+                addr, port = p[1].split(":")
+                if p[3] != ("0A" if proto == "tcp" else "07"):
+                    continue
+                if (not fam and addr.endswith("7F")) or addr == "00000000000000000000000001000000":
+                    continue
+                out[proto].add(int(port, 16))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def port_targets(ports):
+    """[(iran_port, foreign_port)] of a port spec; a range is represented by its first port."""
+    res = []
+    for s in ([] if ports == "all" else ports.split()):
+        m = re.fullmatch(r"(\d+)(?:([-:])(\d+))?", s)
+        if m:
+            a = int(m.group(1))
+            res.append((a, int(m.group(3)) if m.group(2) == ":" else a))
+    return res
+
+
+def write_json(path, obj):
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
 
 
 # ------------------------------------------------------------------ live test protocol
@@ -1668,7 +1983,9 @@ class TestClient:
 
     def step(self, name, status, detail=""):
         self.checks.append({"name": name, "status": status, "detail": detail})
-        if not self.as_json:
+        if self.as_json:
+            print(json.dumps({"step": self.checks[-1]}), flush=True)
+        else:
             icon = {"ok": GREEN + "✔", "warn": YELLOW + "!", "fail": RED + "✘", "skip": DIM + "-"}[status]
             print(f"  {icon}{RESET} {name:<34} {DIM}{detail}{RESET}")
 
@@ -1702,10 +2019,10 @@ class TestClient:
         self.metrics.update({"ping_loss": p["loss"], "ping_avg": p["avg"], "ping_jitter": p["jitter"],
                              "ping_min": p["min"], "ping_max": p["max"]})
         if p["avg"] is None:
-            self.step("GRE ping (ICMP)", "fail", "no reply - GRE (protocol 47) blocked or tunnel missing on Iran")
+            self.step("Tunnel ping (ICMP)", "fail", "no reply through the tunnel")
         else:
             st = "ok" if p["loss"] <= 2 else "warn"
-            self.step("GRE ping (ICMP)", st, f"avg {p['avg']:.1f} ms  jitter {p['jitter']:.1f} ms  loss {p['loss']:.0f}%")
+            self.step("Tunnel ping (ICMP)", st, f"avg {p['avg']:.1f} ms  jitter {p['jitter']:.1f} ms  loss {p['loss']:.0f}%")
 
         try:
             ctl = self.connect()
@@ -1898,7 +2215,7 @@ class TestClient:
         return tcp_ok, udp_ok
 
     def public_path_test(self):
-        """Real user path: Internet -> Iran public IP:port -> GRE -> this server."""
+        """Real user path: Internet -> Iran public IP:port -> tunnel -> this server."""
         c = self.c
         results = []
         if c["mode"] == "a":
@@ -1992,34 +2309,40 @@ def die(msg):
 
 
 # ------------------------------------------------------------------ invite redemption
-def pinned_post(host, port, fp, path, obj):
-    """POST JSON over TLS to a panel whose certificate SHA-256 is pinned by the invite code."""
+def pinned_request(host, port, fp, path, obj, headers=None, timeout=240, connect_timeout=15, ca=None):
+    """POST JSON over TLS to a panel whose certificate SHA-256 is pinned by the join code. Raises on any failure."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # verified below by pinned SHA-256 fingerprint from the code
     body = json.dumps(obj).encode()
-    with socket.create_connection((host, int(port)), timeout=15) as raw:
+    extra = "".join(f"{k}: {v}\r\n" for k, v in (headers(body) if headers else {}).items())
+    with socket.create_connection((host, int(port)), timeout=connect_timeout) as raw:
         with ctx.wrap_socket(raw) as s:
-            der = s.getpeercert(binary_form=True)
-            if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), fp):
-                die("Panel certificate does not match the code (possible interception). Aborting.")
-            s.settimeout(240)
-            s.sendall(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: " + host.encode() + b"\r\nContent-Type: application/json\r\n"
-                      b"Content-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+            if not hmac.compare_digest(hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest(), fp):
+                raise RuntimeError("Panel certificate does not match the code (possible interception).")
+            s.settimeout(timeout)
+            s.sendall(f"POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n{extra}"
+                      f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
             data = b""
             while True:
                 b = s.recv(65536)
                 if not b:
                     break
                 data += b
-    _, _, payload = data.partition(b"\r\n\r\n")
     try:
-        res = json.loads(payload.decode())
+        res = json.loads(data.partition(b"\r\n\r\n")[2].decode())
     except ValueError:
-        die("Unexpected response from panel.")
+        raise RuntimeError("Unexpected response from panel.") from None
     if not res.get("ok"):
-        die("Panel refused: " + str(res.get("error", "unknown error")))
+        raise RuntimeError("Panel refused: " + str(res.get("error", "unknown error")))
     return res
+
+
+def pinned_post(host, port, fp, path, obj):
+    try:
+        return pinned_request(host, port, fp, path, obj)
+    except (OSError, RuntimeError) as e:
+        die(str(e))
 
 
 def redeem_iran(foreign, port, token, fp, my_ip, used):
@@ -2032,7 +2355,9 @@ def redeem_iran(foreign, port, token, fp, my_ip, used):
     if not re.fullmatch(r"[0-9a-f]{64}", str(res.get("agent_token", ""))):
         die("Master panel returned an invalid token.")
     name = re.sub(r"[^\w.\-]", "_", str(res.get("name", "")))[:40] or "master"
-    print(res["itun"], res["ftun"], res["agent_token"], name)
+    ttype = res.get("type") if res.get("type") in TYPES else "gre"
+    udp = str(res.get("udp_port") or "")
+    print(res["itun"], res["ftun"], res["agent_token"], name, ttype, udp if udp.isdigit() else "")
 
 
 def sign(token, ts, nonce, body):
@@ -2067,17 +2392,251 @@ def cli_run(*args, timeout=240):
     return r.returncode, r.stdout.strip(), re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + "\n" + r.stderr).strip()
 
 
-def run_agent():
-    """Iran node agent: lets the master panel (on Foreign) read status and manage this node's tunnel to it."""
-    nonces = {}
-    lock = threading.Lock()
+def telegram_send(token, chat, text, timeout=10):
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text, "disable_web_page_preview": "true"}).encode()
+    try:
+        with urllib.request.urlopen(f"{TG_API}/bot{token}/sendMessage", data, timeout=timeout) as r:
+            return bool(json.load(r).get("ok"))
+    except urllib.error.HTTPError as e:
+        # Telegram answered: a wrong token or chat id is a settings mistake, not a network problem.
+        try:
+            why = json.load(e).get("description", "")
+        except ValueError:
+            why = ""
+        raise ValueError(f"Telegram: {why or e.code}") from None
 
+
+def spawn_cli(*args):
+    """Start a CLI action that may restart this very service, detached from it."""
+    subprocess.Popen([CLI] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def supported_types():
+    return [x for x in TYPES if subprocess.run([CLI, "type-supported", x], capture_output=True).returncode == 0]
+
+
+def run_test_client(code, on_update):
+    """Run the live-test client and report each finished step: on_update(steps, result, error)."""
+    steps, result = [], None
+    p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "testclient", code, "--json"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    killer = threading.Timer(240, p.kill)
+    killer.start()
+    try:
+        for line in p.stdout:
+            if not line.startswith("{"):
+                continue
+            d = json.loads(line)
+            if "step" in d:
+                steps.append(d["step"])
+                on_update(steps, None, None)
+            else:
+                result = d
+        err = re.sub(r"\x1b\[[0-9;]*m", "", p.stderr.read()).strip()
+        p.wait()
+    finally:
+        killer.cancel()
+    on_update(steps, result, None if result else (err or "test client stopped"))
+
+
+class Node:
+    """Node side: keeps an outbound HTTPS link to the master panel for every tunnel that has a control address.
+
+    The link does not run through the tunnel, so a blocked tunnel can still be diagnosed and repaired.
+    """
+    HOLD = 12
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.threads = {}
+        self.tests = {}
+        self.types = supported_types()
+
+    def handle(self, t, req):
+        cmd = req.get("cmd")
+        role = load_global()["role"]
+        if cmd == "status":
+            return {"version": HELPER_VERSION, "ports": t["ports"], "public_ip": load_global()["public_ip"],
+                    "hostname": socket.gethostname()}
+        if cmd == "set_ports":
+            ports = str(req.get("ports", "")).strip()
+            rc, _, msg = cli_run("tunnel-set-ports", str(t["id"]), ports, "--check")
+            if rc != 0:
+                raise ValueError(re.sub(r"^Tunnel \d+: ", "", last_error(msg)))
+            self.later("tunnel-set-ports", str(t["id"]), ports)
+            return {}
+        if cmd == "set_ctrl":
+            rc, _, msg = cli_run("tunnel-set", str(t["id"]), "--ctrl", str(req.get("ctrl", "")))
+            if rc != 0:
+                raise ValueError(last_error(msg))
+            return {}
+        if cmd == "repair":
+            self.later("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
+            return {}
+        if cmd == "remove":
+            self.later("tunnel-del", str(t["id"]), "--yes")
+            return {}
+        if cmd == "update":
+            spawn_cli("update", "--yes")
+            return {}
+        if cmd == "telegram":
+            return {"sent": telegram_send(str(req.get("token", "")), str(req.get("chat", "")), str(req.get("text", ""))[:3500])}
+        if cmd == "test_start" and role == "iran":
+            return {"code": start_test_server(t["id"])}
+        if cmd == "test_run" and role == "foreign":
+            code = str(req.get("code", ""))
+            if parse_test_code(code)["itun"] != t["peer_tun"]:
+                raise ValueError("test code is for another tunnel")
+            with self.lock:
+                if self.tests.get(t["id"], {}).get("state") == "running":
+                    raise ValueError("a test is already running")
+                self.tests[t["id"]] = {"state": "running", "steps": []}
+            threading.Thread(target=self.run_test, args=(t["id"], code), daemon=True).start()
+            return {}
+        raise ValueError("unknown command")
+
+    @staticmethod
     def later(*args):
-        # Changes restart the tunnels (and this very connection), so they run after the reply is sent.
+        # Changes restart the tunnel (possibly this very connection), so they run after the reply is sent.
         def go():
             time.sleep(1.5)
             cli_run(*args)
         threading.Thread(target=go, daemon=True).start()
+
+    def run_test(self, tid, code):
+        def update(steps, result, error):
+            state = "done" if result else "error" if error else "running"
+            self.tests[tid] = {"state": state, "steps": list(steps), "result": result, "error": error}
+        try:
+            run_test_client(code, update)
+        except Exception as e:
+            update([], None, str(e))
+
+    def report(self, t):
+        c = iface_counters(t["iface"])
+        test = self.tests.get(t["id"])
+        return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types,
+                "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
+                "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
+                "listen": listening_ports() if load_global()["role"] == "foreign" else None,
+                "test": dict(test) if test else None}
+
+    def reconcile(self, t, want, memo):
+        """The master's settings win: bring this end to the same type, UDP port and MTU."""
+        args = []
+        if want.get("type") in TYPES and want["type"] != t["type"]:
+            args += ["--type", want["type"]]
+        if str(want.get("udp_port", "")) != t["udp_port"]:
+            args += ["--udp-port", str(want.get("udp_port", ""))]
+        if want.get("mtu") and want["mtu"] != t["mtu"]:
+            args += ["--mtu", str(want["mtu"])]
+        key = json.dumps(args)
+        if not args or (memo.get("key") == key and time.time() < memo.get("retry", 0)):
+            return
+        rc, _, msg = cli_run("tunnel-set", str(t["id"]), *args)
+        memo.update(key=key, retry=time.time() + 60, error=None if rc == 0 else last_error(msg))
+
+    def loop(self, tid):
+        results, memo = [], {}
+        via_tunnel = False
+        while True:
+            t = get_tunnel(tid)
+            if not t or not t["ctrl"] or not t["agent_token"]:
+                return
+            host, port, fp = t["ctrl"].split(":")
+            body = dict(self.report(t), results=results, error=memo.get("error"))
+            running = (body["test"] or {}).get("state") == "running"
+            body["hold"] = 0 if running else self.HOLD
+
+            def headers(raw):
+                nonce = secrets.token_hex(12)
+                return {"X-Key": node_key(t["agent_token"]), "X-Nonce": nonce, "X-Sig": sign(t["agent_token"], "0", nonce, raw)}
+            try:
+                res = pinned_request(t["peer_tun"] if via_tunnel else host, port, fp, "/api/node/poll", body, headers,
+                                     timeout=self.HOLD + 15, connect_timeout=8)
+            except (OSError, RuntimeError, ValueError):
+                via_tunnel = not via_tunnel  # public path blocked? the tunnel itself may still work
+                time.sleep(4)
+                continue
+            if body["test"] and body["test"]["state"] != "running" and self.tests.get(tid, {}).get("state") != "running":
+                self.tests.pop(tid, None)  # delivered
+            results = []
+            for req in res.get("cmds") or []:
+                try:
+                    results.append(dict(self.handle(t, req), id=req.get("id"), ok=True))
+                except Exception as e:
+                    results.append({"id": req.get("id"), "ok": False, "error": str(e)})
+            self.reconcile(get_tunnel(tid) or t, res.get("want") or {}, memo)
+            if running:
+                time.sleep(1)
+
+    def run(self):
+        while True:
+            for t in load_tunnels():
+                th = self.threads.get(t["id"])
+                if t["ctrl"] and t["agent_token"] and not (th and th.is_alive()):
+                    th = threading.Thread(target=self.guarded, args=(t["id"],), daemon=True)
+                    self.threads[t["id"]] = th
+                    th.start()
+            time.sleep(5)
+
+    def guarded(self, tid):
+        try:
+            self.loop(tid)
+        except Exception as e:  # restarted by run()
+            print(f"link {tid}: {e}", file=sys.stderr)
+
+
+def node_key(token):
+    return hashlib.sha256(b"sutaw-key|" + token.encode()).hexdigest()[:24]
+
+
+def start_test_server(tid, timeout=300):
+    """Start the live-test server for one tunnel (Iran side) and return its code."""
+    os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
+    status = os.path.join(STATE, "tests", f"{tid}.json")
+    pidf = status + ".pid"
+    try:
+        with open(pidf) as f:
+            pid = int(f.read())
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            if b"testserver" in f.read():
+                os.kill(pid, signal.SIGTERM)
+                time.sleep(0.3)
+    except (OSError, ValueError):
+        pass
+    try:
+        os.unlink(status)
+    except OSError:
+        pass
+    p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "testserver", str(tid), "--status", status,
+                          "--quiet", "--timeout", str(timeout)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+    threading.Thread(target=p.wait, daemon=True).start()
+    with open(pidf, "w") as f:
+        f.write(str(p.pid))
+    for _ in range(80):
+        code = read_json(status, {}).get("code")
+        if code:
+            return code
+        if p.poll() is not None:
+            err = re.sub(r"\x1b\[[0-9;]*m", "", p.stderr.read().decode(errors="replace")).strip()
+            raise RuntimeError(err or "test server failed")
+        time.sleep(0.1)
+    raise RuntimeError("test server did not start")
+
+
+def run_agent():
+    """Node agent: link to the master panel, plus (on Iran) the v4.1 in-tunnel endpoint for a master not yet upgraded."""
+    node = Node()
+    if load_global()["role"] != "iran":
+        print("SUTAW-Gre node agent running", flush=True)
+        node.run()
+        return
+    threading.Thread(target=node.run, daemon=True).start()
+    nonces = {}
+    lock = threading.Lock()
 
     class AgentHandler(BaseHTTPRequestHandler):
         server_version = "SUTAW-agent"
@@ -2115,44 +2674,8 @@ def run_agent():
                     return self.reply(403, {"ok": False, "error": "replay"})
                 nonces[nonce] = now
             try:
-                req = json.loads(body.decode())
-                cmd = req.get("cmd")
-                if cmd == "status":
-                    g = load_global()
-                    return self.reply(200, {"ok": True, "version": HELPER_VERSION, "ports": t["ports"], "public_ip": g["public_ip"],
-                                            "hostname": socket.gethostname()})
-                if cmd == "set_ports":
-                    ports = str(req.get("ports", "")).strip()
-                    rc, _, msg = cli_run("tunnel-set-ports", str(t["id"]), ports, "--check")
-                    if rc != 0:
-                        return self.reply(400, {"ok": False, "error": re.sub(r"^Tunnel \d+: ", "", last_error(msg))})
-                    later("tunnel-set-ports", str(t["id"]), ports)
-                    return self.reply(200, {"ok": True})
-                if cmd == "remove":
-                    later("tunnel-del", str(t["id"]), "--yes")
-                    return self.reply(200, {"ok": True})
-                if cmd == "test_start":
-                    os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
-                    status = os.path.join(STATE, "tests", f"{t['id']}.json")
-                    try:
-                        os.unlink(status)
-                    except OSError:
-                        pass
-                    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "testserver", str(t["id"]),
-                                      "--status", status, "--quiet", "--timeout", "300"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                    for _ in range(60):
-                        try:
-                            with open(status) as f:
-                                d = json.load(f)
-                            if d.get("code"):
-                                return self.reply(200, {"ok": True, "code": d["code"]})
-                        except (OSError, ValueError):
-                            pass
-                        time.sleep(0.1)
-                    return self.reply(500, {"ok": False, "error": "test service did not start on Iran"})
-                return self.reply(400, {"ok": False, "error": "unknown command"})
-            except (ValueError, subprocess.TimeoutExpired) as e:
+                return self.reply(200, dict(node.handle(t, json.loads(body.decode())), ok=True))
+            except Exception as e:
                 return self.reply(400, {"ok": False, "error": str(e)})
 
     class AgentServer(ThreadingHTTPServer):
@@ -2169,6 +2692,789 @@ def redeem(iran, port, token, fp, my_ip):
     print(res["code"])
 
 
+# ------------------------------------------------------------------ history database
+class Store:
+    """Traffic, latency and event history of the master panel."""
+
+    def __init__(self, path=None):
+        os.makedirs(STATE, exist_ok=True)
+        path = path or os.path.join(STATE, "panel.db")
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        if path != ":memory:":
+            os.chmod(path, 0o600)
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            CREATE TABLE IF NOT EXISTS minute(tid INT, t INT, n INT, ok INT, rtt REAL, rx INT, tx INT, PRIMARY KEY(tid, t)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS hour(tid INT, t INT, rx INT, tx INT, PRIMARY KEY(tid, t)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS counters(tid INT PRIMARY KEY, rx INT, tx INT, created INT);
+            CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, t INT, end INT, tid INT, name TEXT, kind TEXT, level TEXT,
+                                              title TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY, t INT, tid INT, verdict TEXT, data TEXT);
+        """)
+
+    def q(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
+
+    def run(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).lastrowid
+
+    def add_minute(self, tid, minute, n, ok, rtt, rx, tx):
+        self.run("INSERT INTO minute VALUES(?,?,?,?,?,?,?) ON CONFLICT(tid,t) DO UPDATE SET n=n+excluded.n, ok=ok+excluded.ok, "
+                 "rtt=COALESCE(excluded.rtt,rtt), rx=rx+excluded.rx, tx=tx+excluded.tx", tid, minute, n, ok, rtt, rx, tx)
+        self.run("INSERT INTO hour VALUES(?,?,?,?) ON CONFLICT(tid,t) DO UPDATE SET rx=rx+excluded.rx, tx=tx+excluded.tx",
+                 tid, minute - minute % 3600, rx, tx)
+
+    def prune(self, now):
+        self.run("DELETE FROM minute WHERE t<?", now - 8 * 86400)
+        self.run("DELETE FROM hour WHERE t<?", now - 400 * 86400)
+        self.run("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+        self.run("DELETE FROM tests WHERE id NOT IN (SELECT id FROM tests ORDER BY id DESC LIMIT 200)")
+
+    def forget(self, tid):
+        for table in ("minute", "hour", "counters", "tests"):
+            self.run(f"DELETE FROM {table} WHERE tid=?", tid)
+        self.run("UPDATE events SET tid=NULL, end=COALESCE(end, ?) WHERE tid=?", int(time.time()), tid)
+
+    def event(self, t, kind, level, title, detail="", open_=False):
+        now = int(time.time())
+        return self.run("INSERT INTO events(t,end,tid,name,kind,level,title,detail) VALUES(?,?,?,?,?,?,?,?)", now,
+                        None if open_ else now, t["id"] if t else None, (t["name"] or f"#{t['id']}") if t else "", kind, level, title, detail)
+
+    def events(self, limit=200, tid=None):
+        rows = self.q("SELECT id,t,end,tid,name,kind,level,title,detail FROM events WHERE (? IS NULL OR tid=?) ORDER BY id DESC LIMIT ?",
+                      tid, tid, limit)
+        return [dict(zip(("id", "t", "end", "tid", "name", "kind", "level", "title", "detail"), r)) for r in rows]
+
+    def uptime(self, tid, since):
+        n, ok = self.q("SELECT SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=?", tid, int(since))[0]
+        return 100.0 * ok / n if n else None
+
+    def strip(self, tid, now, hours=24, buckets=48):
+        """Availability per half hour, oldest first; None where the panel was not recording."""
+        size = hours * 3600 // buckets
+        start = now - now % size - (buckets - 1) * size
+        got = {b: 100.0 * ok / n for b, n, ok in self.q(
+            "SELECT (t-?)/?, SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=? GROUP BY 1", start, size, tid, start) if n}
+        return [{"t": start + i * size, "up": got.get(i)} for i in range(buckets)]
+
+    def usage(self, tid, since):
+        rx, tx = self.q("SELECT COALESCE(SUM(rx),0), COALESCE(SUM(tx),0) FROM hour WHERE tid=? AND t>=?", tid, int(since))[0]
+        return {"rx": rx, "tx": tx}
+
+    def history(self, tid, rng):
+        # Buckets follow the server's local midnight so "a day" means the same as on the server clock.
+        now = int(time.time())
+        hours, size = {"24h": (24, 3600), "7d": (168, 21600), "30d": (720, 86400)}[rng]
+        off = time.localtime(now).tm_gmtoff if size > 3600 else 0
+        last = (now + off) - (now + off) % size - off
+        start = last - hours * 3600 + size
+        sel = "SELECT (t-?)/?, SUM(rx), SUM(tx) FROM hour WHERE t>=? AND (? IS NULL OR tid=?) GROUP BY 1"
+        got = {b: (rx, tx) for b, rx, tx in self.q(sel, start, size, start, tid, tid)}
+        traffic = [{"t": start + i * size, "rx": got.get(i, (0, 0))[0], "tx": got.get(i, (0, 0))[1]} for i in range(hours * 3600 // size)]
+        lat = []
+        if tid is not None:
+            span, step = (86400, 600) if rng == "24h" else (7 * 86400, 3600)
+            s0 = now - now % step - span + step
+            rows = {b: (rtt, n, ok) for b, rtt, n, ok in self.q(
+                "SELECT (t-?)/?, AVG(rtt), SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=? GROUP BY 1", s0, step, tid, s0)}
+            for i in range(span // step):
+                r = rows.get(i)
+                lat.append({"t": s0 + i * step, "rtt": r[0] if r else None, "loss": 100.0 * (r[1] - r[2]) / r[1] if r and r[1] else None})
+        return {"traffic": traffic, "latency": lat, "bucket": size}
+
+    def add_test(self, tid, result):
+        self.run("INSERT INTO tests(t,tid,verdict,data) VALUES(?,?,?,?)", int(time.time()), tid, result.get("verdict"),
+                 json.dumps(result.get("metrics") or {}))
+
+    def tests(self, tid):
+        return [{"t": t, "verdict": v, "metrics": json.loads(d)} for t, v, d in
+                self.q("SELECT t,verdict,data FROM tests WHERE tid=? ORDER BY id DESC LIMIT 12", tid)]
+
+
+# ------------------------------------------------------------------ monitoring, diagnosis, failover
+TYPE_NAMES = {"gre": "GRE", "ipip": "IPIP", "vxlan": "VXLAN", "wireguard": "WireGuard"}
+FAILOVER_ORDER = ("vxlan", "wireguard", "gre", "ipip")
+PING_EVERY = 3
+DOWN_AFTER = 4          # failed pings in a row before a tunnel counts as down
+FAILOVER_AFTER = 45     # seconds down before the tunnel type is changed automatically
+LINK_FRESH = 40         # a node that reported within this many seconds is connected to the panel
+
+
+def proto_label(t):
+    if t["type"] in ("gre", "ipip"):
+        return f"{TYPE_NAMES[t['type']]} (پروتکل {'47' if t['type'] == 'gre' else '4'})"
+    return f"{TYPE_NAMES[t['type']]} (UDP {udp_port(t)})"
+
+
+def udp_port(t):
+    if t["udp_port"]:
+        return int(t["udp_port"])
+    b, c = (int(x) for x in t["local_tun"].split(".")[1:3])
+    return 21000 + c + (256 if b == 201 else 0)
+
+
+def fmt_dur(sec):
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec} ثانیه"
+    if sec < 3600:
+        return f"{sec // 60} دقیقه"
+    return f"{sec // 3600} ساعت و {sec % 3600 // 60} دقیقه"
+
+
+class Links:
+    """Master side of the node links: latest report per tunnel, command queue and results."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.items = {}
+
+    def item(self, tid):
+        return self.items.setdefault(tid, {"at": 0, "seq": 0, "report": None, "queue": [], "results": {}, "nudge": False, "nonces": deque(maxlen=200)})
+
+    def fresh(self, tid):
+        with self.cond:
+            it = self.items.get(tid)
+            return bool(it and time.time() - it["at"] < LINK_FRESH)
+
+    def report(self, tid):
+        with self.cond:
+            it = self.items.get(tid)
+            return dict(it["report"]) if it and it["report"] else None
+
+    def forget(self, tid):
+        with self.cond:
+            self.items.pop(tid, None)
+
+    def poll(self, tid, body, nonce, want):
+        """Handle one node request; waits up to body['hold'] seconds for something to send."""
+        with self.cond:
+            it = self.item(tid)
+            if nonce in it["nonces"]:
+                raise ValueError("replay")
+            it["nonces"].append(nonce)
+            for r in body.get("results") or []:
+                if isinstance(r, dict) and r.get("id") in it["results"]:
+                    it["results"][r["id"]] = r
+            it["report"], it["at"], it["seq"] = body, time.time(), it["seq"] + 1
+            self.cond.notify_all()
+            seq = it["seq"]
+            end = time.time() + min(max(float(body.get("hold") or 0), 0), 15)
+            while not it["queue"] and not it["nudge"] and it["seq"] == seq and time.time() < end:
+                self.cond.wait(end - time.time())
+            it["at"] = time.time()
+            it["nudge"] = False
+            cmds, it["queue"] = it["queue"], []
+        return {"ok": True, "cmds": cmds, "want": want()}
+
+    def nudge(self, tid):
+        with self.cond:
+            self.item(tid)["nudge"] = True
+            self.cond.notify_all()
+
+    def next_report(self, tid, timeout=10):
+        """Ask the node for a new report and wait for it."""
+        with self.cond:
+            it = self.item(tid)
+            seq = it["seq"]
+            it["nudge"] = True
+            self.cond.notify_all()
+            self.cond.wait_for(lambda: it["seq"] > seq, timeout)
+            return dict(it["report"]) if it["seq"] > seq else None
+
+    def call(self, tid, cmd, timeout=20, **kw):
+        rid = secrets.token_hex(8)
+        with self.cond:
+            it = self.item(tid)
+            it["results"][rid] = None
+            it["queue"].append(dict(kw, cmd=cmd, id=rid))
+            self.cond.notify_all()
+            try:
+                if not self.cond.wait_for(lambda: it["results"][rid] is not None, timeout):
+                    it["queue"] = [c for c in it["queue"] if c["id"] != rid]
+                    raise RuntimeError("نود در زمان مقرر پاسخ نداد")
+                res = it["results"][rid]
+            finally:
+                it["results"].pop(rid, None)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "node refused")
+        return res
+
+
+class Settings:
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def get(self):
+        s = read_json(SETTINGS, {})
+        s.setdefault("telegram", {})
+        s.setdefault("tunnels", {})
+        return s
+
+    def tunnel(self, tid):
+        return dict({"failover": True, "quota_gb": 0, "quota_action": "notify"}, **self.get()["tunnels"].get(str(tid), {}))
+
+    def update(self, fn):
+        with self.lock:
+            s = self.get()
+            fn(s)
+            os.makedirs(CONF_DIR, exist_ok=True)
+            write_json(SETTINGS, s)
+
+    def set_tunnel(self, tid, **kw):
+        self.update(lambda s: s["tunnels"].setdefault(str(tid), {}).update(kw))
+
+
+class Monitor:
+    def __init__(self, panel):
+        self.panel = panel
+        self.store = Store()
+        self.links = Links()
+        self.settings = Settings()
+        self.s = {}
+        self.server_info = {}
+        self.local_types = None
+        self.latest = {"version": None, "checked": 0}
+        self.switch_lock = threading.Lock()
+        self.pool = ThreadPoolExecutor(max_workers=16)
+        self.notes = deque()
+        self.note_ev = threading.Event()
+        # Outages left open by a previous run are closed or reopened by what the pings show now.
+        self.open_events = {tid: eid for eid, tid in self.store.q("SELECT id,tid FROM events WHERE end IS NULL AND kind='down'")}
+
+    # --- node access
+    def managed(self, t):
+        """True when this panel is the master of the tunnel (not a node of another panel)."""
+        return bool(t["agent_token"]) and not t["ctrl"] and not (
+            load_global()["role"] == "iran" and t["local_tun"].startswith(MOTHER_NET + "."))
+
+    def legacy(self, t):
+        return load_global()["role"] == "foreign" and self.managed(t) and not self.links.fresh(t["id"])
+
+    def node_call(self, t, cmd, timeout=20, **kw):
+        if self.links.fresh(t["id"]):
+            return self.links.call(t["id"], cmd, timeout, **kw)
+        if self.legacy(t):
+            return agent_call(t, cmd, timeout, **kw)
+        raise RuntimeError("سرور مقابل به پنل وصل نیست")
+
+    def want(self, tid):
+        t = get_tunnel(tid) or {}
+        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu")}
+
+    # --- sampling
+    def st(self, tid):
+        return self.s.setdefault(tid, {
+            "rtt": deque(maxlen=80), "rx_rate": deque(maxlen=80), "tx_rate": deque(maxlen=80), "loss": deque(maxlen=20),
+            "last_rtt": None, "fails": 0, "oks": 0, "up": None, "since": None, "prev": None, "busy": None, "op": None, "diag": None,
+            "min": None, "acc": [0, 0, 0.0, 0, 0], "next_failover": 0, "next_diag": 0, "svc": {}, "rx": None, "tx": None})
+
+    def sample(self, t):
+        s, now = self.st(t["id"]), time.time()
+        c = iface_counters(t["iface"])
+        rx, tx = c["rx_bytes"], c["tx_bytes"]
+        s["rx"], s["tx"] = rx, tx
+        drx = dtx = 0
+        if rx is not None:
+            if s["prev"] is None:
+                row = self.store.q("SELECT rx,tx FROM counters WHERE tid=?", t["id"])
+                s["prev"] = (row[0][0], row[0][1], None) if row else (rx, tx, None)
+            prx, ptx, pt = s["prev"]
+            # The interface is recreated on every change, which resets its counters.
+            drx, dtx = (rx - prx if rx >= prx else rx), (tx - ptx if tx >= ptx else tx)
+            if pt:
+                s["rx_rate"].append(drx * 8 / max(now - pt, 0.1))
+                s["tx_rate"].append(dtx * 8 / max(now - pt, 0.1))
+            s["prev"] = (rx, tx, now)
+        rtt = ping_stats(t["peer_tun"], count=1, iface=t["iface"], timeout=1)["avg"] if rx is not None else None
+        s["last_rtt"] = rtt
+        s["rtt"].append(rtt)
+        s["loss"].append(0 if rtt is not None else 1)
+        self.account(t, s, int(now), rtt, drx, dtx)
+        if rtt is not None:
+            s["oks"], s["fails"] = s["oks"] + 1, 0
+        else:
+            s["fails"], s["oks"] = s["fails"] + 1, 0
+        if s["oks"] >= 2 and s["up"] is not True:
+            self.on_up(t, s)
+        elif s["fails"] >= DOWN_AFTER and s["up"] is not False and s["busy"] not in ("switch", "mtu"):
+            self.on_down(t, s)
+
+    def account(self, t, s, now, rtt, drx, dtx):
+        minute = now - now % 60
+        if s["min"] is not None and s["min"] != minute:
+            n, ok, rsum, arx, atx = s["acc"]
+            self.store.add_minute(t["id"], s["min"], n, ok, rsum / ok if ok else None, arx, atx)
+            if s["prev"]:
+                self.store.run("INSERT OR REPLACE INTO counters(tid,rx,tx,created) VALUES(?,?,?,?)", t["id"], s["prev"][0], s["prev"][1], t["created"])
+            s["acc"] = [0, 0, 0.0, 0, 0]
+        s["min"] = minute
+        a = s["acc"]
+        a[0] += 1
+        if rtt is not None:
+            a[1] += 1
+            a[2] += rtt
+        a[3] += drx
+        a[4] += dtx
+
+    def on_up(self, t, s):
+        was_known = s["up"] is not None
+        s["up"], s["since"], s["diag"] = True, time.time(), None
+        eid = self.open_events.pop(t["id"], None)
+        if eid:
+            start = self.store.q("SELECT t FROM events WHERE id=?", eid)[0][0]
+            self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), eid)
+            self.notify(f"✅ تانل «{t['name']}» دوباره وصل شد\nمدت قطعی: {fmt_dur(time.time() - start)}\nنوع تانل: {TYPE_NAMES[t['type']]}")
+        elif not was_known and not self.store.q("SELECT 1 FROM minute WHERE tid=? LIMIT 1", t["id"]):
+            self.store.event(t, "up", "ok", "تانل برای اولین بار وصل شد", proto_label(t))
+
+    def on_down(self, t, s):
+        s["up"], s["since"] = False, time.time() - s["fails"] * PING_EVERY
+        s["next_diag"] = 0
+        if t["id"] not in self.open_events:
+            self.open_events[t["id"]] = self.store.event(t, "down", "bad", "تانل قطع شد", "در حال پیدا کردن علت...", open_=True)
+            self.store.run("UPDATE events SET t=? WHERE id=?", int(s["since"]), self.open_events[t["id"]])
+            s["announce"] = True
+        else:
+            s["since"] = self.store.q("SELECT t FROM events WHERE id=?", self.open_events[t["id"]])[0][0]
+
+    # --- diagnosis
+    def diagnose(self, t):
+        """Find out why a tunnel does not answer. Returns {code, title, hint}."""
+        here, there = ("ایران", "خارج") if load_global()["role"] == "iran" else ("خارج", "ایران")
+        proto = proto_label(t)
+
+        def res(code, title, hint):
+            return {"code": code, "title": title, "hint": hint, "at": int(time.time())}
+        before = iface_counters(t["iface"])
+        if before["rx_packets"] is None:
+            return res("local_down", f"تانل روی همین سرور ({here}) بالا نیست",
+                       "پنل سعی می‌کند آن را دوباره بسازد. اگر درست نشد، سرویس را از تنظیمات ری‌استارت کنید.")
+        if self.links.fresh(t["id"]):
+            a = self.links.next_report(t["id"])
+            if a and not a.get("iface"):
+                return res("node_iface_down", f"تانل روی سرور {there} بالا نیست", "سرور مقابل روشن و به پنل وصل است؛ دستور ساخت دوباره‌ی تانل برایش فرستاده شد.")
+            if a and a.get("type") != t["type"]:
+                why = f" خطای نود: {a['error']}" if a.get("error") else ""
+                return res("type_mismatch", "نوع تانل در دو سرور یکی نیست",
+                           f"این سرور {TYPE_NAMES[t['type']]} و سرور {there} {TYPE_NAMES.get(a.get('type'), '?')} است؛ نود باید خودکار هماهنگ شود.{why}")
+            if a:
+                # Both ends keep sending; each end's receive counter shows which direction gets through.
+                before = iface_counters(t["iface"])
+                end = time.time() + 9
+                while time.time() < end:
+                    ping_stats(t["peer_tun"], count=5, interval=0.2, iface=t["iface"])
+                    time.sleep(1)
+                b = self.links.next_report(t["id"])
+                after = iface_counters(t["iface"])
+                if b and b.get("iface") and after["rx_packets"] is not None:
+                    arrived = (b["counters"].get("rx_packets") or 0) - (a["counters"].get("rx_packets") or 0)
+                    returned = after["rx_packets"] - (before["rx_packets"] or 0)
+                    if arrived <= 2:
+                        return res("forward_blocked", f"بسته‌های {proto} از {here} به {there} نمی‌رسند",
+                                   "هر دو سرور روشن‌اند و اینترنت دارند، پس این پروتکل در مسیر فیلتر شده است. ری‌استارت کمکی نمی‌کند؛ نوع تانل باید عوض شود.")
+                    if returned <= 2:
+                        return res("return_blocked", f"جواب‌های {proto} از {there} به {here} برنمی‌گردند",
+                                   f"بسته‌ها به سرور {there} می‌رسند ولی مسیر برگشت بسته است. نوع تانل باید عوض شود.")
+                    return res("icmp_only", "بسته‌ها رد و بدل می‌شوند ولی پینگ داخل تانل جواب ندارد", f"فایروال سرور {there} را بررسی کنید.")
+        pub = ping_stats(t["peer"], count=4, interval=0.3)
+        if pub["avg"] is None:
+            net = list(self.pool.map(lambda h: ping_stats(h, count=2, interval=0.3)["avg"], ("1.1.1.1", "8.8.8.8", "4.2.2.4")))
+            if not any(x is not None for x in net):
+                return res("no_internet", f"اینترنت بین‌الملل سرور {here} قطع است",
+                           "هیچ مقصد خارجی به پینگ جواب نمی‌دهد. مشکل از دیتاسنتر یا اینترنت کشور است، نه از تانل.")
+            return res("peer_unreachable", f"سرور {there} ({t['peer']}) در دسترس نیست",
+                       "این سرور اینترنت دارد ولی آی‌پی مقابل جواب نمی‌دهد: سرور خاموش است، آی‌پی فیلتر شده، یا پینگ آن بسته است.")
+        why = ("سرور به پنل گزارش می‌داد ولی دیگر وصل نیست؛ احتمالاً سرویس تانل روی آن متوقف شده یا سرور ری‌استارت شده است."
+               if self.links.report(t["id"]) else
+               "برای تشخیص دقیق و تغییر خودکار نوع تانل، دستور اتصال این تانل را یک بار روی سرور مقابل اجرا کنید.")
+        return res("peer_silent", f"سرور {there} روشن است ولی تانل {proto} جواب نمی‌دهد", "یا این پروتکل در مسیر فیلتر شده یا سرویس تانل روی آن سرور متوقف است. " + why)
+
+    def handle_down(self, t):
+        """Runs in its own thread while a tunnel is down: diagnose, tell the user, repair or switch type."""
+        s = self.st(t["id"])
+        try:
+            d = self.diagnose(t)
+            if s["up"] is not False:
+                return
+            s["diag"] = d
+            eid = self.open_events.get(t["id"])
+            if eid:
+                self.store.run("UPDATE events SET title=?, detail=? WHERE id=?", d["title"], d["hint"], eid)
+            if s.pop("announce", False):
+                self.notify(f"🔴 تانل «{t['name']}» قطع شد\n{d['title']}\n{d['hint']}")
+            if d["code"] == "local_down":
+                self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
+            elif d["code"] == "node_iface_down":
+                self.node_call(t, "repair")
+            elif d["code"] in ("forward_blocked", "return_blocked") and self.settings.tunnel(t["id"])["failover"] \
+                    and time.time() >= s["next_failover"]:
+                wait = FAILOVER_AFTER - (time.time() - (s["since"] or 0))
+                if wait > 0:
+                    time.sleep(wait)
+                now_t = get_tunnel(t["id"])
+                if s["up"] is False and s["busy"] == "diag" and now_t and now_t["type"] == t["type"]:
+                    self.failover(t)
+        except Exception as e:
+            print("handle_down:", e, file=sys.stderr)
+        finally:
+            s["next_diag"] = time.time() + 120
+            if s["busy"] == "diag":
+                s["busy"] = None
+
+    # --- tunnel type
+    def types_here(self):
+        if self.local_types is None:
+            self.local_types = supported_types()
+        return self.local_types
+
+    def apply_type(self, t, ttype, port, wait=35):
+        """Switch both ends and wait for a ping. Returns True when the tunnel answers."""
+        rc, _, msg = self.panel.cli("tunnel-set", str(t["id"]), "--type", ttype, "--udp-port", str(port or ""))
+        if rc != 0:
+            raise RuntimeError(last_error(msg))
+        self.links.nudge(t["id"])
+        end = time.time() + wait
+        while time.time() < end:
+            if ping_stats(t["peer_tun"], count=2, interval=0.3, iface=t["iface"])["avg"] is not None:
+                return True
+            time.sleep(1)
+        return False
+
+    def set_op(self, tid, kind, text, done=False, ok=None):
+        self.st(tid)["op"] = {"kind": kind, "text": text, "done": done, "ok": ok, "at": int(time.time())}
+
+    def failover(self, t):
+        s, tid = self.st(t["id"]), t["id"]
+        node_types = (self.links.report(tid) or {}).get("types") or []
+        usable = [x for x in FAILOVER_ORDER if x != t["type"] and x in node_types and x in self.types_here()]
+        with self.switch_lock:
+            s["busy"] = "switch"
+            try:
+                for ttype in usable:
+                    self.set_op(tid, "failover", f"در حال امتحان {TYPE_NAMES[ttype]} به جای {TYPE_NAMES[t['type']]}...")
+                    try:
+                        works = self.apply_type(t, ttype, "")
+                    except RuntimeError as e:
+                        print("failover:", e, file=sys.stderr)
+                        continue
+                    if works:
+                        self.set_op(tid, "failover", f"تانل با {TYPE_NAMES[ttype]} دوباره وصل شد", True, True)
+                        self.store.event(t, "failover", "ok", f"نوع تانل خودکار از {TYPE_NAMES[t['type']]} به {TYPE_NAMES[ttype]} عوض شد", "تانل دوباره وصل است.")
+                        self.notify(f"🔁 نوع تانل «{t['name']}» خودکار از {TYPE_NAMES[t['type']]} به {TYPE_NAMES[ttype]} عوض شد و دوباره وصل است.")
+                        return
+                self.apply_type(t, t["type"], t["udp_port"], wait=5)
+                s["next_failover"] = time.time() + 1800
+                self.set_op(tid, "failover", "هیچ‌کدام از انواع تانل وصل نشد", True, False)
+                self.store.event(t, "failover", "bad", "هیچ‌کدام از انواع تانل وصل نشد", f"تنظیم به {TYPE_NAMES[t['type']]} برگشت. ۳۰ دقیقه دیگر دوباره امتحان می‌شود.")
+            finally:
+                s["busy"] = None
+
+    def switch_type(self, t, ttype, port):
+        """Change requested by the user. With a linked node a switch that does not answer is rolled back."""
+        s, tid = self.st(t["id"]), t["id"]
+        linked = self.links.fresh(tid)
+        if linked and ttype not in ((self.links.report(tid) or {}).get("types") or [ttype]):
+            raise ValueError(f"سرور مقابل از {TYPE_NAMES[ttype]} پشتیبانی نمی‌کند")
+        rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--check")
+        if rc != 0:
+            raise ValueError(last_error(msg))
+        if s["busy"] == "switch":
+            raise ValueError("تغییر دیگری روی این تانل در حال انجام است")
+        if not linked:
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""))
+            if rc != 0:
+                raise ValueError(last_error(msg))
+            self.store.event(t, "switch", "info", f"نوع تانل روی این سرور {TYPE_NAMES[ttype]} شد", "سرور مقابل باید با دستور اتصال هماهنگ شود.")
+            return False
+        was_up = s["up"]
+        s["busy"] = "switch"
+
+        def go():
+            with self.switch_lock:
+                try:
+                    self.set_op(tid, "switch", f"در حال تغییر هر دو سرور به {TYPE_NAMES[ttype]}...")
+                    if self.apply_type(t, ttype, port):
+                        self.set_op(tid, "switch", f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
+                        self.store.event(t, "switch", "ok", f"نوع تانل به {TYPE_NAMES[ttype]} تغییر کرد")
+                    elif was_up:
+                        self.apply_type(t, t["type"], t["udp_port"])
+                        self.set_op(tid, "switch", f"{TYPE_NAMES[ttype]} وصل نشد؛ به {TYPE_NAMES[t['type']]} برگشت", True, False)
+                        self.store.event(t, "switch", "warn", f"{TYPE_NAMES[ttype]} وصل نشد", f"تنظیم به {TYPE_NAMES[t['type']]} برگشت.")
+                    else:
+                        self.set_op(tid, "switch", f"{TYPE_NAMES[ttype]} هم جواب نداد", True, False)
+                except RuntimeError as e:
+                    self.set_op(tid, "switch", str(e), True, False)
+                finally:
+                    s["busy"] = None
+        threading.Thread(target=go, daemon=True).start()
+        return True
+
+    # --- MTU
+    def tune_mtu(self, t):
+        s, tid = self.st(t["id"]), t["id"]
+        if s["up"] is not True or s["busy"]:
+            raise ValueError("تانل باید آنلاین باشد")
+        s["busy"] = "mtu"
+
+        def probe():
+            hi = read_int(f"/sys/class/net/{t['iface']}/mtu") or 1400
+            top, lo, best = hi, 576, 0
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                ok = subprocess.run(["ping", "-4", "-n", "-I", t["iface"], "-M", "do", "-s", str(mid - 28), "-c", "2", "-i", "0.2",
+                                     "-W", "1", t["peer_tun"]], capture_output=True).returncode == 0
+                if ok:
+                    best, lo = mid, mid + 1
+                else:
+                    hi = mid - 1
+            return best, top
+
+        def go():
+            try:
+                self.set_op(tid, "mtu", "در حال اندازه‌گیری بزرگ‌ترین بسته‌ی سالم...")
+                if t["mtu"] != "auto":
+                    self.apply_mtu(tid, "auto")
+                best, top = probe()
+                if not best:
+                    if t["mtu"] != "auto":
+                        self.apply_mtu(tid, t["mtu"])
+                    return self.set_op(tid, "mtu", "اندازه‌گیری جواب نداد؛ MTU تغییر نکرد", True, False)
+                if best < top:
+                    self.apply_mtu(tid, str(best))
+                    text = f"MTU از {top} به {best} تغییر کرد"
+                    self.store.event(t, "mtu", "info", text)
+                else:
+                    text = f"MTU فعلی ({top}) بهترین مقدار است"
+                self.set_op(tid, "mtu", text, True, True)
+            except Exception as e:
+                self.set_op(tid, "mtu", str(e), True, False)
+            finally:
+                s["busy"] = None
+        threading.Thread(target=go, daemon=True).start()
+
+    def apply_mtu(self, tid, mtu):
+        rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--mtu", mtu)
+        if rc != 0:
+            raise RuntimeError(last_error(msg))
+        self.links.nudge(tid)
+        t = get_tunnel(tid)
+        for _ in range(20):
+            if ping_stats(t["peer_tun"], count=1, iface=t["iface"])["avg"] is not None:
+                return
+            time.sleep(1)
+
+    # --- quota, services, updates
+    @staticmethod
+    def month_start():
+        n = time.localtime()
+        return int(time.mktime((n.tm_year, n.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+
+    def check_quota(self, t):
+        cfg, month = self.settings.tunnel(t["id"]), time.strftime("%Y%m")
+        u = self.store.usage(t["id"], self.month_start())
+        self.st(t["id"])["month"] = u
+        if cfg.get("quota_paused") and (cfg["quota_paused"] != month or not cfg["quota_gb"]):
+            self.settings.set_tunnel(t["id"], quota_paused=None)
+            if not t["enabled"]:
+                self.panel.cli("tunnel-enable", str(t["id"]), "yes")
+                self.store.event(t, "quota", "ok", "تانل دوباره فعال شد", "ماه جدید شروع شد یا سقف ترافیک برداشته شد.")
+            return
+        if not cfg["quota_gb"]:
+            return
+        pct = 100.0 * (u["rx"] + u["tx"]) / (cfg["quota_gb"] * 1e9)
+        level = 100 if pct >= 100 else 80 if pct >= 80 else 0
+        told = cfg.get("quota_told") or ["", 0]
+        if level and (told[0] != month or told[1] < level):
+            self.settings.set_tunnel(t["id"], quota_told=[month, level])
+            title = f"{level}٪ سقف ترافیک ماهانه مصرف شد"
+            self.store.event(t, "quota", "bad" if level == 100 else "warn", title, f"سقف: {cfg['quota_gb']:g} GB")
+            self.notify(f"📊 تانل «{t['name']}»: {title} (سقف {cfg['quota_gb']:g} GB)")
+        if level == 100 and cfg["quota_action"] == "pause" and t["enabled"]:
+            self.settings.set_tunnel(t["id"], quota_paused=month)
+            self.panel.cli("tunnel-enable", str(t["id"]), "no")
+            self.store.event(t, "quota", "bad", "تانل به خاطر پر شدن سقف ترافیک متوقف شد", "اول ماه بعد خودکار فعال می‌شود.")
+
+    def services(self, t):
+        """State of the services behind the forwarded ports on the Foreign server."""
+        if load_global()["role"] == "foreign":
+            listen = self.listen_here
+        else:
+            listen = (self.links.report(t["id"]) or {}).get("listen") if self.links.fresh(t["id"]) else None
+        if not listen:
+            return None
+        tcp, udp = set(listen.get("tcp") or []), set(listen.get("udp") or [])
+        return [{"iran": a, "foreign": b, "up": b in tcp or b in udp} for a, b in port_targets(t["ports"])[:40]]
+
+    listen_here = None
+
+    def check_services(self, t):
+        test = self.panel.tests.get(t["id"])
+        if test and time.time() - test["started"] < 120:
+            return  # the live test opens unused ports for a moment
+        sv = self.services(t)
+        mem = self.st(t["id"])["svc"]
+        for x in sv or []:
+            old = mem.setdefault(x["foreign"], {"up": x["up"], "bad": 0})
+            old["bad"] = 0 if x["up"] else old["bad"] + 1
+            if old["up"] and old["bad"] >= 4:
+                old["up"] = False
+                self.store.event(t, "service", "warn", f"سرویس پورت {x['foreign']} روی سرور خارج بالا نیست", "تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.")
+                self.notify(f"⚠️ تانل «{t['name']}»: سرویس پورت {x['foreign']} روی سرور خارج متوقف شده است.")
+            elif not old["up"] and x["up"]:
+                old["up"] = True
+                self.store.event(t, "service", "ok", f"سرویس پورت {x['foreign']} دوباره بالا آمد")
+
+    def check_update(self):
+        self.latest["checked"] = time.time()
+        try:
+            with urllib.request.urlopen(f"{UPDATE_URL}?c={int(time.time())}", timeout=20) as r:
+                m = re.search(rb'^VERSION="(\d+\.\d+\.\d+)"', r.read(8192), re.M)
+            if m:
+                self.latest["version"] = m.group(1).decode()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    # --- notifications
+    def telegram(self, text, wait=False):
+        cfg = self.settings.get()["telegram"]
+        if not cfg.get("token") or not cfg.get("chat") or not (cfg.get("enabled") or wait):
+            return False
+        text = f"{text}\n\n— {cfg.get('label') or socket.gethostname()}"
+        try:
+            if telegram_send(cfg["token"], cfg["chat"], text):
+                return True
+        except ValueError:
+            raise
+        except OSError:
+            pass
+        # Telegram is usually blocked in Iran: let a Foreign node that is linked to the panel send it.
+        if load_global()["role"] == "iran":
+            for t in load_tunnels():
+                if self.links.fresh(t["id"]):
+                    try:
+                        return bool(self.links.call(t["id"], "telegram", 25, token=cfg["token"], chat=cfg["chat"], text=text).get("sent"))
+                    except RuntimeError as e:
+                        if "Telegram:" in str(e):
+                            raise ValueError(str(e)) from None
+        return False
+
+    def notify(self, text):
+        self.notes.append([text, 0])
+        self.note_ev.set()
+
+    def notifier(self):
+        while True:
+            self.note_ev.wait(30)
+            self.note_ev.clear()
+            for note in list(self.notes):
+                try:
+                    done = self.telegram(note[0]) or not self.settings.get()["telegram"].get("enabled")
+                except Exception as e:
+                    print("telegram:", e, file=sys.stderr)
+                    done = True
+                note[1] += 1
+                if done or note[1] > 20:
+                    self.notes.remove(note)
+
+    # --- main loops
+    def run(self):
+        threading.Thread(target=self.notifier, daemon=True).start()
+        threading.Thread(target=self.slow_loop, daemon=True).start()
+        while True:
+            start = time.time()
+            try:
+                tunnels = load_tunnels()
+                active = [t for t in tunnels if t["enabled"]]
+                list(self.pool.map(self.safe_sample, active))
+                for t in active:
+                    s = self.st(t["id"])
+                    if s["up"] is False and not s["busy"] and time.time() >= s["next_diag"]:
+                        s["busy"] = "diag"
+                        threading.Thread(target=self.handle_down, args=(t,), daemon=True).start()
+                ids = {t["id"] for t in tunnels}
+                for t in tunnels:
+                    if not t["enabled"]:
+                        s = self.st(t["id"])
+                        s.update(up=None, last_rtt=None, diag=None, fails=0, oks=0, prev=None, since=None)
+                        eid = self.open_events.pop(t["id"], None)
+                        if eid:
+                            self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), eid)
+                for tid in [x for x in self.s if x not in ids]:
+                    self.s.pop(tid)
+            except Exception as e:  # keep sampling no matter what
+                print("monitor:", repr(e), file=sys.stderr)
+            time.sleep(max(0.5, PING_EVERY - (time.time() - start)))
+
+    def safe_sample(self, t):
+        try:
+            self.sample(t)
+        except Exception as e:
+            print("sample:", repr(e), file=sys.stderr)
+
+    def slow_loop(self):
+        tick = 0
+        while True:
+            try:
+                role = load_global()["role"]
+                self.server_info = self.collect_server()
+                self.listen_here = listening_ports() if role == "foreign" else None
+                now = int(time.time())
+                for t in load_tunnels():
+                    s = self.st(t["id"])
+                    if tick % 2 == 0:
+                        self.check_quota(t)
+                        s["strip"] = self.store.strip(t["id"], now)
+                        s["up24"] = self.store.uptime(t["id"], now - 86400)
+                        s["up7"] = self.store.uptime(t["id"], now - 7 * 86400)
+                    self.check_services(t)
+                    if self.legacy(t) and s["up"]:
+                        self.adopt(t)
+                if tick % 60 == 0:
+                    self.store.prune(now)
+                if now - self.latest["checked"] > 6 * 3600:
+                    self.pool.submit(self.check_update)  # may hang on a filtered network
+            except Exception as e:
+                print("slow loop:", repr(e), file=sys.stderr)
+            tick += 1
+            time.sleep(15)
+
+    def adopt(self, t):
+        """A v4.1 Iran node that was upgraded to v5 gets the address of this panel, so it can open its own link."""
+        try:
+            r = agent_call(t, "status", timeout=5)
+        except Exception:
+            return
+        self.st(t["id"])["legacy"] = {"hostname": r.get("hostname"), "version": r.get("version")}
+        if int(str(r.get("version", "0")).split(".")[0] or 0) >= 5:
+            g = load_global()
+            agent_call(t, "set_ctrl", timeout=20, ctrl=f"{g['public_ip']}:{self.panel.port}:{self.panel.fp}")
+
+    def collect_server(self):
+        info = {"hostname": socket.gethostname(), "version": HELPER_VERSION, "cpus": os.cpu_count() or 1}
+        try:
+            with open("/proc/uptime") as f:
+                info["uptime"] = int(float(f.read().split()[0]))
+            with open("/proc/loadavg") as f:
+                info["load"] = float(f.read().split()[0])
+            with open("/proc/meminfo") as f:
+                mem = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in f)}
+            info["mem_total"] = mem.get("MemTotal", 0) * 1024
+            info["mem_used"] = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) * 1024
+            d = os.statvfs("/")
+            info["disk"] = 100.0 * (d.f_blocks - d.f_bavail) / (d.f_blocks or 1)
+        except (OSError, ValueError, IndexError):
+            pass
+        r = subprocess.run(["systemctl", "is-active", "sutaw-gre.service"], capture_output=True, text=True)
+        info["service"] = r.stdout.strip() or "unknown"
+        return info
+
+
 # ------------------------------------------------------------------ web panel
 class Panel:
     def __init__(self):
@@ -2183,12 +3489,11 @@ class Panel:
         self.fails = {}
         self.lock = threading.Lock()
         self.cli_lock = threading.Lock()
-        self.samples = {}
-        self.server_info = {}
-        self.remote = {}
+        self.tests = {}
         self.cert = os.path.join(CONF_DIR, "panel.crt")
         with open(self.cert) as f:
             self.fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+        self.mon = Monitor(self)
 
     # --- auth
     def check_password(self, user, pw):
@@ -2254,183 +3559,198 @@ class Panel:
             return "SGR-" + b64e("|".join(["r", g["public_ip"], str(self.port), token, self.fp, ports]))
         return "SGI-" + b64e("|".join(["i", g["public_ip"], str(self.port), token, self.fp]))
 
-    # --- sampler
-    def sampler(self):
-        prev = {}
-        while True:
-            try:
-                tunnels = load_tunnels()
-                now = time.time()
-                for t in tunnels:
-                    s = self.samples.setdefault(t["id"], {"rtt": deque(maxlen=60), "rx_rate": deque(maxlen=60),
-                                                          "tx_rate": deque(maxlen=60), "last_rtt": None, "loss": deque(maxlen=20)})
-                    base = f"/sys/class/net/{t['iface']}/statistics/"
-                    rx, tx = read_int(base + "rx_bytes"), read_int(base + "tx_bytes")
-                    s["rx"], s["tx"] = rx, tx
-                    up = rx is not None
-                    if up and t["id"] in prev:
-                        prx, ptx, pt = prev[t["id"]]
-                        dt = max(now - pt, 0.1)
-                        s["rx_rate"].append(max(rx - prx, 0) * 8 / dt)
-                        s["tx_rate"].append(max(tx - ptx, 0) * 8 / dt)
-                    if up:
-                        prev[t["id"]] = (rx, tx, now)
-                        p = ping_stats(t["peer_tun"], count=1, interval=0.2, iface=t["iface"], timeout=1)
-                        s["last_rtt"] = p["avg"]
-                        s["rtt"].append(p["avg"])
-                        s["loss"].append(0 if p["avg"] is not None else 1)
-                    else:
-                        prev.pop(t["id"], None)
-                        s["last_rtt"] = None
-                for tid in list(self.samples):
-                    if tid not in {t["id"] for t in tunnels}:
-                        self.samples.pop(tid, None)
-                self.server_info = self.collect_server()
-                if load_global()["role"] == "foreign":
-                    self._tick = getattr(self, "_tick", 0) + 1
-                    if self._tick % 10 == 1:
-                        for t in tunnels:
-                            if t["agent_token"] and self.samples.get(t["id"], {}).get("last_rtt") is not None:
-                                try:
-                                    r = agent_call(t, "status", timeout=5)
-                                    self.remote[t["id"]] = {"hostname": r.get("hostname"), "version": r.get("version"), "ports": r.get("ports")}
-                                except Exception:
-                                    pass
-            except Exception as e:  # keep sampling no matter what
-                print("sampler:", e, file=sys.stderr)
-            time.sleep(3)
-
-    def collect_server(self):
-        info = {"hostname": socket.gethostname(), "version": HELPER_VERSION}
-        try:
-            with open("/proc/uptime") as f:
-                info["uptime"] = int(float(f.read().split()[0]))
-            with open("/proc/loadavg") as f:
-                info["load"] = float(f.read().split()[0])
-            mem = {}
-            with open("/proc/meminfo") as f:
-                for line in f:
-                    k, v = line.split(":", 1)
-                    mem[k] = int(v.split()[0])
-            info["mem_total"] = mem.get("MemTotal", 0) * 1024
-            info["mem_used"] = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) * 1024
-        except (OSError, ValueError):
-            pass
-        info["cpus"] = os.cpu_count() or 1
-        r = subprocess.run(["systemctl", "is-active", "sutaw-gre.service"], capture_output=True, text=True)
-        info["service"] = r.stdout.strip() or "unknown"
-        return info
-
+    # --- state for the UI
     def state(self):
-        g = load_global()
+        g, mon = load_global(), self.mon
         out = []
         for t in load_tunnels():
-            s = self.samples.get(t["id"], {})
-            st_file = os.path.join(STATE, "tunnels", str(t["id"]))
-            try:
-                with open(st_file) as f:
-                    rt = f.read().split()[0]
-            except (OSError, IndexError):
-                rt = "down"
+            s = mon.st(t["id"])
+            link, rep = mon.links.fresh(t["id"]), mon.links.report(t["id"]) or {}
             if not t["enabled"]:
                 status = "disabled"
-            elif rt == "up" and s.get("rx") is not None:
-                status = "online" if s.get("last_rtt") is not None else "no-reply"
-            else:
+            elif s["busy"] == "switch":
+                status = "switching"
+            elif s["rx"] is None:
                 status = "down"
-            loss = s.get("loss") or []
-            out.append(dict(t, status=status, rtt=s.get("last_rtt"),
-                            rtt_hist=list(s.get("rtt", [])), rx_hist=list(s.get("rx_rate", [])),
-                            tx_hist=list(s.get("tx_rate", [])), rx=s.get("rx"), tx=s.get("tx"),
-                            loss=(100.0 * sum(loss) / len(loss)) if loss else None,
-                            join=self.join_command_for(t, g) if g["role"] == "iran" else None,
-                            managed=bool(t["agent_token"]), agent_token=None,
-                            remote=self.remote.get(t["id"])))
-        inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"),
+            elif s["up"] is None:
+                status = "checking"
+            else:
+                status = "online" if s["up"] else "no-reply"
+            loss = s["loss"]
+            cfg = mon.settings.tunnel(t["id"])
+            legacy = s.get("legacy") or {}
+            item = {k: v for k, v in t.items() if k not in ("agent_token", "ctrl")}
+            item.update(
+                status=status, since=s["since"], rtt=s["last_rtt"], rtt_hist=list(s["rtt"]), rx_hist=list(s["rx_rate"]), tx_hist=list(s["tx_rate"]),
+                rx=s["rx"], tx=s["tx"], loss=(100.0 * sum(loss) / len(loss)) if loss else None, diag=s["diag"] if status in ("no-reply", "down") else None,
+                op=s["op"] if s["op"] and (not s["op"]["done"] or time.time() - s["op"]["at"] < 90) else None,
+                strip=s.get("strip") or [], up24=s.get("up24"), up7=s.get("up7"), month=s.get("month"), port=udp_port(t),
+                iface_mtu=read_int(f"/sys/class/net/{t['iface']}/mtu"), services=mon.services(t),
+                managed=mon.managed(t), node_of_other=bool(t["ctrl"]),
+                join=self.join_command_for(t) if g["role"] == "iran" and mon.managed(t) else None,
+                link={"up": link, "hostname": rep.get("hostname") or legacy.get("hostname"), "version": rep.get("version") or legacy.get("version"),
+                      "types": rep.get("types"), "error": rep.get("error"), "legacy": not link and bool(legacy)},
+                settings={k: cfg[k] for k in ("failover", "quota_gb", "quota_action")}, quota_paused=bool(cfg.get("quota_paused")))
+            out.append(item)
+        inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"), "type": v.get("type", "gre"),
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
                for k, v in sorted(self.load_invites().items(), key=lambda kv: kv[1].get("created", 0))]
-        return {"server": dict(self.server_info, public_ip=g["public_ip"], role=g["role"],
-                               ssh_port=g["ssh_port"], panel_port=self.port),
+        tg = mon.settings.get()["telegram"]
+        return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
+                               user=self.user, latest=mon.latest["version"], types=mon.local_types),
+                "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", ""), "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
                 "tunnels": out, "invites": inv, "now": int(time.time())}
 
     @staticmethod
     def join_command(code):
         return f"curl -fsSL -o sutaw-gre.sh {UPDATE_URL} && sudo bash sutaw-gre.sh join {code}"
 
-    def join_command_for(self, t, g):
-        raw = "|".join(["j", g["public_ip"], t["peer"], t["local_tun"], t["peer_tun"], t["ports"], "auto"])
+    def join_command_for(self, t):
+        raw = "|".join(["k", load_global()["public_ip"], t["peer"], t["local_tun"], t["peer_tun"], t["ports"], t["mtu"], t["type"],
+                        t["udp_port"] or "-", t["agent_token"] or "-", str(self.port), self.fp])
         return self.join_command("SGJ-" + b64e(raw))
 
-    def start_test_auto(self, t):
-        """Master on Foreign: start the test server on the Iran node through its agent, then run the client here."""
-        os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
-        status = os.path.join(STATE, "tests", f"{t['id']}.json")
+    # --- live test, always started and shown in the panel
+    def start_test(self, t):
+        tid, role = t["id"], load_global()["role"]
+        cur = self.tests.get(tid)
+        if cur and cur["state"] == "running" and time.time() - cur["started"] < 260:
+            return cur
+        job = self.tests[tid] = {"state": "running", "kind": "full", "steps": [], "started": time.time(), "result": None, "error": None}
+        linked = self.mon.links.fresh(tid)
 
-        def write(**kw):
-            kw.update(tunnel=t["id"], updated=int(time.time()), auto=True)
-            tmp = status + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(kw, f)
-            os.replace(tmp, status)
+        def quick():
+            job["kind"] = "quick"
+            self.quick_test(t, job)
+
+        def full_from_iran():
+            code = start_test_server(tid)
+            self.mon.links.call(tid, "test_run", 25, code=code)
+            end = time.time() + 240
+            while time.time() < end:
+                rep = (self.mon.links.report(tid) or {}).get("test")
+                if rep:
+                    job["steps"] = rep.get("steps") or []
+                    if rep.get("state") == "done" and rep.get("result"):
+                        job["result"] = rep["result"]
+                        return
+                    if rep.get("state") == "error":
+                        raise RuntimeError(rep.get("error") or "test failed")
+                if not self.mon.links.fresh(tid):
+                    raise RuntimeError("ارتباط سرور مقابل با پنل وسط تست قطع شد")
+                time.sleep(0.5)
+            raise RuntimeError("تست بیش از حد طول کشید")
+
+        def full_from_foreign():
+            code = self.mon.node_call(t, "test_start", 20)["code"]
+
+            def update(steps, result, error):
+                job["steps"] = list(steps)
+                if result:
+                    job["result"] = result
+                if error:
+                    raise RuntimeError(error)
+            run_test_client(code, update)
 
         def run():
             try:
-                code = agent_call(t, "test_start", timeout=20)["code"]
-                write(state="running")
-                r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "testclient", code, "--json"],
-                                   capture_output=True, text=True, timeout=240)
-                lines = [l for l in r.stdout.splitlines() if l.startswith("{")]
-                if not lines:
-                    raise RuntimeError(r.stderr.strip() or "test client failed")
-                write(state="done", result=json.loads(lines[-1]))
+                if role == "iran" and linked:
+                    full_from_iran()
+                elif role == "foreign" and self.mon.managed(t) and (linked or self.mon.st(tid)["up"]):
+                    full_from_foreign()
+                else:
+                    quick()
+                if job["result"] and job["result"].get("verdict") == "fail" and self.mon.st(tid)["up"] is not True and job["kind"] == "full":
+                    job["diag"] = self.mon.diagnose(t)
+                if job["result"]:
+                    self.mon.store.add_test(tid, job["result"])
+                job["state"] = "done"
             except Exception as e:  # report any failure in the UI
-                write(state="error", error=f"Iran node did not respond: {e}")
-        write(state="running")
+                job.update(state="error", error=str(e) or e.__class__.__name__)
         threading.Thread(target=run, daemon=True).start()
-        return {"state": "running", "auto": True}
+        return job
 
-    def start_test(self, tid):
-        t = get_tunnel(tid)
-        if load_global()["role"] == "foreign":
-            if not t or not t["agent_token"]:
-                return {"state": "error", "error": "this tunnel was joined from an Iran panel; run the test from the Iran side"}
-            return self.start_test_auto(t)
-        os.makedirs(os.path.join(STATE, "tests"), exist_ok=True)
-        status = os.path.join(STATE, "tests", f"{tid}.json")
-        pidf = status + ".pid"
-        try:
-            with open(pidf) as f:
-                os.kill(int(f.read()), signal.SIGTERM)
-            time.sleep(0.3)
-        except (OSError, ValueError):
-            pass
-        try:
-            os.unlink(status)
-        except OSError:
-            pass
-        p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "testserver", str(tid),
-                              "--status", status, "--quiet", "--timeout", "900"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
-        with open(pidf, "w") as f:
-            f.write(str(p.pid))
-        for _ in range(50):
-            if os.path.exists(status):
-                return self.test_status(tid)
-            if p.poll() is not None:
-                err = re.sub(r"\x1b\[[0-9;]*m", "", p.stderr.read().decode(errors="replace")).strip()
-                return {"state": "error", "error": err or "test server failed"}
-            time.sleep(0.1)
-        return {"state": "error", "error": "test server did not start"}
+    def quick_test(self, t, job):
+        """One-sided checks for a tunnel whose other end is not linked to the panel yet."""
+        steps, metrics = job["steps"], {}
+
+        def step(name, status, detail=""):
+            steps.append({"name": name, "status": status, "detail": detail})
+        mtu = read_int(f"/sys/class/net/{t['iface']}/mtu")
+        step("Tunnel interface on this server", "ok" if mtu else "fail", f"{t['iface']} MTU {mtu}" if mtu else "interface is missing")
+        pub = ping_stats(t["peer"], count=5)
+        step("Other server (public IP)", "ok" if pub["avg"] is not None else "warn",
+             f"avg {pub['avg']:.1f} ms  loss {pub['loss']:.0f}%" if pub["avg"] is not None else f"{t['peer']} does not answer ping")
+        if mtu:
+            p = ping_stats(t["peer_tun"], count=15, iface=t["iface"])
+            metrics.update(ping_avg=p["avg"], ping_jitter=p["jitter"], ping_loss=p["loss"])
+            if p["avg"] is None:
+                step("Tunnel ping (ICMP)", "fail", "no reply through the tunnel")
+            else:
+                step("Tunnel ping (ICMP)", "ok" if p["loss"] <= 2 else "warn", f"avg {p['avg']:.1f} ms  jitter {p['jitter']:.1f} ms  loss {p['loss']:.0f}%")
+                big = subprocess.run(["ping", "-4", "-n", "-I", t["iface"], "-M", "do", "-s", str(mtu - 28), "-c", "3", "-i", "0.3", "-W", "1", t["peer_tun"]],
+                                     capture_output=True).returncode == 0
+                metrics["path_mtu"] = mtu if big else None
+                step("Path MTU", "ok" if big else "warn", f"{mtu} bytes (full size)" if big else f"packets of {mtu} bytes do not pass; use MTU tuning")
+        bad = [x["status"] for x in steps]
+        verdict = "fail" if "fail" in bad else "warn" if "warn" in bad else "ok"
+        if verdict == "fail":
+            job["diag"] = self.mon.diagnose(t)
+        job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
 
     def test_status(self, tid):
-        try:
-            with open(os.path.join(STATE, "tests", f"{tid}.json")) as f:
-                d = json.load(f)
-        except (OSError, ValueError):
+        j = self.tests.get(tid)
+        if not j:
             return {"state": "none"}
-        if d.get("code"):
-            d["command"] = f"sudo bash sutaw-gre.sh test {d['code']}"
-        return d
+        return dict(j, elapsed=int(time.time() - j["started"]))
+
+    # --- account, backup
+    def save_account(self, user, pw):
+        salt = os.urandom(16)
+        cfg = parse_kv(PANEL_CONF)
+        cfg.update(USER=user, HASH=salt.hex() + "$" + hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200000).hex())
+        tmp = PANEL_CONF + ".tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.writelines(f"{k}='{v}'\n" for k, v in cfg.items())
+        os.replace(tmp, PANEL_CONF)
+        try:
+            os.unlink(os.path.join(STATE, "panel-first-password"))
+        except OSError:
+            pass
+        self.user, self.hash = cfg["USER"], cfg["HASH"]
+        with self.lock:
+            self.sessions.clear()
+
+    def backup(self):
+        g = load_global()
+        return {"app": "SUTAW-Gre", "format": 1, "version": HELPER_VERSION, "created": int(time.time()), "role": g["role"], "public_ip": g["public_ip"],
+                "tunnels": {str(t["id"]): parse_kv(os.path.join(TUN_DIR, f"{t['id']}.conf")) for t in load_tunnels()},
+                "settings": self.mon.settings.get()}
+
+    def restore(self, b):
+        if b.get("app") != "SUTAW-Gre" or b.get("format") != 1 or not isinstance(b.get("tunnels"), dict):
+            raise ValueError("این فایل پشتیبان SUTAW-Gre نیست")
+        if b.get("role") != load_global()["role"]:
+            raise ValueError("این پشتیبان برای سرور ایران است، نه خارج" if b.get("role") == "iran" else "این پشتیبان برای سرور خارج است، نه ایران")
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "tunnels"))
+            for tid, conf in b["tunnels"].items():
+                if not re.fullmatch(r"[1-9][0-9]{0,2}", str(tid)) or not isinstance(conf, dict):
+                    raise ValueError("فایل پشتیبان خراب است")
+                lines = []
+                for k, v in conf.items():
+                    if not re.fullmatch(r"[A-Z_]{1,20}", str(k)) or re.search(r"['\x00-\x1f]", str(v)):
+                        raise ValueError("فایل پشتیبان خراب است")
+                    lines.append(f"{k}='{v}'\n")
+                with open(os.path.join(d, "tunnels", f"{tid}.conf"), "w") as f:
+                    f.writelines(lines)
+            rc, _, msg = self.cli("restore-dir", d)
+        if rc != 0:
+            raise ValueError(last_error(msg))
+        st = b.get("settings")
+        if isinstance(st, dict) and isinstance(st.get("telegram", {}), dict) and isinstance(st.get("tunnels", {}), dict):
+            self.mon.settings.update(lambda s: (s.clear(), s.update(telegram=st.get("telegram", {}), tunnels=st.get("tunnels", {}))))
+        self.mon.store.event(None, "restore", "info", "تنظیمات از فایل پشتیبان برگردانده شد", f"{len(b['tunnels'])} تانل")
 
 
 def run_panel():
@@ -2464,21 +3784,21 @@ def run_panel():
             self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; "
                              "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
-        def send_static(self, body, ctype):
-            data = body.encode()
+        def send_static(self, name):
+            ctype, data = ASSETS[name]
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "max-age=604800" if name.endswith(".woff2") else "no-cache")
             self.common_headers()
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
-        def body(self):
+        def body(self, limit=65536):
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 65536:
+            if n > limit:
                 raise ValueError("too large")
-            raw = self.rfile.read(n) if n else b"{}"
+            self.raw = raw = self.rfile.read(n) if n else b"{}"
             obj = json.loads(raw.decode() or "{}")
             if not isinstance(obj, dict):
                 raise ValueError("bad body")
@@ -2515,21 +3835,27 @@ def run_panel():
                     self.end_headers()
                     return
                 return self.send_error(404)
-            if r == "/":
-                return self.send_static(INDEX_HTML, "text/html; charset=utf-8")
-            if r == "/app.js":
-                return self.send_static(APP_JS, "application/javascript; charset=utf-8")
-            if r == "/app.css":
-                return self.send_static(APP_CSS, "text/css; charset=utf-8")
+            if r == "/" or r[1:] in ASSETS:
+                return self.send_static(r[1:] or "index.html")
             if r == "/api/session":
                 return self.send_json(200, {"ok": panel.valid_session(self.session())})
             if not self.authed():
                 return
             if r == "/api/state":
                 return self.send_json(200, panel.state())
+            query = dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
             m = re.fullmatch(r"/api/tunnels/(\d+)/test", r)
             if m:
                 return self.send_json(200, panel.test_status(int(m.group(1))))
+            m = re.fullmatch(r"/api/(?:tunnels/(\d+)/)?history", r)
+            if m:
+                rng = query.get("range") if query.get("range") in ("24h", "7d", "30d") else "24h"
+                tid = int(m.group(1)) if m.group(1) else None
+                return self.send_json(200, dict(panel.mon.store.history(tid, rng), tests=panel.mon.store.tests(tid) if tid else []))
+            if r == "/api/events":
+                return self.send_json(200, {"events": panel.mon.store.events(300)})
+            if r == "/api/backup":
+                return self.send_json(200, panel.backup(), {"Content-Disposition": f'attachment; filename="sutaw-backup-{time.strftime("%Y%m%d-%H%M")}.json"'})
             self.send_error(404)
 
         def do_POST(self):
@@ -2538,6 +3864,8 @@ def run_panel():
             try:
                 if path == "/api/redeem":
                     return self.redeem(ip)
+                if path == "/api/node/poll":
+                    return self.node_poll()
                 if path == "/api/redeem-node":
                     return self.redeem_node(ip)
                 r = self.route()
@@ -2558,12 +3886,18 @@ def run_panel():
                     with panel.lock:
                         panel.sessions.pop(self.session() or "", None)
                     return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s=; Path={panel.base}; Max-Age=0"})
+                if r == "/api/restore":
+                    panel.restore(self.body(1 << 20))
+                    return self.send_json(200, {"ok": True})
                 b = self.body()
+                ttype = b.get("type", "gre")
+                if ttype not in TYPES:
+                    raise ValueError("invalid tunnel type")
                 if r == "/api/tunnels":
                     peer, ports, name = str(b.get("peer", "")).strip(), str(b.get("ports", "all")).strip() or "all", str(b.get("name", "")).strip()
                     if not valid_ip(peer):
                         return self.send_json(400, {"ok": False, "error": "invalid foreign IP"})
-                    rc, out, msg = panel.cli("tunnel-add", "--peer", peer, "--ports", ports, "--name", name, "--code-only")
+                    rc, out, msg = panel.cli("tunnel-add", "--peer", peer, "--ports", ports, "--name", name, "--type", ttype, "--code-only")
                     if rc != 0:
                         return self.send_json(400, {"ok": False, "error": last_error(msg)})
                     code = out.splitlines()[-1].strip()
@@ -2574,38 +3908,114 @@ def run_panel():
                         return self.send_json(400, {"ok": False, "error": "invalid ports or name"})
                     inv = panel.load_invites()
                     tok = secrets.token_hex(16)
-                    inv[tok] = {"ports": ports, "name": name, "created": time.time(), "expires": time.time() + 86400}
+                    inv[tok] = {"ports": ports, "name": name, "type": ttype, "created": time.time(), "expires": time.time() + 86400}
                     panel.save_invites(inv)
                     return self.send_json(200, {"ok": True, "command": Panel.join_command(panel.invite_code(tok, inv[tok]))})
-                m = re.fullmatch(r"/api/tunnels/(\d+)/test", r)
-                if m:
-                    tid = int(m.group(1))
-                    if not get_tunnel(tid):
-                        return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
-                    return self.send_json(200, panel.start_test(tid))
-                m = re.fullmatch(r"/api/tunnels/(\d+)/ports", r)
+                m = re.fullmatch(r"/api/tunnels/(\d+)/(\w+)", r)
                 if m:
                     t = get_tunnel(int(m.group(1)))
-                    ports = re.sub(r"[,\s]+", " ", str(b.get("ports", "")).strip()) or "all"
                     if not t:
                         return self.send_json(404, {"ok": False, "error": "unknown tunnel"})
-                    if load_global()["role"] == "foreign":
-                        if not t["agent_token"]:
-                            return self.send_json(400, {"ok": False, "error": "ports of this tunnel are set on the Iran panel"})
-                        try:
-                            agent_call(t, "set_ports", ports=ports)
-                        except Exception as e:
-                            return self.send_json(400, {"ok": False, "error": str(e)})
-                    rc, _, msg = panel.cli("tunnel-set-ports", str(t["id"]), ports)
-                    return self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
+                    return self.tunnel_action(t, m.group(2), b)
+                if r == "/api/telegram":
+                    return self.save_telegram(b)
+                if r == "/api/telegram/test":
+                    if not panel.mon.telegram("✅ پیام آزمایشی پنل SUTAW-Gre", wait=True):
+                        raise ValueError("پیام ارسال نشد. تلگرام از این سرور باز نیست و هیچ سرور خارجی هم به پنل وصل نیست.")
+                    return self.send_json(200, {"ok": True})
+                if r == "/api/account":
+                    user, new = str(b.get("user", "")).strip(), str(b.get("new", ""))
+                    if panel.rate_limited(ip) or not panel.check_password(panel.user, str(b.get("current", ""))):
+                        panel.note_fail(ip)
+                        raise ValueError("رمز فعلی درست نیست")
+                    if not re.fullmatch(r"[A-Za-z0-9_.@-]{3,32}", user) or len(new) < 8:
+                        raise ValueError("نام کاربری ۳ تا ۳۲ حرف انگلیسی و رمز جدید حداقل ۸ حرف باشد")
+                    panel.save_account(user, new)
+                    return self.send_json(200, {"ok": True})
+                if r == "/api/update/check":
+                    if not panel.mon.check_update():
+                        raise ValueError("گیت‌هاب از این سرور در دسترس نیست")
+                    return self.send_json(200, {"ok": True, "latest": panel.mon.latest["version"]})
+                if r == "/api/update":
+                    spawn_cli("update", "--yes")
+                    return self.send_json(200, {"ok": True})
                 if r == "/api/service/restart":
                     rc, _, msg = panel.cli("restart")
                     return self.send_json(200 if rc == 0 else 500, {"ok": rc == 0, "error": last_error(msg)})
                 self.send_error(404)
-            except (ValueError, KeyError) as e:
+            except (ValueError, KeyError, RuntimeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e)})
             except subprocess.TimeoutExpired:
                 self.send_json(504, {"ok": False, "error": "operation timed out"})
+
+        def node_poll(self):
+            b = self.body()
+            key = self.headers.get("X-Key", "")
+            nonce, sig = self.headers.get("X-Nonce", ""), self.headers.get("X-Sig", "")
+            t = next((x for x in load_tunnels() if panel.mon.managed(x) and hmac.compare_digest(node_key(x["agent_token"]), key)), None)
+            # Node clocks are often wrong, so there is no timestamp; TLS with the pinned certificate prevents replay.
+            if not t or not re.fullmatch(r"[0-9a-f]{24}", nonce) or not hmac.compare_digest(sign(t["agent_token"], "0", nonce, self.raw), sig):
+                return self.send_json(403, {"ok": False, "error": "unknown node"})
+            if not panel.mon.links.fresh(t["id"]):
+                panel.mon.st(t["id"])["next_diag"] = 0  # a node that just connected can explain a running outage
+            self.send_json(200, panel.mon.links.poll(t["id"], clean_report(b), nonce, lambda: panel.mon.want(t["id"])))
+
+        def tunnel_action(self, t, action, b):
+            mon, tid = panel.mon, t["id"]
+            if action == "test":
+                return self.send_json(200, panel.start_test(t))
+            if t["ctrl"]:
+                raise ValueError("این تانل از پنل سرور مستر مدیریت می‌شود")
+            if action == "ports":
+                ports = re.sub(r"[,\s]+", " ", str(b.get("ports", "")).strip()) or "all"
+                if load_global()["role"] == "foreign":
+                    if not t["agent_token"]:
+                        raise ValueError("پورت‌های این تانل روی سرور ایران تنظیم می‌شوند")
+                    mon.node_call(t, "set_ports", ports=ports)
+                rc, _, msg = panel.cli("tunnel-set-ports", str(tid), ports)
+            elif action == "type":
+                linked = mon.switch_type(t, b.get("type"), b.get("port") or "")
+                return self.send_json(200, {"ok": True, "linked": linked, "command": None if linked or load_global()["role"] != "iran" else
+                                            panel.join_command_for(get_tunnel(tid))})
+            elif action == "mtu":
+                mon.tune_mtu(t)
+                rc, msg = 0, ""
+            elif action == "enable":
+                mon.settings.set_tunnel(tid, quota_paused=None)
+                rc, _, msg = panel.cli("tunnel-enable", str(tid), "yes" if b.get("on") else "no")
+                if rc == 0:
+                    mon.store.event(t, "pause", "info", "تانل دستی فعال شد" if b.get("on") else "تانل دستی متوقف شد")
+            elif action == "settings":
+                quota = float(b.get("quota_gb") or 0)
+                if not 0 <= quota <= 1e6 or b.get("quota_action") not in ("notify", "pause"):
+                    raise ValueError("سقف ترافیک درست نیست")
+                name = str(b.get("name", "")).strip()
+                rc, msg = 0, ""
+                if name and name != t["name"]:
+                    rc, _, msg = panel.cli("tunnel-set", str(tid), "--name", name)
+                if rc == 0:
+                    mon.settings.set_tunnel(tid, failover=bool(b.get("failover")), quota_gb=quota, quota_action=b["quota_action"], quota_told=None)
+            elif action == "update":
+                mon.node_call(t, "update")
+                rc, msg = 0, ""
+            else:
+                return self.send_error(404)
+            self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
+
+        def save_telegram(self, b):
+            token, chat = str(b.get("token", "")).strip(), str(b.get("chat", "")).strip()
+            label = str(b.get("label", "")).strip()[:40]
+            if token and not re.fullmatch(r"\d{5,20}:[\w-]{20,80}", token):
+                raise ValueError("توکن ربات درست نیست")
+            if chat and not re.fullmatch(r"-?\d{3,20}|@\w{4,40}", chat):
+                raise ValueError("شناسه چت درست نیست؛ عدد یا @channel باشد")
+
+            def change(s):
+                s["telegram"].update(chat=chat, label=label, enabled=bool(b.get("enabled")))
+                if token:
+                    s["telegram"]["token"] = token
+            panel.mon.settings.update(change)
+            self.send_json(200, {"ok": True})
 
         def do_DELETE(self):
             r = self.route()
@@ -2616,12 +4026,18 @@ def run_panel():
             m = re.fullmatch(r"/api/tunnels/(\d+)", r)
             if m:
                 t = get_tunnel(int(m.group(1)))
-                if t and t["agent_token"] and load_global()["role"] == "foreign":
+                if t and panel.mon.managed(t):
                     try:
-                        agent_call(t, "remove", timeout=10)
+                        panel.mon.node_call(t, "remove", timeout=10)
                     except Exception:
                         pass  # node offline: remove locally anyway
                 rc, _, msg = panel.cli("tunnel-del", m.group(1), "--yes")
+                if rc == 0 and t:
+                    panel.mon.store.event(t, "delete", "info", "تانل حذف شد", t["peer"])
+                    panel.mon.store.forget(t["id"])
+                    panel.mon.links.forget(t["id"])
+                    panel.mon.open_events.pop(t["id"], None)
+                    panel.mon.settings.update(lambda s: s["tunnels"].pop(str(t["id"]), None))
                 return self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
             m = re.fullmatch(r"/api/invites/([0-9a-f]{8})", r)
             if m:
@@ -2644,7 +4060,7 @@ def run_panel():
                 return self.send_json(400, {"ok": False, "error": f"source address {ip} does not match {claimed} (NAT is not supported)"})
             item = inv.pop(tok)
             panel.save_invites(inv)
-            args = ["tunnel-add", "--peer", ip, "--ports", item.get("ports", "all"), "--code-only"]
+            args = ["tunnel-add", "--peer", ip, "--ports", item.get("ports", "all"), "--type", item.get("type", "gre"), "--code-only"]
             if item.get("name"):
                 args += ["--name", item["name"]]
             rc, out, msg = panel.cli(*args)
@@ -2682,7 +4098,7 @@ def run_panel():
         agent_token = secrets.token_hex(32)
         name = item.get("name") or ""
         args = ["tunnel-add-managed", "--peer", ip, "--local-tun", net + ".2", "--peer-tun", net + ".1",
-                "--ports", item.get("ports", "all"), "--name", name or f"iran-{ip.rsplit('.', 1)[1]}", "--agent-token", agent_token]
+                "--ports", item.get("ports", "all"), "--name", name or f"iran-{ip.rsplit('.', 1)[1]}", "--agent-token", agent_token, "--type", item.get("type", "gre")]
         rc, _, msg = panel.cli(*args)
         if rc != 0:
             inv = panel.load_invites()
@@ -2690,13 +4106,17 @@ def run_panel():
             panel.save_invites(inv)
             return self.send_json(400, {"ok": False, "error": last_error(msg)})
         return self.send_json(200, {"ok": True, "itun": net + ".1", "ftun": net + ".2", "agent_token": agent_token,
-                                    "name": name or "master"})
+                                    "name": name or "master", "type": item.get("type", "gre"), "udp_port": ""})
     Handler.redeem_node = _redeem_node
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
         request_queue_size = 64
+
+        def handle_error(self, request, client_address):
+            if not isinstance(sys.exc_info()[1], OSError):  # a closed browser tab is not worth a traceback
+                super().handle_error(request, client_address)
 
         def finish_request(self, request, client_address):
             request.settimeout(15)
@@ -2715,7 +4135,8 @@ def run_panel():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(panel.cert, os.path.join(CONF_DIR, "panel.key"))
-    threading.Thread(target=panel.sampler, daemon=True).start()
+    panel.cli("ensure-tokens")
+    threading.Thread(target=panel.mon.run, daemon=True).start()
     srv = Server(("0.0.0.0", panel.port), Handler)
     print(f"SUTAW-Gre panel listening on :{panel.port}{panel.base}", flush=True)
     srv.serve_forever()
@@ -2733,885 +4154,2050 @@ def last_error(msg):
     return lines[-1] if lines else ""
 
 
-INDEX_HTML = r"""<!DOCTYPE html>
+def clean_report(b):
+    """Keep only the expected fields and types of a node report; it is shown in the panel."""
+    def text(v, n=80):
+        return str(v)[:n] if v is not None else None
+    c = b.get("counters") if isinstance(b.get("counters"), dict) else {}
+    lst = b.get("listen") if isinstance(b.get("listen"), dict) else None
+    test = b.get("test") if isinstance(b.get("test"), dict) else None
+    if test:
+        res = test.get("result") if isinstance(test.get("result"), dict) else None
+        steps = [{"name": text(x.get("name"), 120), "status": x.get("status") if x.get("status") in ("ok", "warn", "fail") else "skip",
+                  "detail": text(x.get("detail"), 300)} for x in (test.get("steps") or [])[:60] if isinstance(x, dict)]
+        if res:
+            m = res.get("metrics") if isinstance(res.get("metrics"), dict) else {}
+            res = {"verdict": res.get("verdict") if res.get("verdict") in ("ok", "warn", "fail") else "fail", "checks": steps,
+                   "metrics": {str(k)[:30]: v for k, v in m.items() if v is None or isinstance(v, (int, float))}, "time": int(time.time())}
+        test = {"state": test.get("state"), "steps": steps, "result": res, "error": text(test.get("error"), 300)}
+    return {"version": text(b.get("version"), 20), "hostname": text(b.get("hostname")), "types": [x for x in TYPES if x in (b.get("types") or [])],
+            "type": b.get("type") if b.get("type") in TYPES else None, "iface": bool(b.get("iface")), "error": text(b.get("error"), 300),
+            "counters": {k: c.get(k) if isinstance(c.get(k), int) else None for k in ("rx_bytes", "tx_bytes", "rx_packets", "tx_packets")},
+            "listen": {k: [p for p in (lst.get(k) or [])[:3000] if isinstance(p, int)] for k in ("tcp", "udp")} if lst else None,
+            "test": test, "results": b.get("results") if isinstance(b.get("results"), list) else [], "hold": b.get("hold") if isinstance(b.get("hold"), (int, float)) else 0}
+
+
+# ------------------------------------------------------------------ web assets (src/web)
+ASSETS = {
+    "index.html": ("text/html; charset=utf-8", r"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <title>SUTAW-Gre | پنل مدیریت تانل</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%2710%27 fill=%27%231f6fca%27/%3E%3Cpath d=%27M10 26c0-9 20-3 20-12%27 fill=%27none%27 stroke=%27%23fff%27 stroke-width=%273.4%27/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div class="bg-grid"></div>
-<div class="bg-glow"></div>
+<svg class="hidden">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9z"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
 
 <section id="login" class="login hidden">
-  <form id="login-form" class="login-card" autocomplete="on">
-    <div class="brand brand-lg">
-      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#818cf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="13" fill="url(#lg1)"/><path d="M13 30c0-6 5-8 11-8s11-2 11-8" stroke="#0b1020" stroke-width="3.4" fill="none" stroke-linecap="round"/><circle cx="13" cy="30" r="4" fill="#0b1020"/><circle cx="35" cy="14" r="4" fill="#0b1020"/></svg>
-      <div><div class="brand-name">SUTAW<span>-Gre</span></div><div class="brand-sub">مدیریت تانل‌های GRE</div></div>
-    </div>
+  <form id="login-form" class="login-card">
+    <div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10"/><path d="M10 26c0-9 20-3 20-12"/><circle cx="10" cy="26" r="3.6"/><circle cx="30" cy="14" r="3.6"/></svg><b>SUTAW-Gre</b></div>
     <label class="field"><span>نام کاربری</span><input id="lu" name="username" autocomplete="username" dir="ltr" required value="admin"></label>
     <label class="field"><span>رمز عبور</span><input id="lp" name="password" type="password" autocomplete="current-password" dir="ltr" required></label>
-    <div id="login-err" class="form-err"></div>
-    <button class="btn btn-primary btn-block" type="submit" id="login-btn">ورود به پنل</button>
-    <p class="muted small center">ارتباط با پنل رمزنگاری‌شده (TLS) است.</p>
+    <div id="login-err" class="form-err" role="alert"></div>
+    <button class="btn primary block" type="submit" id="login-btn">ورود به پنل</button>
+    <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
   </form>
 </section>
 
-<div id="app" class="hidden">
-  <header class="topbar">
-    <div class="brand">
-      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#818cf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="13" fill="url(#lg2)"/><path d="M13 30c0-6 5-8 11-8s11-2 11-8" stroke="#0b1020" stroke-width="3.4" fill="none" stroke-linecap="round"/><circle cx="13" cy="30" r="4" fill="#0b1020"/><circle cx="35" cy="14" r="4" fill="#0b1020"/></svg>
-      <div><div class="brand-name">SUTAW<span>-Gre</span></div><div class="brand-sub" id="hdr-sub">سرور ایران</div></div>
+<div id="app" class="shell hidden">
+  <aside class="side">
+    <div class="brand"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="10"/><path d="M10 26c0-9 20-3 20-12"/><circle cx="10" cy="26" r="3.6"/><circle cx="30" cy="14" r="3.6"/></svg><b>SUTAW-Gre</b></div>
+    <nav id="nav" aria-label="بخش‌های پنل">
+      <a href="#/" data-v="home"><svg class="ic"><use href="#i-home"/></svg><span>تانل‌ها</span></a>
+      <a href="#/events" data-v="events"><svg class="ic"><use href="#i-list"/></svg><span>رویدادها</span></a>
+      <a href="#/usage" data-v="usage"><svg class="ic"><use href="#i-chart"/></svg><span>مصرف</span></a>
+      <a href="#/settings" data-v="settings"><svg class="ic"><use href="#i-gear"/></svg><span>تنظیمات</span></a>
+    </nav>
+    <div class="side-foot">
+      <div id="side-server"></div>
+      <div class="side-btns">
+        <button class="btn quiet" id="theme-btn" aria-label="تغییر حالت روشن و تاریک"><svg class="ic"><use href="#i-theme"/></svg></button>
+        <button class="btn quiet" id="logout-btn"><svg class="ic"><use href="#i-out"/></svg>خروج</button>
+      </div>
     </div>
-    <div class="topbar-right">
-      <span class="pill" id="svc-pill"><i class="dot"></i><span id="svc-text">...</span></span>
-      <button class="btn btn-ghost btn-sm" id="restart-btn" title="راه‌اندازی مجدد سرویس">
-        <svg viewBox="0 0 24 24" class="ic"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="hide-sm">ری‌استارت</span></button>
-      <button class="btn btn-ghost btn-sm" id="logout-btn">
-        <svg viewBox="0 0 24 24" class="ic"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="hide-sm">خروج</span></button>
-    </div>
-  </header>
-
-  <main class="container">
-    <section class="stats">
-      <div class="stat">
-        <div class="stat-label">تانل‌های آنلاین</div>
-        <div class="stat-value"><bdi id="st-online">0</bdi><small> / <bdi id="st-total">0</bdi></small></div>
-        <div class="stat-foot" id="st-online-foot">—</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">میانگین تاخیر</div>
-        <div class="stat-value"><bdi id="st-rtt">—</bdi><small> ms</small></div>
-        <div class="stat-foot">پینگ داخل تانل‌ها</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">ترافیک لحظه‌ای</div>
-        <div class="stat-value stat-traffic"><span class="down">↓ <bdi id="st-rx">0</bdi></span><span class="up">↑ <bdi id="st-tx">0</bdi></span></div>
-        <div class="stat-foot">مجموع همه تانل‌ها</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">سرور</div>
-        <div class="stat-value stat-ip"><bdi id="st-ip">—</bdi></div>
-        <div class="stat-foot"><span id="st-load">—</span> · <span id="st-mem">—</span> · <span id="st-up">—</span></div>
-      </div>
-    </section>
-
-    <section class="section-head">
-      <div>
-        <h2 id="sec-title">نودها و تانل‌ها</h2>
-        <p class="muted" id="sec-help">این پنل مستر است. هر سروری که با کد وصل شود یک نود است و پورت‌های انتخاب‌شده از IP ایران به سرور خارج می‌روند.</p>
-      </div>
-      <button class="btn btn-primary" id="add-btn">
-        <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
-        <span id="add-btn-text">افزودن سرور خارج</span></button>
-    </section>
-
-    <section id="invites" class="invites"></section>
-    <section id="tunnels" class="grid"></section>
-    <div id="empty" class="empty hidden">
-      <div class="empty-icon">
-        <svg viewBox="0 0 64 64"><circle cx="16" cy="40" r="7" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="48" cy="24" r="7" fill="none" stroke="currentColor" stroke-width="3"/><path d="M22 37c8-4 12-8 20-10" stroke="currentColor" stroke-width="3" stroke-dasharray="4 5" fill="none"/></svg>
-      </div>
-      <h3>هنوز نودی وصل نشده</h3>
-      <p class="muted">با دکمه + یک کد اتصال بسازید و دستورش را روی سرور دیگر اجرا کنید.</p>
-      <button class="btn btn-primary" id="empty-add">+ افزودن اولین نود</button>
-    </div>
-  </main>
-  <button class="fab" id="fab" aria-label="افزودن سرور خارج"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
-  <footer class="footer muted small">SUTAW-Gre <bdi id="ver"></bdi> · <a href="https://github.com/mdjes/SUTAW-Gre" target="_blank" rel="noopener noreferrer">GitHub</a></footer>
+  </aside>
+  <main id="view" tabindex="-1"></main>
 </div>
 
-<!-- Add modal -->
-<div class="modal hidden" id="add-modal" role="dialog" aria-modal="true" aria-labelledby="add-title">
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
   <div class="modal-card">
-    <div class="modal-head">
-      <h3 id="add-title">افزودن نود</h3>
-      <button class="icon-btn" data-close aria-label="بستن">✕</button>
-    </div>
-    <div id="add-form-wrap">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="invite" role="tab">کد اتصال (خودکار)</button>
-        <button class="tab" data-tab="ip" role="tab" id="tab-ip">با آی‌پی سرور خارج</button>
-      </div>
-      <p class="muted small tab-help" id="tab-help-invite">یک دستور می‌گیرید؛ روی سرور خارج اجرا کنید. سرور خارج خودش آی‌پی‌اش را اعلام می‌کند و تانل ساخته می‌شود. اعتبار کد: ۲۴ ساعت، یک‌بار مصرف.</p>
-      <p class="muted small tab-help hidden" id="tab-help-ip">تانل همین الان روی ایران ساخته می‌شود؛ دستور را روی سرور خارج اجرا کنید تا طرف دیگر هم وصل شود.</p>
-      <form id="add-form">
-        <label class="field ip-only hidden"><span>آی‌پی سرور خارج</span><input id="f-peer" dir="ltr" placeholder="1.2.3.4" inputmode="decimal"></label>
-        <label class="field"><span>نام (اختیاری)</span><input id="f-name" maxlength="40" placeholder="مثلاً آلمان ۱"></label>
-        <div class="field">
-          <span>پورت‌ها</span>
-          <div class="seg">
-            <button type="button" class="seg-btn active" data-pmode="list">پورت‌های مشخص</button>
-            <button type="button" class="seg-btn" data-pmode="all">همه پورت‌ها</button>
-          </div>
-          <input id="f-ports" dir="ltr" placeholder="2050  2080:443  3000-3100">
-          <div class="hint">با فاصله یا کاما جدا کنید. <code dir="ltr">2050</code> = همان پورت، <code dir="ltr">2080:443</code> = پورت ۲۰۸۰ ایران به ۴۴۳ خارج، <code dir="ltr">3000-3100</code> = بازه.</div>
-          <div class="hint hidden" id="all-hint">همه پورت‌های TCP/UDP ایران (به جز SSH، پنل و پورت‌های استثنا) به این سرور می‌رود. فقط یک تانل می‌تواند این حالت را داشته باشد.</div>
-        </div>
-        <div id="add-err" class="form-err"></div>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" data-close>انصراف</button>
-          <button type="submit" class="btn btn-primary" id="add-submit">ساخت کد اتصال</button>
-        </div>
-      </form>
-    </div>
-    <div id="add-result" class="hidden">
-      <div class="success-mark"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-      <p class="center">این دستور را روی <b id="add-target">سرور خارج</b> (با دسترسی root) اجرا کنید:</p>
-      <div class="code-box"><code id="add-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="add-cmd">کپی</button></div>
-      <p class="muted small center" id="add-note"></p>
-      <div class="modal-actions"><button class="btn btn-ghost" data-close>بستن</button></div>
-    </div>
+    <div class="modal-head"><h2 id="modal-title"></h2><button class="btn quiet" id="modal-close" aria-label="بستن"><svg class="ic"><use href="#i-close"/></svg></button></div>
+    <div id="modal-body"></div>
   </div>
 </div>
-
-<!-- Test modal -->
-<div class="modal hidden" id="test-modal" role="dialog" aria-modal="true" aria-labelledby="test-title">
-  <div class="modal-card modal-wide">
-    <div class="modal-head">
-      <h3 id="test-title">تست لحظه‌ای تانل</h3>
-      <button class="icon-btn" data-close aria-label="بستن">✕</button>
-    </div>
-    <div id="test-wait">
-      <ol class="steps" id="test-steps">
-        <li>سرویس تست روی سرور ایران آماده است.</li>
-        <li>این دستور را روی سرور خارج اجرا کنید (یا از منوی اسکریپت گزینه «Live tunnel test» را بزنید و کد را بدهید):</li>
-      </ol>
-      <div class="code-box" id="test-cmdbox"><code id="test-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="test-cmd">کپی</button></div>
-      <div class="waiting"><span class="spinner"></span><span id="test-state">در انتظار اجرای تست روی سرور خارج...</span></div>
-    </div>
-    <div id="test-result" class="hidden">
-      <div class="verdict" id="verdict"></div>
-      <div class="metrics" id="metrics"></div>
-      <ul class="checks" id="checks"></ul>
-      <div class="modal-actions"><button class="btn btn-ghost" id="test-again">تست دوباره</button><button class="btn btn-primary" data-close>بستن</button></div>
-    </div>
-  </div>
-</div>
-
-<!-- Code modal -->
-<div class="modal hidden" id="code-modal" role="dialog" aria-modal="true" aria-labelledby="code-title">
-  <div class="modal-card">
-    <div class="modal-head"><h3 id="code-title">دستور اتصال سرور خارج</h3><button class="icon-btn" data-close aria-label="بستن">✕</button></div>
-    <p>روی سرور خارج <bdi id="code-peer" class="mono"></bdi> اجرا کنید:</p>
-    <div class="code-box"><code id="code-cmd" dir="ltr"></code><button class="btn btn-sm btn-primary copy" data-copy="code-cmd">کپی</button></div>
-    <p class="muted small">اجرای دوباره این دستور روی همان سرور امن است و تنظیمات را به‌روز می‌کند.</p>
-    <div class="modal-actions"><button class="btn btn-ghost" data-close>بستن</button></div>
-  </div>
-</div>
-
-<!-- Ports modal -->
-<div class="modal hidden" id="ports-modal" role="dialog" aria-modal="true" aria-labelledby="ports-title">
-  <div class="modal-card modal-sm">
-    <div class="modal-head"><h3 id="ports-title">ویرایش پورت‌ها</h3><button class="icon-btn" data-close aria-label="بستن">✕</button></div>
-    <form id="ports-form">
-      <label class="field"><span>پورت‌ها</span><input id="p-ports" dir="ltr" placeholder="2050  2080:443  3000-3100  یا all"></label>
-      <div class="hint">با ذخیره، تانل‌های سرور ایران چند لحظه دوباره راه‌اندازی می‌شوند.</div>
-      <div id="ports-err" class="form-err"></div>
-      <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>انصراف</button><button type="submit" class="btn btn-primary" id="ports-save">ذخیره</button></div>
-    </form>
-  </div>
-</div>
-
-<!-- Confirm modal -->
-<div class="modal hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-  <div class="modal-card modal-sm">
-    <div class="modal-head"><h3 id="confirm-title">حذف تانل</h3><button class="icon-btn" data-close aria-label="بستن">✕</button></div>
-    <p id="confirm-text"></p>
-    <div class="modal-actions"><button class="btn btn-ghost" data-close>انصراف</button><button class="btn btn-danger" id="confirm-ok">حذف</button></div>
-  </div>
-</div>
-
+<div id="tip" class="tip hidden"></div>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="app.js"></script>
 </body>
 </html>
-"""
-APP_CSS = r""":root{
-  --bg:#070a14;--bg2:#0c1122;--card:rgba(255,255,255,.035);--card2:rgba(255,255,255,.06);
-  --line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);
-  --text:#e6e9f5;--muted:#8b93b0;--dim:#5d6585;
-  --a1:#818cf8;--a2:#22d3ee;--grad:linear-gradient(135deg,#818cf8 0%,#22d3ee 100%);
-  --ok:#22c55e;--bad:#f43f5e;--warn:#f59e0b;--off:#64748b;
-  --r:18px;--r-sm:12px;
-  --shadow:0 20px 60px -20px rgba(0,0,0,.6),0 0 0 1px var(--line);
-  --font:"Vazirmatn","Vazir","IRANSans","Segoe UI",Tahoma,system-ui,sans-serif;
-  --mono:"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;
+""".encode()),
+    "app.css": ("text/css; charset=utf-8", r"""@font-face{font-family:"Vazirmatn";src:url("vazirmatn.woff2") format("woff2");font-weight:100 900;font-display:swap}
+:root{
+  color-scheme:light;
+  --bg:#f3f5f6;--surface:#fff;--sunken:#eceff1;--line:#dde2e5;--line2:#c3cbd0;
+  --text:#161c20;--muted:#56636c;
+  --accent:#1f6fca;--on-accent:#fff;--accent-wash:#e5effb;
+  --ok:#14804a;--ok-wash:#e0f3e8;--warn:#9a6200;--warn-wash:#fbf0d9;--bad:#c22f3d;--bad-wash:#fbe7e8;
+  --bar-ok:#2fa56a;--bar-warn:#e0a021;--bar-bad:#d8434f;--bar-none:#d7dde0;
+  --s1:#257de0;--s2:#f47230;--grid:#e4e8ea;
+  --r:12px;--font:"Vazirmatn",Tahoma,system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){
+  color-scheme:dark;
+  --bg:#0f1417;--surface:#171e22;--sunken:#1e272c;--line:#28333a;--line2:#3b4950;
+  --text:#e8edef;--muted:#9aa8b0;
+  --accent:#5aa5f2;--on-accent:#08131f;--accent-wash:#18293a;
+  --ok:#56cb8c;--ok-wash:#15301f;--warn:#e6b04a;--warn-wash:#33280f;--bad:#f27d86;--bad-wash:#3a1a1e;
+  --bar-ok:#2f9e66;--bar-warn:#d29a25;--bar-bad:#e0525d;--bar-none:#2b363c;
+  --s1:#338ced;--s2:#e76624;--grid:#232d33}}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0f1417;--surface:#171e22;--sunken:#1e272c;--line:#28333a;--line2:#3b4950;
+  --text:#e8edef;--muted:#9aa8b0;
+  --accent:#5aa5f2;--on-accent:#08131f;--accent-wash:#18293a;
+  --ok:#56cb8c;--ok-wash:#15301f;--warn:#e6b04a;--warn-wash:#33280f;--bad:#f27d86;--bad-wash:#3a1a1e;
+  --bar-ok:#2f9e66;--bar-warn:#d29a25;--bar-bad:#e0525d;--bar-none:#2b363c;
+  --s1:#338ced;--s2:#e76624;--grid:#232d33}
 *{box-sizing:border-box}
-html,body{margin:0;min-height:100%}
-body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.7;-webkit-font-smoothing:antialiased}
-.bg-grid{position:fixed;inset:0;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:48px 48px;mask-image:radial-gradient(ellipse at 50% 0%,#000 0%,transparent 70%);opacity:.45;pointer-events:none;z-index:0}
-.bg-glow{position:fixed;inset:-20% -10% auto -10%;height:70vh;background:radial-gradient(600px 300px at 75% 10%,rgba(129,140,248,.22),transparent 70%),radial-gradient(500px 260px at 20% 0%,rgba(34,211,238,.16),transparent 70%);pointer-events:none;z-index:0}
+body{margin:0;background:var(--bg);color:var(--text);font:400 15px/1.75 var(--font)}
 .hidden{display:none!important}
-a{color:var(--a2);text-decoration:none}
-bdi,.mono,code{font-family:var(--mono);direction:ltr;unicode-bidi:isolate}
-code{font-size:.86em;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
-.muted{color:var(--muted)}.small{font-size:13px}.center{text-align:center}
-h2,h3{margin:0;font-weight:800;letter-spacing:-.01em}
-h2{font-size:22px}h3{font-size:18px}
+h1,h2,h3,p{margin:0}
+h1{font-size:24px;font-weight:750;line-height:1.5}
+h2{font-size:17px;font-weight:700}
+h3{font-size:15px;font-weight:650}
+a{color:var(--accent)}
+code,.mono{font-family:var(--mono);font-size:.9em;direction:ltr;unicode-bidi:isolate}
+.ltr{direction:ltr;unicode-bidi:isolate}
+.muted{color:var(--muted)}
+.hint{color:var(--muted);font-size:13px}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#view:focus{outline:0}
 
-/* buttons */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:12px;padding:10px 18px;font:inherit;font-weight:700;color:var(--text);cursor:pointer;transition:transform .15s,box-shadow .2s,background .2s,opacity .2s;white-space:nowrap}
-.btn:active{transform:translateY(1px)}
-.btn:disabled{opacity:.55;cursor:progress}
-.btn-primary{background:var(--grad);color:#0a0f1f;box-shadow:0 8px 28px -8px rgba(99,102,241,.7)}
-.btn-primary:hover{box-shadow:0 10px 34px -6px rgba(34,211,238,.6)}
-.btn-ghost{background:var(--card2);box-shadow:inset 0 0 0 1px var(--line)}
-.btn-ghost:hover{background:rgba(255,255,255,.1)}
-.btn-danger{background:linear-gradient(135deg,#fb7185,#e11d48);color:#fff}
-.btn-sm{padding:7px 12px;font-size:13px;border-radius:10px}
-.btn-block{width:100%;padding:13px}
-.ic{width:18px;height:18px}
-.icon-btn{background:transparent;border:0;color:var(--muted);font-size:18px;cursor:pointer;width:36px;height:36px;border-radius:10px}
-.icon-btn:hover{background:var(--card2);color:var(--text)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:6px 16px;border:1px solid var(--line2);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn:hover{background:var(--sunken)}
+.btn:disabled{opacity:.55;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.quiet{border-color:transparent;background:transparent;color:var(--muted);padding:6px 10px}
+.btn.quiet:hover{background:var(--sunken);color:var(--text)}
+.btn.danger{color:var(--bad)}
+.btn.block{width:100%}
 
-/* login */
-.login{position:relative;z-index:1;min-height:100vh;display:grid;place-items:center;padding:24px}
-.login-card{width:100%;max-width:400px;background:rgba(12,17,34,.75);backdrop-filter:blur(18px);border-radius:24px;padding:34px 30px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:16px;animation:rise .5s ease}
-@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.field{display:grid;gap:5px}
+.field>span{font-weight:600;font-size:14px}
+input,select{width:100%;min-height:42px;padding:7px 12px;border:1px solid var(--line2);border-radius:9px;background:var(--surface);color:var(--text);font:inherit}
+input[dir=ltr]{font-family:var(--mono);font-size:14px;text-align:left}
+input::placeholder{font-family:var(--font);color:var(--muted);opacity:.8}
+input[type=checkbox]{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--accent);flex:none}
+.check{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+.check input{margin-top:5px}
+.check b{font-weight:600}
+.form{display:grid;gap:16px}
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.form-err{color:var(--bad);font-size:14px}
+.form-err:empty{display:none}
+.actions{display:flex;flex-wrap:wrap;gap:10px}
 
-/* brand */
-.brand{display:flex;align-items:center;gap:12px}
-.brand-lg{justify-content:center;margin-bottom:10px}
-.logo{width:40px;height:40px;filter:drop-shadow(0 6px 18px rgba(99,102,241,.45))}
-.brand-lg .logo{width:52px;height:52px}
-.brand-name{white-space:nowrap;font-family:var(--mono);font-weight:800;font-size:19px;direction:ltr;letter-spacing:.02em}
-.brand-name span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.brand-sub{font-size:12px;color:var(--muted);margin-top:-4px}
+.login{min-height:100vh;display:grid;place-items:center;padding:20px}
+.login-card{width:min(380px,100%);display:grid;gap:18px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:32px 28px}
+.brand{display:flex;align-items:center;gap:12px;font-size:18px;direction:ltr;justify-content:flex-end}
+.login .brand{justify-content:center;font-size:21px}
+.logo{width:34px;height:34px;fill:none;stroke:var(--on-accent);stroke-width:2.6;stroke-linecap:round}
+.logo rect{fill:var(--accent);stroke:none}.logo circle{fill:var(--on-accent);stroke:none}
 
-/* fields */
-.field{display:flex;flex-direction:column;gap:6px}
-.field>span{font-size:13px;color:var(--muted);font-weight:600}
-input{background:rgba(255,255,255,.04);border:1px solid var(--line2);color:var(--text);border-radius:12px;padding:11px 14px;font:inherit;outline:none;transition:border .2s,box-shadow .2s;width:100%}
-input:focus{border-color:var(--a1);box-shadow:0 0 0 4px rgba(129,140,248,.18)}
-input[dir=ltr]{font-family:var(--mono);text-align:left}
-input:disabled{opacity:.4}
-.hint{font-size:12.5px;color:var(--dim);line-height:1.9}
-.form-err{color:var(--bad);font-size:13px;min-height:1px}
+.shell{display:grid;grid-template-columns:236px minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:26px;padding:22px 16px;background:var(--surface);border-inline-end:1px solid var(--line)}
+.side nav{display:grid;gap:4px}
+.side nav a{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 12px;border-radius:9px;color:var(--muted);text-decoration:none;font-weight:600}
+.side nav a:hover{background:var(--sunken);color:var(--text)}
+.side nav a[aria-current]{background:var(--accent-wash);color:var(--accent)}
+.side-foot{margin-top:auto;display:grid;gap:12px;font-size:13px}
+.side-foot dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:2px 12px}
+.side-foot dt{color:var(--muted)}.side-foot dd{margin:0;text-align:left}
+.side-btns{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px}
+main{padding:30px 34px 60px;max-width:1180px;width:100%;margin:0 auto;display:grid;gap:22px;align-content:start}
+.page-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px}
+.page-head .actions{align-items:center}
 
-/* topbar */
-.topbar{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;padding:14px 28px;background:rgba(7,10,20,.72);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
-.topbar-right{display:flex;gap:10px;align-items:center}
-.pill{white-space:nowrap;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);font-size:13px;font-weight:600}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--off);display:inline-block}
-.pill.ok .dot,.dot.ok{background:var(--ok);box-shadow:0 0 0 4px rgba(34,197,94,.15),0 0 12px var(--ok);animation:pulse 2s infinite}
-.pill.bad .dot,.dot.bad{background:var(--bad);box-shadow:0 0 0 4px rgba(244,63,94,.15)}
-.dot.warn{background:var(--warn);box-shadow:0 0 0 4px rgba(245,158,11,.15)}
-@keyframes pulse{0%,100%{box-shadow:0 0 0 4px rgba(34,197,94,.15),0 0 10px var(--ok)}50%{box-shadow:0 0 0 7px rgba(34,197,94,.05),0 0 16px var(--ok)}}
+.modal{position:fixed;inset:0;z-index:20;background:rgba(8,12,15,.55);display:grid;place-items:center;padding:16px}
+.modal-card{width:min(560px,100%);max-height:92vh;overflow:auto;background:var(--surface);border-radius:16px;padding:20px 24px 24px}
+.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.toasts{position:fixed;bottom:22px;inset-inline-start:22px;z-index:30;display:grid;gap:8px}
+.toast{background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;max-width:380px;font-size:14px}
+.toast.err{background:var(--bad);color:var(--surface)}
+.tip{position:fixed;z-index:25;pointer-events:none;background:var(--surface);border:1px solid var(--line2);border-radius:9px;padding:8px 12px;font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.14);max-width:260px}
+.tip b{display:block}
+.tip div{display:flex;align-items:center;gap:7px}
+.key{width:10px;height:10px;border-radius:3px;flex:none}.key.s1{background:var(--s1)}.key.s2{background:var(--s2)}
 
-.container{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:28px}
-
-/* stats */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
-.stat{background:var(--card);border-radius:var(--r);padding:18px 20px;box-shadow:inset 0 0 0 1px var(--line);position:relative;overflow:hidden}
-.stat:before{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:var(--grad);opacity:.6}
-.stat-label{color:var(--muted);font-size:13px;font-weight:600}
-.stat-value{font-size:28px;font-weight:800;margin-top:4px;line-height:1.3}
-.stat-value small{font-size:14px;color:var(--muted);font-weight:600}
-.stat-traffic{display:flex;gap:14px;font-size:18px;direction:ltr;justify-content:flex-end}
-.stat-ip{font-size:20px}
-.down{color:var(--a2)}.up{color:var(--a1)}
-.stat-foot{color:var(--dim);font-size:12.5px;margin-top:4px}
-
-.section-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin:36px 0 18px}
-.section-head p{margin:4px 0 0;font-size:13.5px}
-
-/* tunnels */
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px}
-.tcard{background:var(--card);border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--line);padding:20px;display:flex;flex-direction:column;gap:14px;transition:transform .2s,box-shadow .2s;animation:rise .35s ease}
-.tcard:hover{transform:translateY(-2px);box-shadow:inset 0 0 0 1px var(--line2),0 16px 40px -20px rgba(0,0,0,.6)}
-.tcard-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
-.tname{font-weight:800;font-size:17px;display:flex;align-items:center;gap:10px}
-.tid{font-family:var(--mono);font-size:11px;color:var(--muted);background:var(--card2);padding:2px 8px;border-radius:999px;box-shadow:inset 0 0 0 1px var(--line)}
-.tpeer{font-family:var(--mono);color:var(--muted);font-size:13px;direction:ltr;text-align:right}
-.status{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;padding:4px 10px;border-radius:999px;background:var(--card2)}
-.status.online{color:var(--ok)}.status.down,.status.no-reply{color:var(--bad)}.status.disabled{color:var(--off)}
-.route{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:12.5px;color:var(--muted);direction:ltr;background:rgba(0,0,0,.2);border-radius:12px;padding:10px 12px;box-shadow:inset 0 0 0 1px var(--line)}
-.route .line{flex:1;height:2px;background:linear-gradient(90deg,var(--a1),var(--a2));border-radius:2px;position:relative;overflow:hidden;opacity:.5}
-.tcard.online .route .line{opacity:1}
-.tcard.online .route .line:after{content:"";position:absolute;inset:0;width:30%;background:linear-gradient(90deg,transparent,#fff,transparent);animation:flow 1.6s linear infinite}
-@keyframes flow{from{transform:translateX(-100%)}to{transform:translateX(400%)}}
-.node{display:flex;flex-direction:column;align-items:center;line-height:1.3}
-.node b{color:var(--text);font-weight:700}
-.node small{font-size:10.5px;color:var(--dim)}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{font-family:var(--mono);font-size:12px;padding:3px 10px;border-radius:999px;background:rgba(129,140,248,.12);color:#c7d2fe;box-shadow:inset 0 0 0 1px rgba(129,140,248,.25);direction:ltr}
-.chip.all{background:rgba(34,211,238,.12);color:#a5f3fc;box-shadow:inset 0 0 0 1px rgba(34,211,238,.3)}
-.tmetrics{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:10px;align-items:end}
-.m-label{font-size:11.5px;color:var(--dim);font-weight:600}
-.m-val{font-family:var(--mono);font-weight:700;font-size:16px;direction:ltr;text-align:right}
-.m-val small{font-size:11px;color:var(--muted)}
-.spark{width:100%;height:42px;display:block;margin-top:4px}
-.tactions{display:flex;gap:8px;border-top:1px solid var(--line);padding-top:14px}
-.tactions .btn{flex:1}
-.tactions .btn-del{flex:0 0 auto;color:#fda4af}
-
-/* invites */
-.invites{display:flex;flex-direction:column;gap:12px;margin-bottom:18px}
-.invite{border:1.5px dashed rgba(245,158,11,.45);background:rgba(245,158,11,.05);border-radius:var(--r);padding:14px 18px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-.invite .grow{flex:1;min-width:220px}
-.invite .code-box{margin:6px 0 0}
-
-/* empty */
-.empty{text-align:center;padding:60px 20px;background:var(--card);border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--line)}
-.empty-icon{width:84px;height:84px;margin:0 auto 12px;color:var(--a1);opacity:.85}
-.empty h3{margin-bottom:6px}
-
-/* modal */
-.modal{position:fixed;inset:0;z-index:20;background:rgba(3,5,12,.66);backdrop-filter:blur(6px);display:grid;place-items:center;padding:20px;animation:fade .2s ease}
-@keyframes fade{from{opacity:0}to{opacity:1}}
-.modal-card{width:100%;max-width:540px;max-height:92vh;overflow:auto;background:linear-gradient(180deg,#10162b,#0b1022);border-radius:22px;box-shadow:var(--shadow);padding:22px 24px;animation:rise .25s ease}
-.modal-wide{max-width:720px}.modal-sm{max-width:420px}
-.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
-.modal-actions{display:flex;justify-content:flex-start;gap:10px;margin-top:18px;flex-direction:row-reverse}
-#add-form{display:flex;flex-direction:column;gap:14px}
-.tabs{display:flex;gap:6px;background:rgba(0,0,0,.25);padding:5px;border-radius:14px;box-shadow:inset 0 0 0 1px var(--line)}
-.tab{flex:1;background:transparent;border:0;color:var(--muted);font:inherit;font-weight:700;padding:9px;border-radius:10px;cursor:pointer}
-.tab.active{background:var(--card2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line2)}
-.tab-help{margin:10px 2px 14px}
-.seg{display:inline-flex;gap:4px;background:rgba(0,0,0,.25);padding:4px;border-radius:12px;width:max-content;box-shadow:inset 0 0 0 1px var(--line)}
-.seg-btn{background:transparent;border:0;color:var(--muted);font:inherit;font-size:13px;font-weight:700;padding:6px 14px;border-radius:9px;cursor:pointer}
-.seg-btn.active{background:var(--grad);color:#0a0f1f}
-.code-box{display:flex;align-items:flex-start;gap:10px;background:#05070f;border-radius:14px;padding:12px 12px 12px 14px;box-shadow:inset 0 0 0 1px var(--line2);margin:12px 0;direction:ltr}
-.code-box code{flex:1;background:transparent;border:0;padding:0;font-size:12.5px;word-break:break-all;line-height:1.7;color:#a5f3fc;user-select:all}
-.success-mark{width:64px;height:64px;margin:4px auto 10px;border-radius:50%;background:rgba(34,197,94,.12);color:var(--ok);display:grid;place-items:center;box-shadow:0 0 0 8px rgba(34,197,94,.06)}
-.success-mark svg{width:32px;height:32px}
-.steps{margin:0 0 4px;padding-inline-start:20px;color:var(--muted)}
-.waiting{display:flex;align-items:center;gap:12px;color:var(--muted);padding:12px 4px}
-.spinner{width:20px;height:20px;border-radius:50%;border:2.5px solid var(--line2);border-top-color:var(--a2);animation:spin .8s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-
-/* test result */
-.verdict{display:flex;align-items:center;gap:14px;padding:16px 18px;border-radius:16px;font-weight:800;font-size:17px}
-.verdict .vi{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:22px;flex:0 0 auto}
-.verdict small{display:block;font-weight:500;font-size:13px;color:var(--muted)}
-.verdict.ok{background:rgba(34,197,94,.1);box-shadow:inset 0 0 0 1px rgba(34,197,94,.3)}.verdict.ok .vi{background:var(--ok);color:#03140a}
-.verdict.warn{background:rgba(245,158,11,.1);box-shadow:inset 0 0 0 1px rgba(245,158,11,.3)}.verdict.warn .vi{background:var(--warn);color:#1a1002}
-.verdict.fail{background:rgba(244,63,94,.1);box-shadow:inset 0 0 0 1px rgba(244,63,94,.3)}.verdict.fail .vi{background:var(--bad);color:#fff}
-.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0}
-.metric{background:var(--card);border-radius:14px;padding:12px 14px;box-shadow:inset 0 0 0 1px var(--line)}
-.metric .m-val{font-size:20px}
-.checks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
-.checks li{display:flex;gap:10px;align-items:flex-start;padding:9px 12px;border-radius:12px;background:var(--card)}
-.checks .ci{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:900;flex:0 0 auto;margin-top:2px}
-.checks .ok .ci{background:rgba(34,197,94,.18);color:var(--ok)}
-.checks .warn .ci{background:rgba(245,158,11,.18);color:var(--warn)}
-.checks .fail .ci{background:rgba(244,63,94,.18);color:var(--bad)}
-.checks .cn{font-weight:700}
-.checks .cd{font-family:var(--mono);font-size:12px;color:var(--muted);direction:ltr;text-align:right;word-break:break-word}
-
-/* fab, toasts, footer */
-.fab{position:fixed;left:24px;bottom:24px;z-index:10;width:58px;height:58px;border-radius:18px;border:0;background:var(--grad);color:#0a0f1f;cursor:pointer;box-shadow:0 14px 40px -10px rgba(99,102,241,.8);display:none;place-items:center}
-.fab svg{width:26px;height:26px}
-.toasts{position:fixed;bottom:24px;right:24px;z-index:40;display:flex;flex-direction:column;gap:10px}
-.toast{background:#121933;border-radius:14px;padding:12px 16px;box-shadow:var(--shadow);font-size:14px;min-width:240px;max-width:380px;border-inline-start:4px solid var(--a2);animation:rise .25s ease}
-.toast.err{border-color:var(--bad)}.toast.ok{border-color:var(--ok)}
-.footer{position:relative;z-index:1;text-align:center;padding:30px 0 40px}
-
-@media (max-width:980px){.stats{grid-template-columns:repeat(2,1fr)}}
-@media (max-width:640px){
-  .container{padding:18px}.topbar{padding:12px 16px}.hide-sm{display:none}
-  .topbar .brand-sub{display:none}.topbar .logo{width:34px;height:34px}.pill{padding:5px 10px;font-size:12px}
-  .stat-traffic{font-size:14px;flex-direction:column;gap:0;align-items:flex-end}
-  .stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:14px}.stat-value{font-size:22px}
-  .grid{grid-template-columns:1fr}.section-head #add-btn{display:none}.fab{display:grid}
-  .metrics{grid-template-columns:repeat(2,1fr)}
+@media (max-width:860px){
+  .shell{display:block}
+  .side{position:static;height:auto;border:0;border-bottom:1px solid var(--line);padding:10px 16px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
+  .side-foot{margin:0}#side-server{display:none}.side-btns{border:0;padding:0}
+  .side nav{position:fixed;z-index:10;bottom:0;inset-inline:0;grid-template-columns:repeat(4,1fr);gap:0;background:var(--surface);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+  .side nav a{flex-direction:column;justify-content:center;gap:2px;font-size:12px;min-height:50px;padding:4px}
+  main{padding:20px 16px 110px;gap:18px}
+  .toasts{bottom:84px;inset-inline:16px}
+  .form-row{grid-template-columns:1fr}
 }
-"""
-APP_JS = r"""(function () {
-  "use strict";
-  var $ = function (id) { return document.getElementById(id); };
-  var role = "iran", portsTunnel = null;
-  var state = null, pollTimer = null, testTimer = null, testTunnel = null, pendingDelete = null, addTab = "invite", portMode = "list";
-  var fa = new Intl.NumberFormat("fa-IR");
+@media (prefers-reduced-motion:no-preference){
+  .spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+}
 
-  function api(method, path, body) {
-    var opt = { method: method, headers: { "X-SUTAW": "1" }, credentials: "same-origin" };
-    if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-    return fetch(path, opt).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        if (r.status === 401) { showLogin(); throw new Error("نشست منقضی شد؛ دوباره وارد شوید"); }
-        if (!r.ok || j.ok === false) throw new Error(j.error || ("خطا " + r.status));
-        return j;
-      });
-    });
-  }
-  function el(tag, cls, text) {
-    var e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined && text !== null) e.textContent = text;
-    return e;
-  }
-  function svgEl(tag, attrs) {
-    var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (var k in attrs) e.setAttribute(k, attrs[k]);
-    return e;
-  }
-  function toast(msg, kind) {
-    var t = el("div", "toast " + (kind || ""), msg);
-    $("toasts").appendChild(t);
-    setTimeout(function () { t.style.opacity = "0"; t.style.transition = "opacity .4s"; }, 3600);
-    setTimeout(function () { t.remove(); }, 4100);
-  }
-  function rate(bps) {
-    if (bps == null) return "—";
-    if (bps >= 1e9) return (bps / 1e9).toFixed(2) + " Gb/s";
-    if (bps >= 1e6) return (bps / 1e6).toFixed(1) + " Mb/s";
-    if (bps >= 1e3) return (bps / 1e3).toFixed(0) + " Kb/s";
-    return Math.round(bps) + " b/s";
-  }
-  function bytes(b) {
-    if (b == null) return "—";
-    var u = ["B", "KB", "MB", "GB", "TB"], i = 0;
-    while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-    return b.toFixed(i ? 1 : 0) + " " + u[i];
-  }
-  function dur(s) {
-    if (s == null) return "—";
-    var d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-    return d ? fa.format(d) + " روز" : h ? fa.format(h) + " ساعت" : fa.format(m) + " دقیقه";
-  }
-  function last(a) { return a && a.length ? a[a.length - 1] : null; }
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;display:grid;gap:16px;align-content:start;min-width:0}
+.card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
+.stack{display:grid;gap:22px;min-width:0}
 
-  // ---------------- auth
-  function showLogin() {
-    stopPolling();
-    $("app").classList.add("hidden");
-    $("login").classList.remove("hidden");
-    setTimeout(function () { $("lp").focus(); }, 50);
-  }
-  function showApp() {
-    $("login").classList.add("hidden");
-    $("app").classList.remove("hidden");
-    refresh();
-    stopPolling();
-    pollTimer = setInterval(refresh, 3000);
-  }
-  function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
+/* figures of the overview: one strip, not four boxes */
+.figures{display:grid;grid-template-columns:repeat(4,1fr);background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
+.fig{padding:16px 22px;min-width:0}
+.fig+.fig{border-inline-start:1px solid var(--line)}
+.fig span{color:var(--muted);font-size:13px}
+.fig b{display:block;font-size:24px;font-weight:700;line-height:1.5;white-space:nowrap}
+.fig b small{font-size:14px;font-weight:500;color:var(--muted)}
 
-  $("login-form").addEventListener("submit", function (e) {
-    e.preventDefault();
-    $("login-err").textContent = "";
-    $("login-btn").disabled = true;
-    fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ user: $("lu").value, password: $("lp").value }) })
-      .then(function (r) { return r.json().then(function (j) { return { r: r, j: j }; }); })
-      .then(function (x) {
-        if (!x.r.ok) throw new Error(x.r.status === 429 ? "تلاش‌های زیاد؛ ۵ دقیقه صبر کنید" : "نام کاربری یا رمز عبور اشتباه است");
-        $("lp").value = "";
-        showApp();
-      })
-      .catch(function (err) { $("login-err").textContent = err.message; })
-      .then(function () { $("login-btn").disabled = false; });
+/* what is wrong right now */
+.notice{display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;align-items:center;border-radius:var(--r);padding:16px 20px;background:var(--bad-wash)}
+.notice.info{background:var(--accent-wash)}.notice.warn{background:var(--warn-wash)}.notice.ok{background:var(--ok-wash)}
+.notice>div:first-child{flex:1 1 320px}
+.notice h3{color:var(--bad)}.notice.info h3{color:var(--accent)}.notice.warn h3{color:var(--warn)}.notice.ok h3{color:var(--ok)}
+.notice p{font-size:14px}
+
+/* tunnel row */
+.tun{padding:0;gap:0;overflow:hidden}
+.tun-main{display:grid;grid-template-columns:minmax(190px,1.3fr) minmax(220px,1.6fr) repeat(3,minmax(82px,.7fr));gap:20px;align-items:center;padding:18px 22px 14px;color:inherit;text-decoration:none}
+.tun-main:hover .tun-name{text-decoration:underline;text-underline-offset:5px}
+.tun-name{font-size:17px;font-weight:700;overflow-wrap:anywhere}
+.tun-sub{color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;gap:2px 10px}
+.state{display:inline-flex;align-items:center;gap:7px;font-weight:650;font-size:14px;white-space:nowrap}
+.state:before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.state.online{color:var(--ok)}.state.no-reply,.state.down{color:var(--bad)}.state.disabled,.state.checking{color:var(--muted)}.state.switching{color:var(--accent)}
+.state.disabled:before{background:none;border:2px solid currentColor}
+
+/* the link itself: Iran - protocol - Foreign */
+.route{direction:ltr;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;font-size:12px}
+.route .end b{display:block;font-size:13px}.route .end{line-height:1.5}
+.route .end:last-child{text-align:right}
+.wire{position:relative;height:26px;display:grid;place-items:center}
+.wire:before{content:"";position:absolute;inset:12px 0;border-top:2px solid var(--line2)}
+.wire span{position:relative;background:var(--surface);border:1px solid var(--line2);border-radius:20px;padding:0 10px;font-weight:650;font-size:12px}
+.online .wire:before{border-color:var(--bar-ok)}
+.no-reply .wire:before,.down .wire:before{border-top:2px dashed var(--bar-bad)}
+.switching .wire:before{border-top:2px dashed var(--accent)}
+.m span{display:block;font-size:12px;color:var(--muted)}
+.m b{font-weight:650;white-space:nowrap}
+.tun-foot{display:flex;align-items:center;gap:16px;padding:0 22px 16px}
+.strip{direction:ltr;flex:1;display:flex;gap:2px;height:26px;min-width:0}
+.strip i{flex:1;border-radius:2px;background:var(--bar-none)}
+.strip i.ok{background:var(--bar-ok)}.strip i.warn{background:var(--bar-warn)}.strip i.bad{background:var(--bar-bad)}
+.strip i:hover{opacity:.7}
+.tun-foot .hint{white-space:nowrap;min-width:104px}
+.tun .notice{border-radius:0;border-top:1px solid var(--line);padding:12px 22px}
+
+.cmd{direction:ltr;display:flex;gap:10px;align-items:flex-start;background:var(--sunken);border-radius:9px;padding:10px 12px}
+.cmd code{flex:1;overflow-wrap:anywhere;font-size:12.5px;line-height:1.65;max-height:110px;overflow:auto;user-select:all}
+.cmd .btn{min-height:32px;padding:2px 12px;font-size:13px}
+
+/* protocol picker */
+.types{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.type{display:grid;gap:2px;text-align:start;padding:12px 14px;border:1px solid var(--line2);border-radius:10px;background:none;color:inherit;font:inherit;cursor:pointer}
+.type:hover:not(:disabled){border-color:var(--accent)}
+.type[aria-pressed=true]{border-color:var(--accent);background:var(--accent-wash);box-shadow:inset 0 0 0 1px var(--accent)}
+.type:disabled{opacity:.5;cursor:default}
+.type b{direction:ltr;text-align:right}
+.type span{font-size:13px;color:var(--muted);line-height:1.6}
+
+/* ports */
+.ports{display:grid;border-top:1px solid var(--line)}
+.port{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.tag-ok{color:var(--ok)}.tag-bad{color:var(--bad)}.tag-warn{color:var(--warn)}
+
+/* live test */
+.steps{list-style:none;margin:0;padding:0}
+.steps li{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.steps li:last-child{border:0}
+.mark{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:800;margin-top:2px}
+.mark.ok{background:var(--ok-wash);color:var(--ok)}.mark.warn{background:var(--warn-wash);color:var(--warn)}.mark.fail{background:var(--bad-wash);color:var(--bad)}.mark.skip{background:var(--sunken);color:var(--muted)}
+.mark.run{border:2.5px solid var(--line2);border-top-color:var(--accent)}
+.steps small{display:block;color:var(--muted);direction:ltr;text-align:right;font-size:12.5px;overflow-wrap:anywhere}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px 18px}
+.nums b{font-size:19px;font-weight:700}
+
+/* charts */
+.chart{position:relative;direction:ltr;width:100%}
+.chart svg{display:block;width:100%;overflow:visible}
+.chart text{font:11px var(--font);fill:var(--muted)}
+.chart .hit{fill:transparent}.chart .hit:hover{fill:var(--text);fill-opacity:.06}
+.legend{display:flex;gap:16px;font-size:13px}.legend span{display:flex;align-items:center;gap:7px}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:none;color:var(--muted);font:inherit;font-size:14px;font-weight:600;padding:5px 14px;min-height:36px;cursor:pointer}
+.seg button+button{border-inline-start:1px solid var(--line2)}
+.seg button[aria-pressed=true]{background:var(--accent-wash);color:var(--accent)}
+.empty{color:var(--muted);text-align:center;padding:34px 10px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:start;color:var(--muted);font-weight:600;font-size:13px}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+.meter{height:8px;border-radius:4px;background:var(--accent-wash);overflow:hidden}
+.meter i{display:block;height:100%;background:var(--accent);border-radius:4px}
+.meter.warn{background:var(--warn-wash)}.meter.warn i{background:var(--bar-warn)}.meter.bad{background:var(--bad-wash)}.meter.bad i{background:var(--bar-bad)}
+
+.events{list-style:none;margin:0;padding:0}
+.events li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}
+.events li:last-child{border:0}
+.events i{width:10px;height:10px;border-radius:50%;margin-top:9px;background:var(--bar-none)}
+.events .bad i{background:var(--bar-bad)}.events .warn i{background:var(--bar-warn)}.events .ok i{background:var(--bar-ok)}.events .info i{background:var(--accent)}
+.events time{color:var(--muted);font-size:13px;white-space:nowrap}
+.events p{font-size:14px;color:var(--muted)}
+
+@media (max-width:1060px){
+  .tun-main{grid-template-columns:repeat(3,1fr)}
+  .tun-main>.who{grid-column:1/-1}.tun-main>.route{grid-column:1/-1}
+  .cols{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:640px){
+  .figures{grid-template-columns:1fr 1fr}.fig{padding:12px 16px}.fig b{font-size:19px}
+  .fig:nth-child(3){border-inline-start:0}.fig:nth-child(n+3){border-top:1px solid var(--line)}
+  .card{padding:16px}.tun{padding:0}.tun-main{padding:16px 16px 12px;gap:14px}.tun-foot{padding:0 16px 14px;flex-wrap:wrap;gap:8px}
+  .strip{flex-basis:100%;gap:1px}
+  .types{grid-template-columns:1fr}
+  .events li{grid-template-columns:14px minmax(0,1fr)}.events time{grid-column:2}
+}
+""".encode()),
+    "app.js": ("application/javascript; charset=utf-8", r"""(function () {
+"use strict";
+// ---------------- helpers
+const $ = (id) => document.getElementById(id);
+const fa = new Intl.NumberFormat("fa-IR");
+const S = { state: null, timer: null, view: "", route: null };
+
+// h("div.card", {onclick}, child, "text") - text is always inserted as text, never as HTML.
+function h(spec, props, ...kids) {
+  const [tag, ...cls] = spec.split(".");
+  const e = document.createElement(tag || "div");
+  if (cls.length) e.className = cls.join(" ");
+  for (const k in props || {}) {
+    const v = props[k];
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== "list" && typeof v !== "string") e[k] = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  add(e, kids);
+  return e;
+}
+function add(e, kids) {
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k instanceof Node ? k : document.createTextNode(k));
+  return e;
+}
+function svg(tag, attrs, ...kids) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) if (attrs[k] != null) e.setAttribute(k, attrs[k]);
+  return add(e, kids);
+}
+const icon = (n) => { const s = svg("svg", { class: "ic" }); s.append(svg("use", { href: "#i-" + n })); return s; };
+// Rebuild a part of the page only when the data it shows has changed.
+function slot(node, data, build) {
+  const sig = JSON.stringify(data);
+  if (node._sig === sig) return;
+  node._sig = sig;
+  node.replaceChildren();
+  add(node, [build()]);
+}
+
+const errors = [
+  [/overlaps between tunnel/, (m) => "پورت با تانل دیگری تداخل دارد: " + m],
+  [/is reserved \(SSH/, (m) => "این پورت برای SSH، پنل یا استثناها رزرو است: " + m],
+  [/already exists/, () => "برای این آی‌پی از قبل تانل وجود دارد"],
+  [/Only one tunnel can forward/, () => "فقط یک تانل می‌تواند «همه‌ی پورت‌ها» را بفرستد"],
+  [/Invalid ports|invalid ports/, () => "فرمت پورت‌ها درست نیست"],
+  [/Invalid Foreign IPv4|invalid foreign IP/, () => "آی‌پی سرور خارج معتبر نیست"],
+  [/kernel does not support/, () => "کرنل این سرور از این نوع تانل پشتیبانی نمی‌کند"],
+  [/WireGuard tools could not/, () => "ابزار WireGuard نصب نشد؛ دستور apt-get install wireguard-tools را روی سرور بزنید"],
+  [/has no token yet/, () => "اول دستور اتصال را یک بار روی سرور مقابل اجرا کنید"],
+  [/Another SUTAW|Deployment busy/, () => "عملیات دیگری در حال انجام است؛ چند ثانیه دیگر دوباره بزنید"],
+  [/Invalid name/, () => "نام معتبر نیست (حداکثر ۴۰ حرف، بدون علامت خاص)"]
+];
+function trErr(m) {
+  for (const [re, f] of errors) if (re.test(m)) return f(m);
+  return m || "خطای ناشناخته";
+}
+async function api(method, path, body) {
+  const opt = { method, headers: { "X-SUTAW": "1" }, credentials: "same-origin" };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  let r;
+  try { r = await fetch("api/" + path, opt); } catch (e) { throw Object.assign(new Error("ارتباط با پنل قطع است"), { net: true }); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); throw Object.assign(new Error("دوباره وارد شوید"), { auth: true }); }
+  if (!r.ok || j.ok === false) throw new Error(trErr(j.error || "خطا " + r.status));
+  return j;
+}
+function toast(msg, kind) {
+  const t = h("div.toast" + (kind ? "." + kind : ""), null, msg);
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 7000 : 3500);
+}
+// Runs an action from a button: disables it, shows errors, refreshes.
+async function act(btn, fn, done) {
+  btn.disabled = true;
+  try { const r = await fn(); if (done) toast(done); await refresh(); return r; }
+  catch (e) { toast(e.message, "err"); }
+  finally { btn.disabled = false; }
+}
+const button = (label, cls, fn) => h("button.btn" + (cls ? "." + cls : ""), { type: "button", onclick: (e) => fn(e.currentTarget) }, label);
+const ltr = (t) => h("bdi.ltr", null, t);
+const mono = (t) => h("bdi.mono", null, t);
+
+function rate(b) {
+  if (b == null) return "—";
+  if (b >= 1e9) return (b / 1e9).toFixed(2) + " Gb/s";
+  if (b >= 1e6) return (b / 1e6).toFixed(1) + " Mb/s";
+  if (b >= 1e3) return (b / 1e3).toFixed(0) + " Kb/s";
+  return Math.round(b) + " b/s";
+}
+// Decimal units, like the traffic quotas of hosting providers.
+function bytes(b) {
+  if (b == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (b >= 1000 && i < 4) { b /= 1000; i++; }
+  return (i && b < 100 ? b.toFixed(1) : Math.round(b)) + " " + u[i];
+}
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return fa.format(s) + " ثانیه";
+  if (s < 3600) return fa.format(Math.floor(s / 60)) + " دقیقه";
+  if (s < 86400) return fa.format(Math.floor(s / 3600)) + " ساعت" + (s % 3600 >= 60 ? " و " + fa.format(Math.floor(s % 3600 / 60)) + " دقیقه" : "");
+  return fa.format(Math.floor(s / 86400)) + " روز";
+}
+const fmtTime = new Intl.DateTimeFormat("fa-IR", { hour: "2-digit", minute: "2-digit" });
+const fmtDay = new Intl.DateTimeFormat("fa-IR", { day: "numeric", month: "long" });
+const fmtShort = new Intl.DateTimeFormat("fa-IR", { day: "numeric", month: "numeric" });
+const when = (t) => { const d = new Date(t * 1000); return d.toDateString() === new Date().toDateString() ? "امروز " + fmtTime.format(d) : fmtDay.format(d) + "، " + fmtTime.format(d); };
+const newer = (a, b) => { const x = String(a || 0).split("."), y = String(b || 0).split("."); for (let i = 0; i < 3; i++) if (+(x[i] || 0) !== +(y[i] || 0)) return +(x[i] || 0) > +(y[i] || 0); return false; };
+const last = (a) => (a && a.length ? a[a.length - 1] : null);
+const pct = (v) => v == null ? "—" : (v >= 99.995 ? "100" : v.toFixed(v > 99 ? 2 : 1)) + "%";
+
+function copyText(txt) {
+  const fallback = () => {
+    const ta = h("textarea"); ta.value = txt; ta.style.cssText = "position:fixed;opacity:0";
+    document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+  };
+  (navigator.clipboard ? navigator.clipboard.writeText(txt).catch(fallback) : Promise.resolve(fallback())).then(() => toast("کپی شد"));
+}
+const cmdBox = (txt) => h("div.cmd", null, h("code", null, txt), button("کپی", "primary", () => copyText(txt)));
+
+// ---------------- modal
+let modalFocus = null;
+function openModal(title, ...body) {
+  modalFocus = document.activeElement;
+  $("modal-title").textContent = title;
+  $("modal-body").replaceChildren();
+  add($("modal-body"), body);
+  $("modal").classList.remove("hidden");
+  const f = $("modal-body").querySelector("input,select,button");
+  (f || $("modal-close")).focus();
+}
+function closeModal() { $("modal").classList.add("hidden"); if (modalFocus) modalFocus.focus(); }
+$("modal-close").addEventListener("click", closeModal);
+$("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(); });
+document.addEventListener("keydown", (e) => {
+  if ($("modal").classList.contains("hidden")) return;
+  if (e.key === "Escape") closeModal();
+  if (e.key === "Tab") {
+    const f = [...$("modal").querySelectorAll("button,input,select,a")].filter((x) => !x.disabled && x.offsetParent);
+    if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+  }
+});
+function confirmBox(title, text, label, fn) {
+  const ok = button(label, "primary", async (b) => { if (await act(b, async () => { await fn(); return true; })) closeModal(); });
+  openModal(title, h("div.form", null, h("p", null, text), h("div.actions", null, ok, button("انصراف", "", closeModal))));
+  ok.focus();
+}
+
+// ---------------- tooltip
+function tip(node, build) {
+  node.addEventListener("pointermove", (e) => {
+    const t = $("tip");
+    t.replaceChildren(); add(t, [build()]);
+    t.classList.remove("hidden");
+    t.style.left = Math.max(8, Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8)) + "px";
+    t.style.top = Math.max(8, e.clientY - t.offsetHeight - 12) + "px";
   });
-  $("logout-btn").addEventListener("click", function () {
-    api("POST", "api/logout", {}).catch(function () {}).then(showLogin);
-  });
+  node.addEventListener("pointerleave", () => $("tip").classList.add("hidden"));
+}
 
-  // ---------------- rendering
-  function refresh() {
-    api("GET", "api/state").then(function (s) { state = s; render(); }).catch(function (e) {
-      if (!/نشست/.test(e.message)) $("svc-text").textContent = "قطع ارتباط با پنل";
+// ---------------- charts (time always runs left to right)
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (v <= m * p) return m * p;
+}
+function axis(root, w, H, pad, max, fmt) {
+  for (let i = 0; i <= 2; i++) {
+    const y = pad.t + (H - pad.t - pad.b) * (1 - i / 2);
+    root.append(svg("line", { x1: pad.l, x2: w, y1: y, y2: y, stroke: "var(--grid)" }),
+      svg("text", { x: pad.l - 8, y: y + 4, "text-anchor": "end" }, fmt(max * i / 2)));
+  }
+}
+function bucketLabel(t, size) {
+  const d = new Date(t * 1000);
+  return size >= 86400 ? fmtDay.format(d) : size > 3600 ? fmtDay.format(d) + "، از " + fmtTime.format(d) : fmtTime.format(d);
+}
+// Stacked columns: received + sent per bucket.
+function trafficChart(box, data, size) {
+  const draw = () => {
+    const w = box.clientWidth; if (!w) return;
+    const H = 220, pad = { l: 58, t: 10, b: 26 }, max = niceMax(Math.max(...data.map((d) => d.rx + d.tx)));
+    const root = svg("svg", { height: H, viewBox: `0 0 ${w} ${H}`, role: "img", "aria-label": "نمودار ترافیک" });
+    axis(root, w, H, pad, max, bytes);
+    const step = (w - pad.l) / data.length, bw = Math.min(24, step * 0.66), base = H - pad.b, k = (base - pad.t) / max;
+    const every = Math.ceil(data.length / (w < 560 ? 4 : 8));
+    data.forEach((d, i) => {
+      const x = pad.l + i * step, bx = x + (step - bw) / 2;
+      const col = (y0, hgt, color, round) => {
+        if (hgt < 0.5) return;
+        const r = round ? Math.min(4, hgt, bw / 2) : 0;
+        root.append(svg("path", { fill: color, d: `M${bx} ${y0}v${-(hgt - r)}q0 ${-r} ${r} ${-r}h${bw - 2 * r}q${r} 0 ${r} ${r}v${hgt - r}z` }));
+      };
+      const a = d.rx * k, b = d.tx * k, gap = a > 3 && b > 3 ? 2 : 0;
+      col(base, a, "var(--s1)", b < 0.5); col(base - a - gap, Math.max(0, b - gap), "var(--s2)", true);
+      if ((data.length - 1 - i) % every === 0)
+        root.append(svg("text", { x: x + step / 2, y: H - 8, "text-anchor": "middle" }, size >= 21600 ? fmtShort.format(new Date(d.t * 1000)) : fmtTime.format(new Date(d.t * 1000))));
+      const hit = svg("rect", { class: "hit", x, y: pad.t, width: step, height: base - pad.t });
+      tip(hit, () => [h("b", null, bucketLabel(d.t, size)), h("div", null, h("i.key.s1"), "دریافت ", ltr(bytes(d.rx))), h("div", null, h("i.key.s2"), "ارسال ", ltr(bytes(d.tx)))]);
+      root.append(hit);
     });
-  }
-
-  function applyRole(r) {
-    if (r === role && document.body.dataset.role) return;
-    role = r; document.body.dataset.role = r;
-    var f = r === "foreign";
-    $("add-btn-text").textContent = f ? "افزودن سرور ایران (نود)" : "افزودن سرور خارج (نود)";
-    $("fab").setAttribute("aria-label", $("add-btn-text").textContent);
-    $("tab-ip").classList.toggle("hidden", f);
-    $("add-target").textContent = f ? "سرور ایران" : "سرور خارج";
-    $("tab-help-invite").textContent = f
-      ? "یک دستور می‌گیرید؛ روی سرور ایران اجرا کنید. سرور ایران به‌عنوان نود به این مستر وصل می‌شود و پورت‌های زیر روی آن فعال می‌شود. اعتبار: ۲۴ ساعت، یک‌بار مصرف."
-      : "یک دستور می‌گیرید؛ روی سرور خارج اجرا کنید. سرور خارج خودش آی‌پی‌اش را اعلام می‌کند و تانل ساخته می‌شود. اعتبار: ۲۴ ساعت، یک‌بار مصرف.";
-    $("sec-help").textContent = f
-      ? "این سرور خارج مستر است. هر سرور ایران با کد اتصال نود می‌شود؛ پورت‌ها، تست و حذف از همین‌جا انجام می‌شود."
-      : "این سرور ایران مستر است. هر سرور خارج با کد اتصال نود می‌شود و پورت‌های انتخاب‌شده از IP ایران به آن می‌روند.";
-  }
-
-  function render() {
-    var s = state, srv = s.server || {};
-    applyRole(srv.role || "iran");
-    var online = s.tunnels.filter(function (t) { return t.status === "online"; });
-    $("st-online").textContent = online.length;
-    $("st-total").textContent = s.tunnels.length;
-    var bad = s.tunnels.filter(function (t) { return t.status === "down" || t.status === "no-reply"; }).length;
-    $("st-online-foot").textContent = bad ? fa.format(bad) + " تانل نیاز به بررسی دارد" : (s.tunnels.length ? "همه تانل‌ها سالم‌اند" : "تانلی وجود ندارد");
-    var rtts = online.map(function (t) { return t.rtt; }).filter(function (x) { return x != null; });
-    $("st-rtt").textContent = rtts.length ? (rtts.reduce(function (a, b) { return a + b; }, 0) / rtts.length).toFixed(1) : "—";
-    var rx = 0, tx = 0;
-    s.tunnels.forEach(function (t) { rx += last(t.rx_hist) || 0; tx += last(t.tx_hist) || 0; });
-    // rx on Iran tunnel = traffic coming back from Foreign (download for users)
-    $("st-rx").textContent = rate(rx);
-    $("st-tx").textContent = rate(tx);
-    $("st-ip").textContent = srv.public_ip || "—";
-    $("st-load").textContent = "Load " + (srv.load != null ? srv.load.toFixed(2) : "—");
-    $("st-mem").textContent = srv.mem_total ? "RAM " + Math.round(100 * srv.mem_used / srv.mem_total) + "%" : "RAM —";
-    $("st-up").textContent = "آپتایم " + dur(srv.uptime);
-    $("ver").textContent = "v" + (srv.version || "");
-    $("hdr-sub").textContent = (srv.hostname || "") + " · مستر " + (role === "foreign" ? "(خارج)" : "(ایران)");
-    var pill = $("svc-pill"), active = srv.service === "active";
-    pill.className = "pill " + (active ? "ok" : "bad");
-    $("svc-text").textContent = active ? "سرویس فعال" : "سرویس متوقف";
-
-    renderInvites(s.invites || []);
-    var grid = $("tunnels");
-    var existing = {};
-    Array.prototype.forEach.call(grid.children, function (c) { existing[c.dataset.id] = c; });
-    var seen = {};
-    s.tunnels.forEach(function (t) {
-      seen[t.id] = true;
-      var card = existing[t.id];
-      if (!card) { card = buildCard(t); grid.appendChild(card); }
-      updateCard(card, t);
+    box.replaceChildren(root);
+  };
+  watchSize(box, draw);
+}
+function latencyChart(box, data) {
+  const draw = () => {
+    const w = box.clientWidth; if (!w) return;
+    const H = 180, pad = { l: 58, t: 12, b: 26 }, vals = data.map((d) => d.rtt).filter((v) => v != null), max = niceMax(Math.max(...vals) * 1.1);
+    const root = svg("svg", { height: H, viewBox: `0 0 ${w} ${H}`, role: "img", "aria-label": "نمودار تاخیر" });
+    axis(root, w, H, pad, max, (v) => +v.toFixed(1) + " ms");
+    const step = (w - pad.l) / data.length, base = H - pad.b, X = (i) => pad.l + (i + 0.5) * step, Y = (v) => base - v / max * (base - pad.t);
+    let d = "", open = false;
+    data.forEach((p, i) => {
+      if (p.rtt == null) { open = false; return; }
+      const alone = !open && (i === data.length - 1 || data[i + 1].rtt == null);
+      d += (open ? "L" : "M") + X(i).toFixed(1) + " " + Y(p.rtt).toFixed(1) + (alone ? "h0.01" : "");
+      open = true;
     });
-    Object.keys(existing).forEach(function (id) { if (!seen[id]) existing[id].remove(); });
-    $("empty").classList.toggle("hidden", s.tunnels.length > 0 || (s.invites || []).length > 0);
-  }
-
-  function renderInvites(list) {
-    var box = $("invites");
-    box.textContent = "";
-    list.forEach(function (inv) {
-      var d = el("div", "invite");
-      var dot = el("span", "dot warn");
-      var g = el("div", "grow");
-      var title = el("div", null);
-      var b = el("b", null, inv.name || "نود جدید");
-      title.appendChild(b);
-      title.appendChild(document.createTextNode(role === "foreign" ? "  — در انتظار اتصال سرور ایران" : "  — در انتظار اتصال سرور خارج"));
-      var ports = el("div", "muted small", "پورت‌ها: ");
-      ports.appendChild(el("bdi", null, inv.ports === "all" ? "همه" : inv.ports));
-      var cb = el("div", "code-box");
-      var code = el("code", null, inv.command); code.dir = "ltr";
-      var copy = el("button", "btn btn-sm btn-primary", "کپی");
-      copy.addEventListener("click", function () { copyText(inv.command); });
-      cb.appendChild(code); cb.appendChild(copy);
-      g.appendChild(title); g.appendChild(ports); g.appendChild(cb);
-      var cancel = el("button", "btn btn-ghost btn-sm", "لغو دعوت");
-      cancel.addEventListener("click", function () {
-        api("DELETE", "api/invites/" + inv.token).then(function () { toast("دعوت لغو شد"); refresh(); }).catch(function (e) { toast(e.message, "err"); });
-      });
-      d.appendChild(dot); d.appendChild(g); d.appendChild(cancel);
-      box.appendChild(d);
+    root.append(svg("path", { d, fill: "none", stroke: "var(--s1)", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    const every = Math.ceil(data.length / (w < 560 ? 4 : 8));
+    data.forEach((p, i) => {
+      if ((data.length - 1 - i) % every === 0)
+        root.append(svg("text", { x: X(i), y: H - 8, "text-anchor": "middle" }, (data.length > 150 ? fmtShort : fmtTime).format(new Date(p.t * 1000))));
+      const hit = svg("rect", { class: "hit", x: pad.l + i * step, y: pad.t, width: step, height: base - pad.t });
+      tip(hit, () => [h("b", null, when(p.t)), h("div", null, "تاخیر ", ltr(p.rtt == null ? "بدون پاسخ" : p.rtt.toFixed(1) + " ms")), h("div", null, "پکت‌لاس ", ltr(p.loss == null ? "—" : p.loss.toFixed(1) + "%"))]);
+      root.append(hit);
     });
+    box.replaceChildren(root);
+  };
+  watchSize(box, draw);
+}
+function watchSize(box, draw) {
+  if (box._ro) box._ro.disconnect();
+  let w = 0;
+  box._ro = new ResizeObserver(() => { if (box.clientWidth !== w) { w = box.clientWidth; draw(); } });
+  box._ro.observe(box);
+}
+function strip(data) {
+  const e = h("div.strip", { role: "img", "aria-label": "وضعیت ۲۴ ساعت گذشته" });
+  for (const b of data) {
+    const c = b.up == null ? "" : b.up >= 99 ? ".ok" : b.up >= 80 ? ".warn" : ".bad";
+    const i = h("i" + c);
+    tip(i, () => [h("b", null, when(b.t) + " تا " + fmtTime.format(new Date((b.t + 1800) * 1000))), b.up == null ? "ثبت نشده" : ["وصل: ", ltr(pct(b.up))]]);
+    e.append(i);
   }
-
-  function buildCard(t) {
-    var c = el("article", "tcard");
-    c.dataset.id = t.id;
-    c.innerHTML =
-      '<div class="tcard-head"><div><div class="tname"><span class="n"></span><span class="tid"></span></div><div class="tpeer"></div></div><span class="status"><i class="dot"></i><span class="st"></span></span></div>' +
-      '<div class="route"><div class="node"><b>IRAN</b><small class="r-i"></small></div><div class="line"></div><div class="node"><b>FOREIGN</b><small class="r-f"></small></div></div>' +
-      '<div class="chips"></div>' +
-      '<div class="tmetrics"><div><div class="m-label">تاخیر</div><div class="m-val"><span class="rtt"></span> <small>ms</small></div><svg class="spark" viewBox="0 0 120 42" preserveAspectRatio="none"></svg></div>' +
-      '<div><div class="m-label">↓ دریافت</div><div class="m-val rx"></div><div class="m-label tot-rx"></div></div>' +
-      '<div><div class="m-label">↑ ارسال</div><div class="m-val tx"></div><div class="m-label tot-tx"></div></div></div>' +
-      '<div class="tactions"><button class="btn btn-ghost btn-sm a-test">تست لحظه‌ای</button><button class="btn btn-ghost btn-sm a-ports">پورت‌ها</button><button class="btn btn-ghost btn-sm a-code">دستور اتصال</button><button class="btn btn-ghost btn-sm btn-del a-del" aria-label="حذف">حذف</button></div>';
-    c.querySelector(".a-test").addEventListener("click", function () { startTest(+c.dataset.id); });
-    c.querySelector(".a-code").addEventListener("click", function () { showCode(+c.dataset.id); });
-    c.querySelector(".a-ports").addEventListener("click", function () { editPorts(+c.dataset.id); });
-    c.querySelector(".a-del").addEventListener("click", function () { askDelete(+c.dataset.id); });
-    return c;
-  }
-
-  var statusText = { online: "آنلاین", "no-reply": "بدون پاسخ", down: "قطع", disabled: "غیرفعال" };
-  function updateCard(c, t) {
-    c.className = "tcard " + t.status;
-    c.querySelector(".n").textContent = t.name || ("تانل " + t.id);
-    c.querySelector(".tid").textContent = "#" + t.id + " · " + t.iface;
-    var st = c.querySelector(".status");
-    st.className = "status " + t.status;
-    st.querySelector(".dot").className = "dot " + (t.status === "online" ? "ok" : t.status === "disabled" ? "" : "bad");
-    st.querySelector(".st").textContent = statusText[t.status] || t.status;
-    var f = role === "foreign";
-    c.querySelector(".r-i").textContent = f ? t.peer_tun : t.local_tun;
-    c.querySelector(".r-f").textContent = f ? t.local_tun : t.peer_tun;
-    c.querySelector(".a-code").classList.toggle("hidden", !t.join);
-    c.querySelector(".a-ports").classList.toggle("hidden", f && !t.managed);
-    var rem = t.remote && t.remote.hostname ? " · " + t.remote.hostname : "";
-    c.querySelector(".tpeer").textContent = t.peer + rem;
-    var chips = c.querySelector(".chips");
-    var sig = t.ports;
-    if (chips.dataset.sig !== sig) {
-      chips.dataset.sig = sig;
-      chips.textContent = "";
-      if (t.ports === "all") chips.appendChild(el("span", "chip all", "ALL PORTS"));
-      else t.ports.split(/\s+/).forEach(function (p) { chips.appendChild(el("span", "chip", p.replace(":", " → "))); });
+  return e;
+}
+function segmented(options, value, onpick) {
+  const e = h("div.seg", { role: "group" });
+  for (const [v, label] of options) e.append(h("button", { type: "button", "aria-pressed": String(v === value), onclick: (ev) => {
+    e.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === ev.currentTarget))); onpick(v);
+  } }, label));
+  return e;
+}
+// Traffic card shared by the usage page and the tunnel page.
+function historyCard(title, path, withLatency) {
+  let rng = "24h", table = false, data = null;
+  const body = h("div.stack"), card = h("section.card", null, h("div.card-head", null, h("h2", null, title),
+    segmented([["24h", "۲۴ ساعت"], ["7d", "۷ روز"], ["30d", "۳۰ روز"]], rng, (v) => { rng = v; load(); })), body);
+  const draw = () => {
+    const sum = data.traffic.reduce((a, d) => ({ rx: a.rx + d.rx, tx: a.tx + d.tx }), { rx: 0, tx: 0 });
+    body.replaceChildren();
+    const box = h("div.chart");
+    add(body, [h("div.card-head", null, h("div.legend", null, h("span", null, h("i.key.s1"), "دریافت ", ltr(bytes(sum.rx))), h("span", null, h("i.key.s2"), "ارسال ", ltr(bytes(sum.tx)))),
+      button(table ? "نمودار" : "جدول", "quiet", () => { table = !table; draw(); }))]);
+    if (table) add(body, [h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "دریافت", "ارسال"].map((x) => h("th", null, x)))),
+      h("tbody", null, data.traffic.slice().reverse().map((d) => h("tr", null, h("td", null, bucketLabel(d.t, data.bucket)), h("td.n", null, ltr(bytes(d.rx))), h("td.n", null, ltr(bytes(d.tx))))))))]);
+    else if (sum.rx + sum.tx === 0) add(body, [h("div.empty", null, "در این بازه ترافیکی ثبت نشده است.")]);
+    else { add(body, [box]); trafficChart(box, data.traffic, data.bucket); }
+    if (withLatency && !table && data.latency.some((d) => d.rtt != null)) {
+      const l = h("div.chart"); add(body, [h("h3", null, rng === "24h" ? "تاخیر" : "تاخیر ۷ روز گذشته"), l]); latencyChart(l, data.latency);
     }
-    c.querySelector(".rtt").textContent = t.rtt != null ? t.rtt.toFixed(1) : "—";
-    c.querySelector(".rx").textContent = rate(last(t.rx_hist));
-    c.querySelector(".tx").textContent = rate(last(t.tx_hist));
-    c.querySelector(".tot-rx").textContent = "کل: " + bytes(t.rx);
-    c.querySelector(".tot-tx").textContent = "کل: " + bytes(t.tx);
-    drawSpark(c.querySelector(".spark"), t.rtt_hist || []);
-  }
+  };
+  async function load() { try { data = await api("GET", path + "?range=" + rng); draw(); if (card.onhistory) card.onhistory(data); } catch (e) { if (!e.auth) body.textContent = e.message; } }
+  card.reload = load; load();
+  return card;
+}
 
-  function drawSpark(svg, data) {
-    svg.textContent = "";
-    var vals = data.filter(function (v) { return v != null; });
-    if (vals.length < 2) return;
-    var max = Math.max.apply(null, vals) * 1.15 || 1, min = Math.min.apply(null, vals) * 0.85;
-    var n = data.length, w = 120, h = 42, pts = [];
-    data.forEach(function (v, i) {
-      if (v == null) return;
-      pts.push([(i / (n - 1)) * w, h - 3 - ((v - min) / (max - min || 1)) * (h - 8)]);
-    });
-    var d = pts.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
-    var defs = svgEl("defs", {}), lg = svgEl("linearGradient", { id: "sg" + Math.random().toString(36).slice(2), x1: 0, y1: 0, x2: 0, y2: 1 });
-    lg.appendChild(svgEl("stop", { offset: "0", "stop-color": "#22d3ee", "stop-opacity": ".35" }));
-    lg.appendChild(svgEl("stop", { offset: "1", "stop-color": "#22d3ee", "stop-opacity": "0" }));
-    defs.appendChild(lg); svg.appendChild(defs);
-    svg.appendChild(svgEl("path", { d: d + " L" + pts[pts.length - 1][0] + " " + h + " L" + pts[0][0] + " " + h + " Z", fill: "url(#" + lg.id + ")" }));
-    svg.appendChild(svgEl("path", { d: d, fill: "none", stroke: "#22d3ee", "stroke-width": "1.8", "vector-effect": "non-scaling-stroke", "stroke-linejoin": "round" }));
-  }
+// ---------------- overview
+const TYPES = {
+  gre: ["GRE", "پروتکل 47. سبک و سریع؛ بعضی مسیرها آن را می‌بندند."],
+  ipip: ["IPIP", "پروتکل 4. کم‌سربارترین نوع؛ وقتی فقط GRE بسته است."],
+  vxlan: ["VXLAN", "داخل UDP می‌رود؛ وقتی GRE در مسیر فیلتر شده است."],
+  wireguard: ["WireGuard", "داخل UDP و رمزنگاری‌شده؛ امن‌ترین نوع."]
+};
+const STATUS = { online: "آنلاین", "no-reply": "قطع", down: "ساخته نشده", disabled: "متوقف", checking: "در حال بررسی", switching: "در حال تغییر نوع" };
+const isIran = () => S.state.server.role === "iran";
+const otherSide = () => isIran() ? "خارج" : "ایران";
+const stateTag = (t) => h("span.state." + t.status, null, STATUS[t.status] || t.status);
 
-  // ---------------- modals
-  function openModal(id) { $(id).classList.remove("hidden"); }
-  function closeModal(m) {
-    m.classList.add("hidden");
-    if (m.id === "test-modal" && testTimer) { clearInterval(testTimer); testTimer = null; }
-  }
-  document.querySelectorAll(".modal").forEach(function (m) {
-    m.addEventListener("click", function (e) {
-      if (e.target === m || e.target.closest("[data-close]")) closeModal(m);
-    });
-  });
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") document.querySelectorAll(".modal:not(.hidden)").forEach(closeModal);
-  });
-  document.addEventListener("click", function (e) {
-    var b = e.target.closest("[data-copy]");
-    if (b) copyText($(b.dataset.copy).textContent);
-  });
-  function copyText(txt) {
-    var done = function () { toast("کپی شد ✓", "ok"); };
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(txt).then(done, function () { fallbackCopy(txt); done(); });
-    } else { fallbackCopy(txt); done(); }
-  }
-  function fallbackCopy(txt) {
-    var ta = el("textarea"); ta.value = txt; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand("copy"); } catch (e) { /* ignore */ }
-    ta.remove();
-  }
+function route(t) {
+  const iran = isIran() ? t.local_tun : t.peer_tun, out = isIran() ? t.peer_tun : t.local_tun;
+  return h("div.route", null, h("div.end", null, h("b", null, "ایران"), mono(iran)),
+    h("div.wire", null, h("span", null, TYPES[t.type][0])), h("div.end", null, h("b", null, "خارج"), mono(out)));
+}
+const metric = (label, v) => h("div.m", null, h("span", null, label), h("b", null, ltr(v)));
 
-  // add
-  function openAdd() {
-    $("add-form").reset();
-    $("add-err").textContent = "";
-    $("add-form-wrap").classList.remove("hidden");
-    $("add-result").classList.add("hidden");
-    setTab("invite"); setPortMode("list");
-    openModal("add-modal");
-    setTimeout(function () { $("f-name").focus(); }, 50);
-  }
-  function setTab(t) {
-    addTab = t;
-    document.querySelectorAll(".tab").forEach(function (b) { b.classList.toggle("active", b.dataset.tab === t); });
-    document.querySelectorAll(".ip-only").forEach(function (x) { x.classList.toggle("hidden", t !== "ip"); });
-    $("tab-help-invite").classList.toggle("hidden", t !== "invite");
-    $("tab-help-ip").classList.toggle("hidden", t !== "ip");
-    $("add-submit").textContent = t === "ip" ? "ساخت تانل و دستور اتصال" : "ساخت کد دعوت";
-  }
-  function setPortMode(m) {
-    portMode = m;
-    document.querySelectorAll(".seg-btn").forEach(function (b) { b.classList.toggle("active", b.dataset.pmode === m); });
-    $("f-ports").disabled = m === "all";
-    $("f-ports").classList.toggle("hidden", m === "all");
-    $("all-hint").classList.toggle("hidden", m !== "all");
-  }
-  document.querySelectorAll(".tab").forEach(function (b) { b.addEventListener("click", function () { setTab(b.dataset.tab); }); });
-  document.querySelectorAll(".seg-btn").forEach(function (b) { b.addEventListener("click", function () { setPortMode(b.dataset.pmode); }); });
-  $("add-btn").addEventListener("click", openAdd);
-  $("fab").addEventListener("click", openAdd);
-  $("empty-add").addEventListener("click", openAdd);
+function problem(t, compact) {
+  const acts = [];
+  if (t.op) return h("div.notice." + (t.op.done ? (t.op.ok ? "ok" : "warn") : "info"), null, h("div", null, h("h3", null, t.op.text)));
+  if (t.status !== "no-reply" && t.status !== "down") return null;
+  if (!compact && t.managed && !t.link.up && t.join) acts.push(button("دستور اتصال", "", () => joinModal(t)));
+  if (compact) acts.push(h("a.btn", { href: "#/t/" + t.id }, "بررسی و رفع"));
+  const d = t.diag;
+  return h("div.notice", null, h("div", null, h("h3", null, d ? d.title : "تانل جواب نمی‌دهد؛ در حال پیدا کردن علت..."),
+    h("p", null, d ? d.hint : "این بررسی حدود ۱۵ ثانیه طول می‌کشد.")), acts.length ? h("div.actions", null, acts) : null);
+}
 
-  $("add-form").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var ports = portMode === "all" ? "all" : $("f-ports").value.replace(/[،,]/g, " ").replace(/\s+/g, " ").trim();
-    var name = $("f-name").value.trim();
-    $("add-err").textContent = "";
-    if (portMode === "list" && !/^(\d+(-\d+|:\d+)?)( \d+(-\d+|:\d+)?)*$/.test(ports)) {
-      $("add-err").textContent = "پورت‌ها را درست وارد کنید؛ مثال: \u20662050 2080:443 3000-3100\u2069";
-      return;
+function tunnelRow(t, now) {
+  const rtt = t.rtt == null ? "—" : t.rtt.toFixed(1) + " ms";
+  const down = t.status === "no-reply" && t.since ? "از " + dur(now - t.since) + " پیش" : null;
+  return [
+    h("a.tun-main", { href: "#/t/" + t.id }, h("div.who", null, h("div.tun-name", null, t.name || "تانل " + fa.format(t.id)),
+      h("div.tun-sub", null, stateTag(t), down ? h("span", null, down) : mono(t.peer))), route(t),
+      metric("تاخیر", rtt), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))),
+    h("div.tun-foot", null, strip(t.strip), h("span.hint", null, "۲۴ ساعت: ", ltr(pct(t.up24)))),
+    problem(t, true)];
+}
+
+function inviteCard(inv) {
+  return h("div.card", null, h("div.card-head", null, h("div", null, h("h3", null, (inv.name || "سرور جدید") + "، در انتظار اتصال"),
+    h("p.hint", null, "نوع ", ltr(TYPES[inv.type][0]), "، پورت‌ها: ", inv.ports === "all" ? "همه" : mono(inv.ports))),
+    button("لغو", "quiet", (b) => act(b, () => api("DELETE", "invites/" + inv.token), "دعوت لغو شد"))), cmdBox(inv.command));
+}
+
+const Home = {
+  build(root) {
+    this.fig = h("div.figures"); this.inv = h("div.stack"); this.list = h("div.stack");
+    add(root, [h("div.page-head", null, h("h1", null, "تانل‌ها"), h("button.btn.primary", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.fig, this.inv, this.list]);
+    this.rows = {};
+  },
+  update(s) {
+    const ts = s.tunnels, live = ts.filter((t) => t.enabled), on = ts.filter((t) => t.status === "online");
+    const rt = on.map((t) => t.rtt).filter((x) => x != null), sum = (k) => ts.reduce((a, t) => a + (last(t[k]) || 0), 0);
+    const month = ts.reduce((a, t) => a + (t.month ? t.month.rx + t.month.tx : 0), 0);
+    const fig = (l, v, u) => h("div.fig", null, h("span", null, l), h("b", null, ltr(v), u ? h("small", null, " " + u) : null));
+    this.fig.replaceChildren(fig("تانل‌های آنلاین", on.length + " / " + live.length), fig("میانگین تاخیر", rt.length ? (rt.reduce((a, b) => a + b, 0) / rt.length).toFixed(1) + " ms" : "—"),
+      fig("ترافیک لحظه‌ای", rate(sum("rx_hist") + sum("tx_hist"))), fig("مصرف این ماه", bytes(month)));
+    slot(this.inv, s.invites, () => s.invites.map(inviteCard));
+    this.inv.classList.toggle("hidden", !s.invites.length);
+    const ids = new Set(ts.map((t) => String(t.id)));
+    for (const id in this.rows) if (!ids.has(id)) { this.rows[id].remove(); delete this.rows[id]; }
+    for (const t of ts) {
+      const row = this.rows[t.id] || (this.rows[t.id] = h("article"));
+      if (!row.parentNode) this.list.append(row);
+      row.className = "card tun " + t.status;
+      // Keep the row under the pointer or keyboard focus stable while it is being used.
+      if (row.contains(document.activeElement) && row._sig) continue;
+      slot(row, t, () => tunnelRow(t, s.now));
     }
-    var req;
-    if (addTab === "ip") {
-      var peer = $("f-peer").value.trim();
-      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(peer)) { $("add-err").textContent = "آی‌پی سرور خارج معتبر نیست"; return; }
-      req = api("POST", "api/tunnels", { peer: peer, ports: ports, name: name });
-    } else {
-      req = api("POST", "api/invites", { ports: ports, name: name });
-    }
-    var btn = $("add-submit"), txt = btn.textContent;
-    btn.disabled = true; btn.textContent = addTab === "ip" ? "در حال ساخت تانل..." : "در حال ساخت...";
-    req.then(function (j) {
-      $("add-cmd").textContent = j.command;
-      $("add-note").textContent = addTab === "ip"
-        ? "تانل روی ایران فعال شد. بعد از اجرای دستور روی خارج، وضعیت تانل اینجا آنلاین می‌شود."
-        : "بعد از اجرای دستور، سرور خارج خودکار ثبت می‌شود و تانل در همین صفحه ظاهر می‌شود.";
-      $("add-form-wrap").classList.add("hidden");
-      $("add-result").classList.remove("hidden");
+    if (this.empty) this.empty.remove();
+    this.empty = null;
+    if (!ts.length && !s.invites.length) this.list.append(this.empty = h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"),
+      h("p", null, "«افزودن سرور» را بزنید، دستور را روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود.")));
+  }
+};
+
+// ---------------- add server
+const PORTS_RE = /^(\d+(-\d+|:\d+)?)( \d+(-\d+|:\d+)?)*$/;
+const normPorts = (v) => v.replace(/[،,]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+const PORT_HINT = ["با فاصله جدا کنید: ", mono("2050"), " همان پورت، ", mono("2080:443"), " پورت ۲۰۸۰ ایران به ۴۴۳ خارج، ", mono("3000-3100"), " بازه، ", mono("all"), " همه‌ی پورت‌ها."];
+function typePicker(value, disabled, onpick) {
+  const e = h("div.types", { role: "group", "aria-label": "نوع تانل" });
+  e.value = value;
+  for (const k in TYPES) e.append(h("button.type", { type: "button", "aria-pressed": String(k === value), disabled: disabled ? disabled(k) : false, onclick: (ev) => {
+    if (onpick) return onpick(k);
+    e.value = k; e.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === ev.currentTarget)));
+  } }, h("b", null, TYPES[k][0]), h("span", null, TYPES[k][1])));
+  return e;
+}
+function addModal() {
+  const iran = isIran();
+  const name = h("input", { maxlength: "40", placeholder: iran ? "مثلاً فنلاند" : "مثلاً تهران ۱" }), ports = h("input", { dir: "ltr", placeholder: "2050 2080:443" });
+  const ip = h("input", { dir: "ltr", placeholder: "خالی بگذارید تا خودکار پیدا شود" }), err = h("div.form-err", { role: "alert" });
+  const types = typePicker("gre"), go = h("button.btn.primary", { type: "submit" }, "ساخت دستور اتصال");
+  const form = h("form.form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    const p = normPorts(ports.value), peer = ip.value.trim();
+    if (p !== "all" && !PORTS_RE.test(p)) { err.textContent = p ? "فرمت پورت‌ها درست نیست." : "پورت‌ها را وارد کنید، یا all برای همه."; ports.focus(); return; }
+    go.disabled = true;
+    try {
+      const body = { name: name.value.trim(), ports: p, type: types.value };
+      const r = peer ? await api("POST", "tunnels", Object.assign(body, { peer })) : await api("POST", "invites", body);
+      openModal("این دستور را روی سرور " + otherSide() + " اجرا کنید", h("div.form", null, cmdBox(r.command),
+        h("p.hint", null, peer ? "این کد فقط برای همان سرور است و هر وقت لازم شد می‌توانید دوباره اجرایش کنید." : "کد یک‌بار مصرف است و ۲۴ ساعت اعتبار دارد. بعد از اجرا، تانل خودش در پنل ظاهر می‌شود."),
+        h("div.actions", null, button("بستن", "", closeModal))));
       refresh();
-    }).catch(function (err) { $("add-err").textContent = err.message; })
-      .then(function () { btn.disabled = false; btn.textContent = txt; });
-  });
+    } catch (x) { err.textContent = x.message; } finally { go.disabled = false; }
+  } }, h("div.form-row", null, h("label.field", null, h("span", null, "نام"), name), h("label.field", null, h("span", null, "پورت‌ها"), ports)), h("p.hint", null, PORT_HINT),
+    h("div.field", null, h("span", null, "نوع تانل"), types), iran ? h("label.field", null, h("span", null, "آی‌پی سرور خارج (اختیاری)"), ip) : null, err, h("div.actions", null, go));
+  openModal("افزودن سرور " + otherSide(), form);
+}
+function joinModal(t) {
+  openModal("دستور اتصال سرور خارج", h("div.form", null, h("p", null, "روی سرور ", mono(t.peer), " با دسترسی root اجرا کنید:"), cmdBox(t.join),
+    h("p.hint", null, "اجرای دوباره‌اش امن است: سرور را آپدیت و به پنل وصل می‌کند. پورت‌ها و نام تانل عوض نمی‌شوند.")));
+}
 
-  // join code
-  function showCode(id) {
-    var t = (state.tunnels || []).filter(function (x) { return x.id === id; })[0];
-    if (!t) return;
-    $("code-peer").textContent = t.peer;
-    $("code-cmd").textContent = t.join;
-    openModal("code-modal");
-  }
+// ---------------- one tunnel
+const CHECKS = [
+  [/^Tunnel interface on this server$/, "تانل روی سرور ساخته شده"], [/^Tunnel ping \(ICMP\)$|^GRE ping \(ICMP\)$/, "پینگ داخل تانل"],
+  [/^TCP through tunnel$/, "اتصال TCP داخل تانل"], [/^UDP through tunnel$/, "اتصال UDP داخل تانل"], [/^Path MTU$/, "اندازه‌ی بسته (MTU)"],
+  [/^Speed Iran -> Foreign$/, "سرعت از ایران به خارج"], [/^Speed Foreign -> Iran$/, "سرعت از خارج به ایران"],
+  [/^Other server \(public IP\)$/, "در دسترس بودن سرور مقابل"], [/^Public path (.*)$/, "مسیر واقعی کاربر \u2066$1\u2069"]];
+const checkName = (n) => { for (const [re, t] of CHECKS) if (re.test(n)) return n.replace(re, t); return n; };
+const num = (l, v, u) => v == null ? null : h("div", null, h("span.hint", null, l), h("div", null, h("b", null, ltr(v + (u ? " " + u : "")))));
 
-  // ports
-  function editPorts(id) {
-    var t = (state.tunnels || []).filter(function (x) { return x.id === id; })[0];
-    if (!t) return;
-    portsTunnel = id;
-    $("p-ports").value = t.ports;
-    $("ports-err").textContent = "";
-    openModal("ports-modal");
-    setTimeout(function () { $("p-ports").focus(); }, 50);
-  }
-  $("ports-form").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var v = $("p-ports").value.replace(/[،,]/g, " ").replace(/\s+/g, " ").trim().toLowerCase() || "all";
-    if (v !== "all" && !/^(\d+(-\d+|:\d+)?)( \d+(-\d+|:\d+)?)*$/.test(v)) { $("ports-err").textContent = "فرمت پورت‌ها درست نیست"; return; }
-    var b = $("ports-save"); b.disabled = true; b.textContent = "در حال ذخیره...";
-    api("POST", "api/tunnels/" + portsTunnel + "/ports", { ports: v }).then(function () {
-      toast("پورت‌ها ذخیره شد", "ok"); closeModal($("ports-modal")); setTimeout(refresh, 2500);
-    }).catch(function (err) { $("ports-err").textContent = err.message; })
-      .then(function () { b.disabled = false; b.textContent = "ذخیره"; });
-  });
+const Tunnel = {
+  build(root, id) {
+    this.id = id; this.root = root; this.test = null; this.testSig = null;
+    for (const k of ["head", "alert", "link", "live", "ports", "type", "set"]) this[k] = h(k === "head" || k === "alert" ? "div" : "section.card");
+    this.testBox = h("section.card"); this.hist = historyCard("ترافیک", "tunnels/" + id + "/history", true);
+    this.past = h("section.card"); this.hist.onhistory = (d) => this.renderPast(d.tests);
+    add(root, [this.head, this.alert, this.link, this.live, this.testBox, h("div.cols", null, h("div.stack", null, this.type, this.ports), h("div.stack", null, this.set, this.past)), this.hist]);
+    this.pollTest();
+  },
+  destroy() { clearTimeout(this.testTimer); this.id = null; },
+  update(s) {
+    const t = s.tunnels.find((x) => x.id === this.id);
+    if (!t) { location.hash = "#/"; return; }
+    this.t = t;
+    slot(this.head, [t.name, t.status, t.peer, t.link.hostname, t.enabled, t.managed], () => h("div.page-head", null,
+      h("div", null, h("a.btn.quiet", { href: "#/" }, icon("back"), "همه‌ی تانل‌ها"), h("h1", null, t.name || "تانل " + fa.format(t.id)),
+        h("div.tun-sub", null, stateTag(t), mono(t.peer), t.link.hostname ? mono(t.link.hostname) : null, mono(t.iface))),
+      h("div.actions", null, button("تست تانل", "primary", () => this.startTest()), t.node_of_other ? null : [
+        button(t.enabled ? "توقف" : "فعال کردن", "", (b) => t.enabled ? confirmBox("توقف تانل", "ترافیک پورت‌های این تانل تا فعال کردن دوباره قطع می‌شود.", "توقف تانل", () => api("POST", "tunnels/" + t.id + "/enable", { on: false }))
+          : act(b, () => api("POST", "tunnels/" + t.id + "/enable", { on: true }), "تانل فعال شد")),
+        button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/"; }))])));
+    const p = problem(t);
+    slot(this.alert, [t.op, t.status, t.diag, t.link.up], () => p);
+    this.alert.classList.toggle("hidden", !p);
 
-  // delete
-  function askDelete(id) {
-    var t = (state.tunnels || []).filter(function (x) { return x.id === id; })[0];
-    if (!t) return;
-    pendingDelete = id;
-    $("confirm-text").textContent = "تانل «" + (t.name || id) + "» به " + t.peer + " حذف شود؟ ترافیک پورت‌های آن دیگر به این سرور خارج نمی‌رود.";
-    openModal("confirm-modal");
-  }
-  $("confirm-ok").addEventListener("click", function () {
-    var b = this; b.disabled = true; b.textContent = "در حال حذف...";
-    api("DELETE", "api/tunnels/" + pendingDelete).then(function () {
-      toast("تانل حذف شد", "ok"); closeModal($("confirm-modal")); refresh();
-    }).catch(function (e) { toast(e.message, "err"); })
-      .then(function () { b.disabled = false; b.textContent = "حذف"; });
-  });
+    const needs = t.managed && !t.link.up;
+    slot(this.link, [needs, t.link, t.join], () => h("div.form", null, h("h2", null, "این سرور هنوز به پنل گزارش نمی‌دهد"),
+      h("p", null, t.link.version && newer("5", t.link.version) ? "نسخه‌ی " : "", t.link.version && newer("5", t.link.version) ? ltr(t.link.version) : "", t.link.version && newer("5", t.link.version) ? " روی آن نصب است. " : "",
+        "تست کامل، پیدا کردن دقیق علت قطعی و تغییر خودکار نوع تانل به این ارتباط نیاز دارند."),
+      t.join ? [h("p", null, "یک بار روی سرور خارج اجرا کنید:"), cmdBox(t.join)] : h("p", null, "روی سرور ایران ", mono("sudo sutaw-gre.sh update"), " را بزنید؛ اگر وصل نشد، با «افزودن سرور» یک دستور اتصال تازه بسازید و آنجا اجرا کنید.")));
+    this.link.classList.toggle("hidden", !needs);
 
-  // restart
-  $("restart-btn").addEventListener("click", function () {
-    var b = this; b.disabled = true;
-    toast("در حال راه‌اندازی مجدد تانل‌ها...");
-    api("POST", "api/service/restart", {}).then(function () { toast("سرویس دوباره راه‌اندازی شد", "ok"); refresh(); })
-      .catch(function (e) { toast(e.message, "err"); }).then(function () { b.disabled = false; });
-  });
+    this.live.className = "card " + t.status;
+    slot(this.live, [t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.strip, t.up7, t.type, t.status, t.iface_mtu], () => [route(t),
+      h("div.nums", null, metric("تاخیر", t.rtt == null ? "—" : t.rtt.toFixed(1) + " ms"), metric("پکت‌لاس ۱ دقیقه", t.loss == null ? "—" : t.loss.toFixed(0) + "%"), metric("دریافت", rate(last(t.rx_hist))),
+        metric("ارسال", rate(last(t.tx_hist))), metric("آپتایم ۲۴ ساعت", pct(t.up24)), metric("آپتایم ۷ روز", pct(t.up7)), metric("MTU", t.iface_mtu || "—")), strip(t.strip)]);
 
-  // ---------------- live test
-  function startTest(id) {
-    testTunnel = id;
-    $("test-wait").classList.remove("hidden");
-    $("test-result").classList.add("hidden");
-    $("test-cmd").textContent = "...";
-    var auto = role === "foreign";
-    $("test-steps").classList.toggle("hidden", auto);
-    $("test-cmdbox").classList.toggle("hidden", auto);
-    $("test-state").textContent = auto ? "در حال تست کامل بین دو سرور (حدود ۳۰ ثانیه)..." : "در حال آماده‌سازی سرویس تست روی سرور ایران...";
-    openModal("test-modal");
-    api("POST", "api/tunnels/" + id + "/test", {}).then(function (d) {
-      if (d.state === "error") throw new Error(d.error || "خطا در شروع تست");
-      showTestStatus(d);
-      if (testTimer) clearInterval(testTimer);
-      testTimer = setInterval(function () {
-        api("GET", "api/tunnels/" + id + "/test").then(showTestStatus).catch(function () {});
-      }, 1500);
-    }).catch(function (e) { $("test-state").textContent = e.message; toast(e.message, "err"); });
-  }
-  $("test-again").addEventListener("click", function () { startTest(testTunnel); });
-
-  function showTestStatus(d) {
-    if (d.command) $("test-cmd").textContent = d.command;
-    if (d.state === "waiting") $("test-state").textContent = "در انتظار اجرای تست روی سرور خارج...";
-    else if (d.state === "running") $("test-state").textContent = d.auto ? "در حال تست پینگ، UDP، MTU، سرعت و مسیر کاربر..." : "سرور خارج وصل شد؛ در حال تست پینگ، UDP، MTU و سرعت...";
-    else if (d.state === "error") { $("test-state").textContent = d.error || "خطا در تست"; stopTest(); }
-    else if (d.state === "expired" || d.state === "cancelled") { $("test-state").textContent = "زمان تست تمام شد. دوباره امتحان کنید."; stopTest(); }
-    else if (d.state === "done" && d.result) { stopTest(); renderResult(d.result); }
-  }
-  function stopTest() { if (testTimer) clearInterval(testTimer); testTimer = null; }
-
-  var checkFa = [
-    [/^Tunnel interface on this server$/, "اینترفیس تانل روی سرور خارج"],
-    [/^GRE ping \(ICMP\)$/, "پینگ داخل تانل (GRE)"],
-    [/^TCP through tunnel$/, "اتصال TCP داخل تانل"],
-    [/^UDP through tunnel$/, "اتصال UDP داخل تانل"],
-    [/^Path MTU$/, "MTU مسیر"],
-    [/^Speed Iran -> Foreign$/, "سرعت ایران ← خارج"],
-    [/^Speed Foreign -> Iran$/, "سرعت خارج ← ایران"],
-    [/^Public path (.*)$/, "مسیر واقعی کاربر $1"]
-  ];
-  function faName(n) {
-    for (var i = 0; i < checkFa.length; i++) if (checkFa[i][0].test(n)) return n.replace(checkFa[i][0], checkFa[i][1]);
-    return n;
-  }
-  function metric(label, val, unit) {
-    var m = el("div", "metric");
-    m.appendChild(el("div", "m-label", label));
-    var v = el("div", "m-val", val);
-    if (unit) { v.appendChild(document.createTextNode(" ")); v.appendChild(el("small", null, unit)); }
-    m.appendChild(v);
-    return m;
-  }
-  function fx(v, d) { return v == null ? "—" : (+v).toFixed(d); }
-  function renderResult(r) {
-    $("test-wait").classList.add("hidden");
-    $("test-result").classList.remove("hidden");
-    var v = $("verdict"), k = r.verdict;
-    v.className = "verdict " + k; v.textContent = "";
-    v.appendChild(el("div", "vi", k === "ok" ? "✓" : k === "warn" ? "!" : "✕"));
-    var tx = el("div", null, k === "ok" ? "تانل کاملاً سالم است و کار می‌کند" : k === "warn" ? "تانل کار می‌کند، ولی هشدار دارد" : "تانل کار نمی‌کند");
-    tx.appendChild(el("small", null, k === "fail" ? "موارد قرمز زیر علت مشکل را نشان می‌دهند." : "نتیجه تست کامل از سرور خارج دریافت شد."));
-    v.appendChild(tx);
-    var m = r.metrics || {}, box = $("metrics");
-    box.textContent = "";
-    box.appendChild(metric("پینگ", fx(m.ping_avg, 1), "ms"));
-    box.appendChild(metric("جیتر", fx(m.ping_jitter, 1), "ms"));
-    box.appendChild(metric("پکت‌لاس", fx(m.ping_loss, 0), "%"));
-    box.appendChild(metric("سرعت ایران ← خارج", fx(m.download_mbps, 1), "Mb/s"));
-    box.appendChild(metric("سرعت خارج ← ایران", fx(m.upload_mbps, 1), "Mb/s"));
-    box.appendChild(metric("MTU مسیر", m.path_mtu ? String(m.path_mtu) : "—", "bytes"));
-    var ul = $("checks"); ul.textContent = "";
-    (r.checks || []).forEach(function (c) {
-      var li = el("li", c.status);
-      li.appendChild(el("span", "ci", c.status === "ok" ? "✓" : c.status === "warn" ? "!" : c.status === "fail" ? "✕" : "–"));
-      var b = el("div");
-      b.appendChild(el("div", "cn", faName(c.name)));
-      b.appendChild(el("div", "cd", c.detail || ""));
-      li.appendChild(b);
-      ul.appendChild(li);
+    const types = t.link.types && S.state.server.types ? t.link.types.filter((x) => S.state.server.types.includes(x)) : S.state.server.types;
+    slot(this.type, [t.type, t.udp_port, t.port, types, t.status === "switching", t.link.up, t.node_of_other], () => {
+      const udp = h("input", { dir: "ltr", inputmode: "numeric", placeholder: String(t.port), value: t.udp_port });
+      const go = (k) => {
+        const port = udp.value.trim();
+        if (k === t.type && port === t.udp_port) return;
+        confirmBox("تغییر به " + TYPES[k][0], t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر نوع جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
+          : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر نوع", async () => {
+          const r = await api("POST", "tunnels/" + t.id + "/type", { type: k, port });
+          if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
+        });
+      };
+      return [h("h2", null, "نوع تانل"), typePicker(t.type, (k) => t.node_of_other || t.status === "switching" || (types ? !types.includes(k) : false), go),
+        t.type === "vxlan" || t.type === "wireguard" ? h("label.field", null, h("span", null, "پورت UDP"), h("div.actions", null, h("div", null, udp), button("ذخیره", "", () => go(t.type)))) : null];
     });
-    refresh();
-  }
 
-  // ---------------- boot
-  fetch("api/session", { credentials: "same-origin" }).then(function (r) { return r.json(); })
-    .then(function (j) { if (j.ok) showApp(); else showLogin(); })
-    .catch(showLogin);
+    slot(this.ports, [t.ports, t.services, t.managed], () => {
+      const sv = t.services || [], map = Object.fromEntries(sv.map((x) => [x.iran, x]));
+      const rows = t.ports === "all" ? [h("div.port", null, "همه‌ی پورت‌ها به جز SSH، پنل و استثناها")] : t.ports.split(" ").map((p) => {
+        const x = map[parseInt(p, 10)];
+        return h("div.port", null, mono(p.replace(":", " → ")), x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "سرویس روشن است" : "سرویسی گوش نمی‌دهد") : h("span.hint", null, "وضعیت سرویس نامشخص"));
+      });
+      return [h("div.card-head", null, h("h2", null, "پورت‌ها"), t.node_of_other ? null : button("ویرایش", "quiet", () => this.editPorts(t))), h("div.ports", null, rows)];
+    });
+
+    if (!this.set.contains(document.activeElement)) slot(this.set, [t.settings, t.month, t.name, t.mtu, t.managed, t.node_of_other, t.link.version, S.state.server.latest], () => this.settings(t));
+  },
+  settings(t) {
+    if (t.node_of_other) return [h("h2", null, "تنظیمات"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
+    const c = t.settings, used = t.month ? t.month.rx + t.month.tx : 0, share = c.quota_gb ? Math.min(100, used / c.quota_gb / 1e7) : 0;
+    const name = h("input", { maxlength: "40", value: t.name }), fo = h("input", { type: "checkbox", checked: c.failover });
+    const quota = h("input", { dir: "ltr", inputmode: "decimal", placeholder: "بدون سقف", value: c.quota_gb ? String(c.quota_gb) : "" });
+    const action = h("select", null, h("option", { value: "notify" }, "فقط خبر بده"), h("option", { value: "pause" }, "تانل را متوقف کن"));
+    action.value = c.quota_action;
+    const save = h("button.btn.primary", { type: "submit" }, "ذخیره");
+    const upd = t.link.up && newer(S.state.server.version, t.link.version);
+    return [h("h2", null, "تنظیمات"), h("form.form", { onsubmit: (e) => { e.preventDefault(); save.focus(); act(save, async () => {
+      const q = parseFloat(quota.value.replace(/[^\d.]/g, "")) || 0;
+      await api("POST", "tunnels/" + t.id + "/settings", { name: name.value.trim(), failover: fo.checked, quota_gb: q, quota_action: action.value });
+      save.blur(); this.set._sig = null;
+    }, "ذخیره شد"); } },
+      h("label.field", null, h("span", null, "نام"), name),
+      h("label.check", null, fo, h("span", null, h("b", null, "تغییر خودکار نوع تانل"), h("div.hint", null, "اگر مسیر پروتکل فعلی بسته شد، نوع‌های دیگر را امتحان کن تا تانل وصل شود."))),
+      h("div.form-row", null, h("label.field", null, h("span", null, "سقف ترافیک ماهانه (GB)"), quota), h("label.field", null, h("span", null, "وقتی پر شد"), action)),
+      h("div", null, c.quota_gb ? h("div.meter" + (share >= 100 ? ".bad" : share >= 80 ? ".warn" : ""), null, (() => { const i = h("i"); i.style.width = share + "%"; return i; })()) : null,
+        h("p.hint", null, "مصرف این ماه میلادی: ", ltr(bytes(used)), c.quota_gb ? [" از ", ltr(c.quota_gb + " GB")] : null)),
+      h("div.actions", null, save, button("تنظیم خودکار MTU", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد")),
+        upd ? button("آپدیت سرور مقابل", "", (b) => act(b, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null))];
+  },
+  editPorts(t) {
+    const inp = h("input", { dir: "ltr", value: t.ports }), err = h("div.form-err", { role: "alert" }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره‌ی پورت‌ها");
+    openModal("پورت‌های " + t.name, h("form.form", { onsubmit: async (e) => {
+      e.preventDefault(); const v = normPorts(inp.value);
+      if (v !== "all" && !PORTS_RE.test(v)) { err.textContent = "فرمت پورت‌ها درست نیست."; return; }
+      ok.disabled = true;
+      try { await api("POST", "tunnels/" + t.id + "/ports", { ports: v }); closeModal(); toast("پورت‌ها ذخیره شد"); refresh(); } catch (x) { err.textContent = x.message; } finally { ok.disabled = false; }
+    } }, h("label.field", null, h("span", null, "پورت‌ها"), inp), h("p.hint", null, PORT_HINT), h("p.hint", null, "با ذخیره، همه‌ی تانل‌ها چند لحظه دوباره راه‌اندازی می‌شوند."), err, h("div.actions", null, ok)));
+  },
+
+  // ---------------- test, inside the page
+  async startTest() {
+    try { this.testSig = null; this.renderTest(await api("POST", "tunnels/" + this.id + "/test", {})); this.testBox.scrollIntoView({ block: "center", behavior: "smooth" }); this.pollTest(); }
+    catch (e) { toast(e.message, "err"); }
+  },
+  async pollTest() {
+    clearTimeout(this.testTimer);
+    const id = this.id;
+    let d;
+    try { d = await api("GET", "tunnels/" + id + "/test"); } catch (e) { d = this.test || { state: "none" }; }
+    if (this.id !== id) return;
+    const was = this.test && this.test.state;
+    this.renderTest(d);
+    if (d.state === "running") this.testTimer = setTimeout(() => this.pollTest(), 1000);
+    else if (was === "running") this.hist.reload();
+  },
+  renderTest(d) {
+    this.test = d;
+    const sig = [d.state, d.kind, d.steps, d.result, d.error, d.diag];
+    slot(this.testBox, sig, () => {
+      const head = (b) => h("div.card-head", null, h("h2", null, "تست تانل"), b || null);
+      if (d.state === "none") return [head(button("شروع تست", "", () => this.startTest())), h("p.muted", null, "پینگ، TCP، UDP، اندازه‌ی بسته، سرعت دو طرف و مسیر واقعی کاربر را بررسی می‌کند. حدود ۳۰ ثانیه طول می‌کشد و همین‌جا نتیجه می‌دهد.")];
+      const marks = { ok: "✓", warn: "!", fail: "×", skip: "–" };
+      const steps = h("ol.steps", null, (d.steps || []).map((x) => h("li", null, h("span.mark." + x.status, { "aria-label": x.status }, marks[x.status]), h("div", null, checkName(x.name), h("small", null, x.detail)))),
+        d.state === "running" ? h("li", null, h("span.mark.run.spin"), h("div.muted", null, "در حال بررسی مرحله‌ی بعد...")) : null);
+      if (d.state === "running") return [head(), steps];
+      const again = button("تست دوباره", "", () => this.startTest());
+      if (d.state === "error") return [head(again), h("div.notice", null, h("div", null, h("h3", null, "تست کامل نشد"), h("p", null, trErr(d.error)))), d.steps.length ? steps : null];
+      const r = d.result, m = r.metrics || {}, v = r.verdict, f = (x, n) => x == null ? null : x.toFixed(n);
+      const msg = { ok: "تانل سالم است", warn: "تانل کار می‌کند، ولی موارد زرد را ببینید", fail: "تانل کار نمی‌کند" }[v];
+      return [head(again), h("div.notice." + (v === "fail" ? "bad" : v), null, h("div", null, h("h3", null, d.diag ? d.diag.title : msg), d.diag ? h("p", null, d.diag.hint) :
+        d.kind === "quick" ? h("p", null, "این تست فقط از همین سرور انجام شد. برای تست سرعت، UDP و مسیر کاربر، دستور اتصال را یک بار روی سرور مقابل اجرا کنید.") : null)),
+        h("div.nums", null, num("پینگ", f(m.ping_avg, 1), "ms"), num("جیتر", f(m.ping_jitter, 1), "ms"), num("پکت‌لاس", f(m.ping_loss, 0), "%"), num("ایران به خارج", f(m.download_mbps, 1), "Mb/s"), num("خارج به ایران", f(m.upload_mbps, 1), "Mb/s")), steps];
+    });
+  },
+  renderPast(list) {
+    this.past.classList.toggle("hidden", !list.length);
+    const w = { ok: ["سالم", "tag-ok"], warn: ["با هشدار", "tag-warn"], fail: ["ناموفق", "tag-bad"] };
+    slot(this.past, list, () => [h("h2", null, "تست‌های قبلی"), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["زمان", "نتیجه", "پینگ", "سرعت به ایران"].map((x) => h("th", null, x)))),
+      h("tbody", null, list.map((x) => h("tr", null, h("td", null, when(x.t)), h("td." + w[x.verdict][1], null, w[x.verdict][0]), h("td.n", null, ltr(x.metrics.ping_avg == null ? "—" : x.metrics.ping_avg.toFixed(1) + " ms")),
+        h("td.n", null, ltr(x.metrics.upload_mbps == null ? "—" : x.metrics.upload_mbps.toFixed(0) + " Mb/s")))))))]);
+  }
+};
+
+// ---------------- events
+const Events = {
+  build(root) {
+    this.list = h("section.card"); this.only = "all"; this.next = 0;
+    add(root, [h("div.page-head", null, h("h1", null, "رویدادها"), segmented([["all", "همه"], ["down", "فقط قطعی‌ها"]], "all", (v) => { this.only = v; this.list._sig = null; this.draw(); })), this.list]);
+  },
+  async update() {
+    if (Date.now() < this.next) return;
+    this.next = Date.now() + 6000;
+    try { this.data = (await api("GET", "events")).events; this.draw(); } catch (e) { /* next poll retries */ }
+  },
+  draw() {
+    const ev = (this.data || []).filter((e) => this.only === "all" || e.kind === "down");
+    slot(this.list, [this.only, ev, Math.floor(Date.now() / 60000)], () => ev.length ? h("ol.events", null, ev.map((e) => h("li." + e.level, null, h("i"),
+      h("div", null, h("h3", null, e.name ? e.name + ": " : "", e.title), e.detail ? h("p", null, e.detail) : null,
+        e.kind === "down" ? h("p", null, e.end ? "مدت قطعی: " + dur(e.end - e.t) : h("span.tag-bad", null, "هنوز قطع است، از " + dur(Date.now() / 1000 - e.t) + " پیش")) : null),
+      h("time", null, when(e.t))))) : h("div.empty", null, this.only === "down" ? "قطعی ثبت نشده است." : "هنوز رویدادی ثبت نشده است. قطع و وصل شدن تانل‌ها اینجا می‌آید."));
+  }
+};
+
+// ---------------- usage
+const Usage = {
+  build(root) {
+    this.tab = h("section.card");
+    add(root, [h("h1", null, "مصرف"), historyCard("همه‌ی تانل‌ها", "history"), this.tab]);
+  },
+  update(s) {
+    slot(this.tab, s.tunnels.map((t) => [t.id, t.name, t.month, t.settings]), () => [h("h2", null, "این ماه، به تفکیک تانل"), s.tunnels.length ? h("div.scroll", null, h("table", null,
+      h("thead", null, h("tr", null, ["تانل", "دریافت", "ارسال", "مجموع", "سقف"].map((x) => h("th", null, x)))), h("tbody", null, s.tunnels.map((t) => {
+        const m = t.month || { rx: 0, tx: 0 }, q = t.settings.quota_gb;
+        return h("tr", null, h("td", null, h("a", { href: "#/t/" + t.id }, t.name || "#" + t.id)), h("td.n", null, ltr(bytes(m.rx))), h("td.n", null, ltr(bytes(m.tx))), h("td.n", null, ltr(bytes(m.rx + m.tx))),
+          h("td.n", null, q ? ltr(q + " GB (" + Math.round((m.rx + m.tx) / q / 1e7) + "%)") : "—"));
+      })))) : h("div.empty", null, "تانلی وجود ندارد.")]);
+  }
+};
+
+// ---------------- settings
+const Settings = {
+  build(root) {
+    this.tg = h("section.card"); this.up = h("section.card"); this.acc = h("section.card"); this.bak = h("section.card"); this.srv = h("section.card");
+    add(root, [h("h1", null, "تنظیمات"), h("div.cols", null, h("div.stack", null, this.tg, this.acc), h("div.stack", null, this.up, this.srv, this.bak))]);
+  },
+  update(s) {
+    if (!this.tg.contains(document.activeElement)) slot(this.tg, s.telegram, () => this.telegram(s.telegram));
+    if (!this.acc.contains(document.activeElement)) slot(this.acc, s.server.user, () => this.account(s.server.user));
+    const v = s.server.version, l = s.server.latest;
+    slot(this.up, [v, l], () => [h("h2", null, "نسخه"), h("p", null, "نسخه‌ی نصب‌شده: ", ltr(v || "—"), l ? [newer(l, v) ? "، نسخه‌ی جدید: " : "، آخرین نسخه: ", ltr(l)] : ""),
+      h("div.actions", null, l && newer(l, v) ? button("آپدیت این سرور", "primary", (b) => act(b, () => api("POST", "update", {}), "آپدیت شروع شد؛ پنل حدود یک دقیقه‌ی دیگر دوباره باز می‌شود")) : null,
+        button("بررسی نسخه‌ی جدید", "", (b) => act(b, () => api("POST", "update/check", {}), "بررسی شد"))), h("p.hint", null, "سرورهای مقابل را از صفحه‌ی هر تانل آپدیت کنید.")]);
+    const sv = s.server;
+    slot(this.srv, [sv.service, sv.hostname, sv.ssh_port, sv.panel_port, Math.round(sv.load * 10), Math.round(sv.disk), Math.round(sv.mem_used / sv.mem_total * 50)], () => [h("h2", null, "این سرور"),
+      h("div.nums", null, metric("سرویس تانل", sv.service === "active" ? "فعال" : "متوقف"), metric("بار پردازنده", (sv.load || 0).toFixed(1)), metric("حافظه", sv.mem_total ? Math.round(100 * sv.mem_used / sv.mem_total) + "%" : "—"), metric("دیسک", sv.disk ? Math.round(sv.disk) + "%" : "—"), metric("پورت SSH", sv.ssh_port), metric("پورت پنل", sv.panel_port)),
+      h("div.actions", null, button("ری‌استارت همه‌ی تانل‌ها", "", () => confirmBox("ری‌استارت تانل‌ها", "اتصال همه‌ی تانل‌ها چند ثانیه قطع می‌شود.", "ری‌استارت", () => api("POST", "service/restart", {}))))]);
+    slot(this.bak, 1, () => this.backup());
+  },
+  telegram(c) {
+    const on = h("input", { type: "checkbox", checked: c.enabled }), token = h("input", { dir: "ltr", autocomplete: "off", placeholder: c.has_token ? "ذخیره شده؛ برای تغییر وارد کنید" : "123456:ABC..." });
+    const chat = h("input", { dir: "ltr", value: c.chat, placeholder: "123456789" }), label = h("input", { maxlength: "40", value: c.label, placeholder: S.state.server.hostname || "" });
+    const save = h("button.btn.primary", { type: "submit" }, "ذخیره");
+    return [h("h2", null, "هشدار تلگرام"), h("form.form", { onsubmit: (e) => { e.preventDefault(); save.focus(); act(save, async () => { await api("POST", "telegram", { enabled: on.checked, token: token.value, chat: chat.value, label: label.value }); save.blur(); this.tg._sig = null; }, "ذخیره شد"); } },
+      h("label.check", null, on, h("span", null, h("b", null, "قطع و وصل شدن تانل‌ها را خبر بده"), h("div.hint", null, "علت قطعی، تغییر نوع تانل، سقف ترافیک و خاموش شدن سرویس‌ها هم ارسال می‌شود."))),
+      h("label.field", null, h("span", null, "توکن ربات"), token), h("div.form-row", null, h("label.field", null, h("span", null, "شناسه‌ی چت"), chat), h("label.field", null, h("span", null, "نام سرور در پیام"), label)),
+      h("p.hint", null, "ربات را از ", ltr("@BotFather"), " بسازید، یک پیام به آن بدهید و شناسه‌ی خودتان را از ", ltr("@userinfobot"), " بگیرید.", isIran() ? " اگر تلگرام از ایران بسته باشد، پیام از سرور خارجِ وصل به پنل فرستاده می‌شود." : ""),
+      h("div.actions", null, save, c.has_token && c.chat ? button("ارسال پیام آزمایشی", "", (b) => act(b, () => api("POST", "telegram/test", {}), "پیام ارسال شد")) : null))];
+  },
+  account(user) {
+    const u = h("input", { dir: "ltr", value: user, autocomplete: "username" }), cur = h("input", { type: "password", dir: "ltr", autocomplete: "current-password" }), nw = h("input", { type: "password", dir: "ltr", autocomplete: "new-password", minlength: "8" });
+    const err = h("div.form-err", { role: "alert" }), save = h("button.btn", { type: "submit" }, "تغییر رمز");
+    return [h("h2", null, "حساب ورود"), h("form.form", { onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = ""; save.disabled = true;
+      try { await api("POST", "account", { user: u.value.trim(), current: cur.value, new: nw.value }); toast("رمز عوض شد؛ دوباره وارد شوید"); this.acc._sig = null; showLogin(); } catch (x) { err.textContent = x.message; } finally { save.disabled = false; }
+    } }, h("label.field", null, h("span", null, "نام کاربری"), u), h("div.form-row", null, h("label.field", null, h("span", null, "رمز فعلی"), cur), h("label.field", null, h("span", null, "رمز جدید"), nw)), err, h("div.actions", null, save))];
+  },
+  backup() {
+    const file = h("input", { type: "file", accept: ".json,application/json", class: "hidden", onchange: async () => {
+      const f = file.files[0]; if (!f) return;
+      let d; try { d = JSON.parse(await f.text()); } catch (e) { file.value = ""; return toast("این فایل پشتیبان نیست", "err"); }
+      file.value = "";
+      confirmBox("برگرداندن پشتیبان", "همه‌ی تانل‌های فعلی با " + fa.format(Object.keys(d.tunnels || {}).length) + " تانل این فایل جایگزین می‌شوند.", "برگرداندن", () => api("POST", "restore", d));
+    } });
+    return [h("h2", null, "پشتیبان"), h("p", null, "تانل‌ها، پورت‌ها و تنظیمات در یک فایل. کلیدهای تانل هم داخلش است؛ جای امن نگهش دارید."),
+      h("div.actions", null, h("a.btn", { href: "api/backup", download: true }, "دانلود پشتیبان"), button("برگرداندن از فایل", "", () => file.click())), file];
+  }
+};
+
+// ---------------- shell, routing, polling
+const VIEWS = { home: Home, events: Events, usage: Usage, settings: Settings, tunnel: Tunnel };
+function navigate() {
+  const m = /^#\/(?:t\/(\d+)|(\w+))?/.exec(location.hash) || [];
+  const name = m[1] ? "tunnel" : VIEWS[m[2]] ? m[2] : "home";
+  if (S.view && VIEWS[S.view].destroy) VIEWS[S.view].destroy();
+  $("tip").classList.add("hidden");
+  S.view = name;
+  const root = $("view");
+  root.replaceChildren();
+  VIEWS[name].build(root, m[1] ? +m[1] : undefined);
+  document.querySelectorAll("#nav a").forEach((a) => {
+    if (a.dataset.v === (name === "tunnel" ? "home" : name)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  scrollTo(0, 0);
+  if (S.state) VIEWS[name].update(S.state);
+}
+function renderSide(s) {
+  const v = s.server;
+  slot($("side-server"), [v.hostname, v.public_ip, v.role, v.version, Math.floor(v.uptime / 600), v.service], () => h("dl", null,
+    h("dt", null, "سرور"), h("dd", null, ltr(v.hostname || "—")), h("dt", null, v.role === "iran" ? "ایران" : "خارج"), h("dd", null, mono(v.public_ip)),
+    h("dt", null, "نسخه"), h("dd", null, ltr(v.version || "—")), h("dt", null, "روشن"), h("dd", null, v.uptime ? dur(v.uptime) : "—")));
+  const bad = s.tunnels.filter((t) => t.status === "no-reply" || t.status === "down").length;
+  document.title = (bad ? "(" + bad + " قطع) " : "") + "SUTAW-Gre";
+}
+let offline = false;
+async function refresh() {
+  try {
+    const s = await api("GET", "state");
+    if (offline) { offline = false; toast("ارتباط با پنل برقرار شد"); }
+    // After an update the page itself is old.
+    if (S.state && S.state.server.version && s.server.version && s.server.version !== S.state.server.version) return location.reload();
+    S.state = s;
+    renderSide(s);
+    VIEWS[S.view].update(s);
+  } catch (e) {
+    if (e.net && !offline) { offline = true; toast("ارتباط با پنل قطع شد؛ دوباره تلاش می‌کنم", "err"); }
+    else if (!e.net && !e.auth) console.error(e);
+  }
+}
+function loop() { clearTimeout(S.timer); S.timer = setTimeout(async () => { if (!document.hidden) await refresh(); if (S.timer) loop(); }, 3000); }
+function showLogin() {
+  clearTimeout(S.timer); S.timer = null; S.state = null;
+  $("modal").classList.add("hidden"); $("app").classList.add("hidden"); $("login").classList.remove("hidden"); $("lp").focus();
+}
+async function showApp() {
+  $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  if (!S.view) navigate(); else if (S.view === "tunnel") navigate();
+  await refresh(); loop();
+}
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("login-err").textContent = ""; $("login-btn").disabled = true;
+  try {
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value }) });
+    if (!r.ok) throw new Error(r.status === 429 ? "تلاش زیاد بود؛ ۵ دقیقه صبر کنید." : "نام کاربری یا رمز عبور درست نیست.");
+    $("lp").value = ""; await showApp();
+  } catch (x) { $("login-err").textContent = x instanceof TypeError ? "ارتباط با پنل برقرار نشد." : x.message; }
+  $("login-btn").disabled = false;
+});
+$("logout-btn").addEventListener("click", () => api("POST", "logout", {}).catch(() => {}).then(showLogin));
+$("theme-btn").addEventListener("click", () => {
+  const root = document.documentElement, dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("theme", root.dataset.theme); } catch (e) { /* private mode */ }
+});
+try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) { /* private mode */ }
+addEventListener("hashchange", navigate);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.timer) refresh(); });
+fetch("api/session", { credentials: "same-origin" }).then((r) => r.json()).then((j) => j.ok ? showApp() : showLogin()).catch(showLogin);
 })();
-"""
+""".encode()),
+    "vazirmatn.woff2": ("font/woff2", base64.b64decode("""
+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
+/t+LW714Av6y0zcjFkaTDwAAAA==
+""")),
+}
 
 
 def main(argv):
@@ -3667,7 +6253,8 @@ main() {
         join) self_install; join_cmd "${2:-}";;
         tunnel-set-ports) tunnel_set_ports "${2:-}" "${3:-}" "${4:-}";;
         tunnel-add-managed) shift; tunnel_add_managed "$@";;
-        has-agent) has_agent;;
+        has-agent) has_agent;; ensure-tokens) ensure_tokens;; type-supported) root; type_supported "${2:-}";;
+        tunnel-set) shift; tunnel_set "$@";; tunnel-enable) tunnel_enable "${2:-}" "${3:-}";; restore-dir) restore_dir "${2:-}";;
         tunnel-add) shift; tunnel_add "$@";; tunnel-del) tunnel_del "${2:-}" "${3:-}";;
         tunnels) root; SUTAW_QUIET=1 load_config; list_tunnels;; codes) show_join_codes "${2:-}";;
         join-code) root; SUTAW_QUIET=1 load_config; join_code_for "${2:-}"; echo;;

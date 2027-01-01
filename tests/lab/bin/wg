@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Lab stand-in for `wg set`: both ends only get the same VXLAN id when their keys really match."""
+import hashlib, subprocess, sys
+REAL_WG, IP = "/usr/bin/wg", "/usr/sbin/ip"
+a = sys.argv[1:]
+arg = lambda k: a[a.index(k) + 1]
+mine = subprocess.run([REAL_WG, "pubkey"], stdin=open(arg("private-key")), capture_output=True, text=True, check=True).stdout.strip()
+vni = int(hashlib.sha256("|".join(sorted([mine, arg("peer")]) + [open(arg("preshared-key")).read()]).encode()).hexdigest()[:5], 16)
+host, port = arg("endpoint").split(":")
+subprocess.check_call([IP, "link", "del", a[1]])
+subprocess.check_call([IP, "link", "add", a[1], "type", "vxlan", "id", str(vni), "remote", host, "dstport", port, "nolearning"])
+open(f"/run/lab-wg-{a[1]}", "w").close()
