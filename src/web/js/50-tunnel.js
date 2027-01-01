@@ -56,21 +56,23 @@ const Tunnel = {
   },
 
   // --- configuration
-  build_config() { add(this.body, [h("div.cols.wide-left", null, this.box("type"), h("div.stack", null, this.box("set"), this.box("route"), this.box("mtu"))), this.box("bh")]); },
+  build_config(id) {
+    add(this.body, [this.box("type"), h("div.cols.three", null, this.box("set"), this.box("route"), this.box("mtu")), this.box("bh")]);
+    // The last test of each protocol on this path, shown beside its name.
+    this.results = {}; this.picker = null;
+    api("GET", "tunnels/" + id + "/benchmark").then((d) => { this.results = Object.fromEntries(d.latest.map((r) => [r.type, r])); if (this.picker) this.picker.setResults(this.results); }).catch(() => {});
+  },
   update_config(t) {
     const b = this.boxes, sv = S.state.server, ro = [h("h2", null, "پیکربندی"), h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.")];
-    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.domain, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
+    slot(b.type, [t.type, t.udp_port, t.port, t.dial, t.domain, t.ports, t.link.types, t.link.installable, sv.types, t.busy, t.link.up, t.node_of_other], () => {
       if (t.node_of_other) return ro;
-      const pick = protoPicker(t.type, t.link, () => sync(), t.ports), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
+      let pick = null;
+      const port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
       dial.value = t.dial;
       const domain = h("input", { dir: "ltr", value: t.domain || "", placeholder: "t.example.com", autocomplete: "off" });
       const domLabel = h("span"), domHint = h("small.hint"), domF = h("label.field", null, domLabel, domain, domHint);
       const portHint = h("small.hint"), portF = h("label.field", null, h("span", null, "پورت تانل"), port, portHint), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
-      const ok = button("اعمال روی هر دو سرور", "primary", () => confirmBox("تغییر به " + P(pick.value).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
-        : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
-        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: wantsDomain(P(pick.value)) ? domain.value.trim() : undefined });
-        if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
-      }));
+      const ok = button("اعمال روی هر دو سرور", "primary", () => switchType(t, pick.value, { port: port.value.trim(), dial: dial.value, domain: wantsDomain(P(pick.value)) ? domain.value.trim() : undefined }));
       const plain = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0));
       const sync = () => { const p = P(pick.value), sni = p.kind === "reality"; portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", !wantsDomain(p)); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
         domLabel.textContent = tr(sni ? "سایت پوششی (SNI)" : "دامنه‌ی DNS (اختیاری)"); domain.placeholder = sni ? "www.nvidia.com" : "t.example.com";
@@ -78,9 +80,10 @@ const Tunnel = {
         domain.value = pick.value === t.type ? t.domain || "" : "";
         port.value = pick.value === t.type ? t.udp_port : ""; port.placeholder = plain;
         portHint.textContent = tr(sni ? "پورت 443 طبیعی‌تر است، اگر روی سرور خارج آزاد باشد. خالی: پورت خودکار." : ""); };
+      pick = this.picker = protoPicker(t.type, t.link, () => sync(), t.ports, { results: this.results, footer: h("div.pk-form", null, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))) });
       sync();
       if (t.busy || !can("operator")) ok.disabled = true;
-      return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
+      return [h("h2", null, "پروتکل تانل"), pick];
     });
     b.route.classList.toggle("hidden", t.node_of_other || sv.role !== "iran");
     if (!b.route.contains(document.activeElement) && !b.route.querySelector(".cmd")) slot(b.route, [t.hops, t.busy, t.link.up], () => routeCard(t));
