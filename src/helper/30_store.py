@@ -18,6 +18,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, t INT, end INT, tid INT, name TEXT, kind TEXT, level TEXT,
                                               title TEXT, detail TEXT);
             CREATE TABLE IF NOT EXISTS benches(id INTEGER PRIMARY KEY, t INT, tid INT, data TEXT);
+            CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, t INT, user TEXT, ip TEXT, action TEXT, status INT);
             CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY, t INT, tid INT, verdict TEXT, data TEXT);
         """)
 
@@ -39,6 +40,7 @@ class Store:
         self.run("DELETE FROM minute WHERE t<?", now - 8 * 86400)
         self.run("DELETE FROM hour WHERE t<?", now - 400 * 86400)
         self.run("DELETE FROM events WHERE id NOT IN (SELECT id FROM events ORDER BY id DESC LIMIT 2000)")
+        self.run("DELETE FROM audit WHERE id NOT IN (SELECT id FROM audit ORDER BY id DESC LIMIT 5000)")
         self.run("DELETE FROM tests WHERE id NOT IN (SELECT id FROM tests ORDER BY id DESC LIMIT 200)")
 
     def forget(self, tid):
@@ -55,6 +57,12 @@ class Store:
         rows = self.q("SELECT id,t,end,tid,name,kind,level,title,detail FROM events WHERE (? IS NULL OR tid=?) ORDER BY id DESC LIMIT ?",
                       tid, tid, limit)
         return [dict(zip(("id", "t", "end", "tid", "name", "kind", "level", "title", "detail"), r)) for r in rows]
+
+    def add_audit(self, user, ip, action, status):
+        self.run("INSERT INTO audit(t,user,ip,action,status) VALUES(?,?,?,?,?)", int(time.time()), user, ip, action, status)
+
+    def audit(self, limit=200):
+        return [dict(zip(("id", "t", "user", "ip", "action", "status"), r)) for r in self.q("SELECT id,t,user,ip,action,status FROM audit ORDER BY id DESC LIMIT ?", limit)]
 
     def uptime(self, tid, since):
         n, ok = self.q("SELECT SUM(n), SUM(ok) FROM minute WHERE tid=? AND t>=?", tid, int(since))[0]
@@ -99,10 +107,19 @@ class Store:
 
     def add_bench(self, tid, results):
         self.run("INSERT INTO benches(t,tid,data) VALUES(?,?,?)", int(time.time()), tid, json.dumps(results))
-        self.run("DELETE FROM benches WHERE tid=? AND id NOT IN (SELECT id FROM benches WHERE tid=? ORDER BY id DESC LIMIT 20)", tid, tid)
+        self.run("DELETE FROM benches WHERE tid=? AND id NOT IN (SELECT id FROM benches WHERE tid=? ORDER BY id DESC LIMIT 60)", tid, tid)
 
     def benches(self, tid):
-        return [{"t": t, "results": json.loads(d)} for t, d in self.q("SELECT t,data FROM benches WHERE tid=? ORDER BY id DESC LIMIT 20", tid)]
+        return [{"t": t, "results": json.loads(d)} for t, d in self.q("SELECT t,data FROM benches WHERE tid=? ORDER BY id DESC LIMIT 60", tid)]
+
+    def measured(self, tid, days=14):
+        """The newest result of every tunnel type, each with its time; types may have been tested one by one."""
+        out = {}
+        for run in self.benches(tid):
+            if run["t"] > time.time() - days * 86400:
+                for r in run["results"]:
+                    out.setdefault(r["type"], dict(r, t=run["t"]))
+        return list(out.values())
 
     def usual_rtt(self, tid, now):
         """Median latency of the last day, used to notice when it rises."""

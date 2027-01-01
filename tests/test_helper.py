@@ -12,6 +12,8 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TMP = tempfile.mkdtemp()
 os.environ.update(SUTAW_STATE=TMP + "/state", SUTAW_CONF_DIR=TMP + "/conf", SUTAW_CONFIG=TMP + "/main.conf")
+for k in ("SUTAW_LAB", "SUTAW_ACME", "SUTAW_ACME_CA"):    # settings of the lab
+    os.environ.pop(k, None)
 sys.path.insert(0, str(ROOT / "tools"))
 import build  # noqa: E402
 

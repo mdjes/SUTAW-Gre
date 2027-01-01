@@ -8,8 +8,8 @@ class Panel:
         self.base = "/" + cfg.get("BASE", "") + "/"
         if not self.port or "$" not in self.hash or len(self.base) < 4:
             die("Panel config incomplete; run panel-install.")
-        self.sessions = {}
-        self.fails = {}
+        self.access = Access(self.user, self.hash)
+        self.replies, self.calls = {}, {}  # answers by Idempotency-Key, and recent calls per API token
         self.lock = threading.Lock()
         self.cli_lock = threading.Lock()
         self.invite_lock = threading.Lock()  # one code must never register two servers
@@ -18,37 +18,67 @@ class Panel:
         with open(self.cert) as f:
             self.fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
         self.mon = Monitor(self)
+        self.backups = Backups(self)
+        self.web = WebCert(self.acme_by_node)
+
+    def acme_by_node(self, method, url, body):
+        """The certificate authority is not reachable from here: let a linked Foreign node pass the (signed) request on."""
+        for t in load_tunnels():
+            if self.mon.links.fresh(t["id"]):
+                try:
+                    r = self.mon.links.call(t["id"], "acme", 30, method=method, url=url, body=body.decode() if body else None)
+                    return r["code"], r["headers"], base64.b64decode(r["data"])
+                except (RuntimeError, KeyError, ValueError):
+                    continue
+        return None
 
     # --- auth
-    def check_password(self, user, pw):
-        salt, h = self.hash.split("$", 1)
-        calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200000).hex()
-        return hmac.compare_digest(calc, h) and hmac.compare_digest(user, self.user)
-
     def rate_limited(self, ip):
-        now = time.time()
-        with self.lock:
-            arr = [t for t in self.fails.get(ip, []) if now - t < 300]
-            self.fails[ip] = arr
-            return len(arr) >= 5
+        return self.access.limited(ip)
 
     def note_fail(self, ip):
-        with self.lock:
-            self.fails.setdefault(ip, []).append(time.time())
+        self.access.failed(ip)
 
-    def new_session(self):
-        tok = secrets.token_urlsafe(32)
-        with self.lock:
-            self.sessions[tok] = time.time() + 12 * 3600
-        return tok
+    def login(self, ip, b):
+        """(status, answer, account name)"""
+        a, name = self.access, str(b.get("user", ""))[:64]
+        if a.limited(ip) or a.limited("user:" + name, 20):
+            return 429, {"ok": False, "error": "too many attempts, wait 5 minutes"}, None
+        acc, why = a.check(name, str(b.get("password", ""))[:256]), "wrong username or password"
+        if acc and acc.get("totp"):
+            if not b.get("code"):
+                return 403, {"ok": False, "error": "otp"}, None
+            if not a.check_code(name, b["code"]):
+                acc, why = None, "otp wrong"
+        if acc:
+            if not acc["hash"].startswith("scrypt$"):
+                self.set_password(name, str(b["password"]))  # same password, stronger hash
+            return 200, {"ok": True}, name
+        a.failed(ip, "user:" + name)
+        self.mon.store.add_audit(name, ip, "POST login", 403)
+        if a.limited(ip):
+            self.mon.alerts.add("login", "چند ورود ناموفق به پنل", f"از آی‌پی {ip} با نام کاربری «{name}»", key=ip)
+        return 403, {"ok": False, "error": why}, None
 
-    def valid_session(self, tok):
-        with self.lock:
-            exp = self.sessions.get(tok or "")
-            if exp and exp > time.time():
-                return True
-            self.sessions.pop(tok or "", None)
-        return False
+    def set_password(self, name, pw, new_name=None):
+        a, new = self.access, hash_password(pw)
+        if name != a.owner:
+            with a.lock:
+                a.data["users"][name]["hash"] = new
+                a.save()
+            return
+        cfg = parse_kv(PANEL_CONF)
+        cfg.update(USER=new_name or name, HASH=new)
+        tmp = PANEL_CONF + ".tmp"
+        with a.lock:
+            # Written first: if we stop half way, the next start only sees an unknown hash and asks for no second step.
+            a.data["owner"]["for"] = digest(new)
+            a.save()
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.writelines(f"{k}='{v}'\n" for k, v in cfg.items())
+            os.replace(tmp, PANEL_CONF)
+            self.user = a.owner = cfg["USER"]
+            self.hash = a.owner_hash = new
 
     # --- CLI
     def cli(self, *args, timeout=240):
@@ -84,7 +114,8 @@ class Panel:
         return "SGI-" + b64e("|".join(["i", g["public_ip"], str(self.port), token, self.fp]))
 
     # --- state for the UI
-    def state(self):
+    def state(self, role="owner"):
+        admin = allows(role, "admin")
         g, mon = load_global(), self.mon
         out = []
         for t in load_tunnels():
@@ -111,20 +142,21 @@ class Panel:
                 strip=s.get("strip") or [], up24=s.get("up24"), up7=s.get("up7"), month=s.get("month"), port=udp_port(t),
                 iface_mtu=read_int(f"/sys/class/net/{t['iface']}/mtu"), services=mon.services(t),
                 managed=mon.managed(t), node_of_other=bool(t["ctrl"]),
-                join=self.join_command_for(t) if g["role"] == "iran" and mon.managed(t) else None,
+                join=self.join_command_for(t) if admin and g["role"] == "iran" and mon.managed(t) else None  # holds the tunnel key
+               ,
                 link={"up": link, "hostname": rep.get("hostname") or legacy.get("hostname"), "version": rep.get("version") or legacy.get("version"),
                       "types": rep.get("types"), "installable": rep.get("installable"), "sys": rep.get("sys"), "error": rep.get("error"), "legacy": not link and bool(legacy)},
                 health=mon.health(t) if t["enabled"] else {"score": None, "parts": []}, conns=(mon.conns or {}).get(t["id"]) if mon.conns is not None else None,
-                busy=s["busy"], primary=cfg["primary"] or t["type"], backups=mon.candidates(t)[:6] if link else [],
+                test=self.test_brief(t["id"]), busy=s["busy"], primary=cfg["primary"] or t["type"], backups=mon.candidates(t)[:6] if link else [],
                 settings={k: cfg[k] for k in ("failover", "failback", "policy", "order", "degrade_loss", "quota_gb", "quota_action")}, quota_paused=bool(cfg.get("quota_paused")))
             out.append(item)
         inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"), "type": v.get("type", "gre"),
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
-               for k, v in sorted(self.load_invites().items(), key=lambda kv: kv[1].get("created", 0))]
+               for k, v in sorted(self.load_invites().items() if admin else (), key=lambda kv: kv[1].get("created", 0))]
         tg = mon.settings.get()["telegram"]
         return {"server": dict(mon.server_info, public_ip=g["public_ip"], role=g["role"], ssh_port=g["ssh_port"], panel_port=self.port,
                                user=self.user, latest=mon.latest["version"], types=mon.local_types, installable=mon.local_installable),
-                "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", ""), "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
+                "telegram": {"enabled": bool(tg.get("enabled")), "chat": tg.get("chat", "") if admin else "", "has_token": bool(tg.get("token")), "label": tg.get("label", "")},
                 "tunnels": out, "invites": inv, "now": int(time.time())}
 
     @staticmethod
@@ -224,58 +256,45 @@ class Panel:
             job["diag"] = self.mon.diagnose(t)
         job["result"] = {"verdict": verdict, "checks": steps, "metrics": metrics, "time": int(time.time())}
 
+    def test_brief(self, tid):
+        j = self.tests.get(tid)
+        return j and {"state": j["state"], "verdict": (j["result"] or {}).get("verdict"), "at": int(j["started"])}
+
     def test_status(self, tid):
         j = self.tests.get(tid)
         if not j:
             return {"state": "none"}
         return dict(j, elapsed=int(time.time() - j["started"]))
 
-    # --- account, backup
-    def save_account(self, user, pw):
-        salt = os.urandom(16)
-        cfg = parse_kv(PANEL_CONF)
-        cfg.update(USER=user, HASH=salt.hex() + "$" + hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200000).hex())
-        tmp = PANEL_CONF + ".tmp"
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            f.writelines(f"{k}='{v}'\n" for k, v in cfg.items())
-        os.replace(tmp, PANEL_CONF)
-        try:
-            os.unlink(os.path.join(STATE, "panel-first-password"))
-        except OSError:
-            pass
-        self.user, self.hash = cfg["USER"], cfg["HASH"]
-        with self.lock:
-            self.sessions.clear()
-
+    # --- backup
     def backup(self):
         g = load_global()
         return {"app": "SUTAW-Gre", "format": 1, "version": HELPER_VERSION, "created": int(time.time()), "role": g["role"], "public_ip": g["public_ip"],
                 "tunnels": {str(t["id"]): parse_kv(os.path.join(TUN_DIR, f"{t['id']}.conf")) for t in load_tunnels()},
-                "settings": self.mon.settings.get()}
+                "settings": {k: v for k, v in self.mon.settings.get().items() if k != "backups"}}  # not its own passphrase
 
     def restore(self, b):
-        if b.get("app") != "SUTAW-Gre" or b.get("format") != 1 or not isinstance(b.get("tunnels"), dict):
-            raise ValueError("این فایل پشتیبان SUTAW-Gre نیست")
-        if b.get("role") != load_global()["role"]:
-            raise ValueError("این پشتیبان برای سرور ایران است، نه خارج" if b.get("role") == "iran" else "این پشتیبان برای سرور خارج است، نه ایران")
+        check_backup(b)
+        self.backups.make("before-restore")
         with tempfile.TemporaryDirectory() as d:
             os.mkdir(os.path.join(d, "tunnels"))
             for tid, conf in b["tunnels"].items():
-                if not re.fullmatch(r"[1-9][0-9]{0,2}", str(tid)) or not isinstance(conf, dict):
-                    raise ValueError("فایل پشتیبان خراب است")
-                lines = []
-                for k, v in conf.items():
-                    if not re.fullmatch(r"[A-Z_]{1,20}", str(k)) or re.search(r"['\x00-\x1f]", str(v)):
-                        raise ValueError("فایل پشتیبان خراب است")
-                    lines.append(f"{k}='{v}'\n")
                 with open(os.path.join(d, "tunnels", f"{tid}.conf"), "w") as f:
-                    f.writelines(lines)
+                    f.writelines(f"{k}='{v}'\n" for k, v in conf.items())
             rc, _, msg = self.cli("restore-dir", d)
         if rc != 0:
             raise ValueError(last_error(msg))
         st = b.get("settings")
         if isinstance(st, dict) and isinstance(st.get("telegram", {}), dict) and isinstance(st.get("tunnels", {}), dict):
-            self.mon.settings.update(lambda s: (s.clear(), s.update(telegram=st.get("telegram", {}), tunnels=st.get("tunnels", {}))))
+            new = {"telegram": st.get("telegram", {}), "tunnels": st.get("tunnels", {})}
+            try:
+                if isinstance(st.get("alerts"), dict):
+                    new["alerts"] = clean_rules(st["alerts"])
+                if isinstance(st.get("channels"), list):
+                    new["channels"] = [clean_channel(c) for c in st["channels"][:20]]
+            except (ValueError, TypeError, AttributeError):
+                new.pop("channels", None)
+            self.mon.settings.update(lambda s: s.update(new))
         self.mon.store.event(None, "restore", "info", "تنظیمات از فایل پشتیبان برگردانده شد", f"{len(b['tunnels'])} تانل")
 
 
@@ -286,11 +305,26 @@ def run_panel():
         server_version = "SUTAW"
         sys_version = ""
         timeout = 30
+        raw = None
 
         def log_message(self, fmt, *args):
             pass
 
+        who, v1, action, idem = None, False, None, None
+
         def send_json(self, code, obj, extra=None):
+            if self.raw is None and 0 < int(self.headers.get("Content-Length") or 0) <= 65536:
+                # Refused before the body was read: closing now would reset the connection and hide the answer.
+                self.rfile.read(int(self.headers["Content-Length"]))
+            if self.action and self.who:
+                panel.mon.store.add_audit(self.who["name"], self.client_address[0], self.action, code)
+                self.action = None
+            if self.v1 and code >= 400:
+                obj = {"error": {"code": ERROR_CODES.get(code, "error"), "message": str(obj.get("error") or "")}}
+            if self.idem:
+                with panel.lock:
+                    panel.replies[self.idem] = (time.time(), code, json.loads(json.dumps(obj))) if code < 500 else None
+                self.idem = None
             body = json.dumps(obj).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -337,20 +371,62 @@ def run_panel():
                     return v
             return None
 
-        def authed(self, mutating=False):
-            if not panel.valid_session(self.session()):
-                self.send_json(401, {"ok": False, "error": "auth"})
-                return False
-            if mutating and self.headers.get("X-SUTAW") != "1":
-                self.send_json(403, {"ok": False, "error": "csrf"})
-                return False
+        def authorize(self, method, r):
+            """Session or API token, then the role this request needs. Sends the refusal itself."""
+            ip, bearer = self.client_address[0], self.headers.get("Authorization") or ""
+            if bearer.startswith("Bearer "):
+                if panel.access.limited("token:" + ip, 30):
+                    return self.send_json(429, {"ok": False, "error": "too many attempts"})
+                who = panel.access.token(bearer[7:].strip())
+                if not who:
+                    panel.access.failed("token:" + ip)
+                    return self.send_json(401, {"ok": False, "error": "invalid or expired token"})
+                now = time.time()
+                with panel.lock:
+                    calls = panel.calls.setdefault(who["key"], deque())
+                    while calls and now - calls[0] > 60:
+                        calls.popleft()
+                    calls.append(now)
+                    if len(calls) > TOKEN_RATE:
+                        calls.pop()
+                        return self.send_json(429, {"ok": False, "error": f"more than {TOKEN_RATE} requests per minute"}, {"Retry-After": "10"})
+            else:
+                who = panel.access.session(self.session())
+                if not who:
+                    return self.send_json(401, {"ok": False, "error": "auth"})
+                if method != "GET" and self.headers.get("X-SUTAW") != "1":
+                    return self.send_json(403, {"ok": False, "error": "csrf"})
+            self.who = who
+            if method != "GET":
+                self.action = f"{method} {r[5:]}"
+            if who["via"] == "token" and re.match(r"/api/(me|account|users|tokens|logout)(/|$)", r):
+                return self.send_json(403, {"ok": False, "error": "accounts cannot be managed with a token"})
+            if not allows(who["role"], needed_role(method, r)):
+                return self.send_json(403, {"ok": False, "error": "forbidden"})
+            key = self.headers.get("Idempotency-Key", "")
+            if method == "POST" and key:
+                if not re.fullmatch(r"[\w-]{8,80}", key):
+                    return self.send_json(400, {"ok": False, "error": "Idempotency-Key must be 8-80 letters, digits, - or _"})
+                k, now = (who["name"], r, key), time.time()
+                with panel.lock:
+                    panel.replies = {a: b for a, b in panel.replies.items() if b and now - b[0] < 86400}
+                    old = panel.replies.get(k)
+                    if not old:
+                        panel.replies[k] = (now, 409, {"ok": False, "error": "the first request with this key is still running"})
+                if old:
+                    return self.send_json(old[1], old[2], {"Idempotent-Replay": "true"})
+                self.idem = k
             return True
 
         def route(self):
+            self.who, self.v1, self.action, self.idem = None, False, None, None
             path = self.path.split("?", 1)[0]
             if not path.startswith(panel.base):
                 return None
-            return "/" + path[len(panel.base):]
+            r = "/" + path[len(panel.base):]
+            if r.startswith("/api/v1/"):
+                self.v1, r = True, "/api/" + r[8:]
+            return r
 
         def do_GET(self):
             r = self.route()
@@ -364,12 +440,42 @@ def run_panel():
             if r == "/" or r[1:] in ASSETS:
                 return self.send_static(r[1:] or "index.html")
             if r == "/api/session":
-                return self.send_json(200, {"ok": panel.valid_session(self.session())})
-            if not self.authed():
+                return self.send_json(200, {"ok": bool(panel.access.session(self.session()))})
+            if not self.authorize("GET", r):
                 return
-            if r == "/api/state":
-                return self.send_json(200, panel.state())
             query = dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
+            try:
+                return self.get(r, query)
+            except ValueError as e:
+                return self.send_json(400, {"ok": False, "error": str(e)})
+
+        def get(self, r, query):
+            role, a = self.who["role"], panel.access
+            if r == "/api/state":
+                return self.send_json(200, panel.state(role))
+            if r == "/api/me":
+                acc = a.account(self.who["name"])
+                return self.send_json(200, {"user": self.who["name"], "role": role, "totp": bool(acc.get("totp")), "codes_left": len(acc.get("codes", [])),
+                                            "sessions": a.list_sessions(self.who["name"], role == "owner", self.session())})
+            if r == "/api/users":
+                return self.send_json(200, {"users": a.users()})
+            if r == "/api/tokens":
+                return self.send_json(200, {"tokens": a.tokens()})
+            if r == "/api/cert":
+                return self.send_json(200, panel.web.show())
+            if r == "/api/audit":
+                return self.send_json(200, {"audit": panel.mon.store.audit(300)})
+            if r == "/api/alerts":
+                al = panel.mon.alerts
+                return self.send_json(200, {"rules": al.rules(), "kinds": [{"id": k, "level": v[0], "name": v[1]} for k, v in ALERTS.items()],
+                                            "channels": [dict(show_channel(c), problem=al.bad.get(c["id"])) for c in al.channels()], "telegram_problem": al.bad.get("telegram")})
+            if r == "/api/backups":
+                return self.send_json(200, panel.backups.show())
+            m = re.fullmatch(r"/api/backups/([\w.-]+)", r)
+            if m:
+                return self.send_bytes(panel.backups.read(m.group(1)), "application/json", {"Content-Disposition": f'attachment; filename="{m.group(1)}"'})
+            if r in ("/api/tunnels", "/api/nodes", "/api/server", "/api/health", "/api/metrics", "/api/openapi.json") or re.fullmatch(r"/api/tunnels/\d+", r):
+                return self.api_get(r, query)
             m = re.fullmatch(r"/api/tunnels/(\d+)/test", r)
             if m:
                 return self.send_json(200, panel.test_status(int(m.group(1))))
@@ -382,18 +488,59 @@ def run_panel():
             if m:
                 tid = int(m.group(1))
                 policy = query.get("policy") if query.get("policy") in POLICIES else panel.mon.settings.tunnel(tid)["policy"]
-                job, past = panel.mon.benches.get(tid), panel.mon.store.benches(tid)
-                job = dict(job, results=[dict(x) for x in job["results"]]) if job else None
-                for run in past + ([job] if job else []):
-                    rank(run["results"], policy)
-                return self.send_json(200, {"job": job, "history": past, "policy": policy})
+                job, past, latest = panel.mon.benches.get(tid), panel.mon.store.benches(tid), {r["type"]: r for r in panel.mon.store.measured(tid)}
+                job = dict(job, results=[dict(x, t=job["at"]) for x in job["results"]], types=list(job["types"])) if job else None
+                if job:
+                    latest.update({r["type"]: r for r in job["results"]} if job["state"] == "running" else {})
+                latest = [dict(r) for r in latest.values()]
+                for results in [latest] + [run["results"] for run in past]:
+                    rank(results, policy)
+                return self.send_json(200, {"job": job, "latest": latest, "history": past, "policy": policy})
             if r == "/api/protocols":
                 return self.send_json(200, {"protocols": list(PROTOCOLS.values())})
             if r == "/api/events":
-                return self.send_json(200, {"events": panel.mon.store.events(300)})
+                ev = panel.mon.store.events(2000 if self.v1 else 300)
+                if not self.v1:
+                    return self.send_json(200, {"events": ev})
+                ev = [e for e in ev if all(str(e[k]) == query[q] for q, k in (("kind", "kind"), ("level", "level"), ("tunnel", "tid")) if q in query)]
+                return self.send_json(200, page(ev, query, ("id", "t", "name", "kind", "level")))
             if r == "/api/backup":
                 return self.send_json(200, panel.backup(), {"Content-Disposition": f'attachment; filename="sutaw-backup-{time.strftime("%Y%m%d-%H%M")}.json"'})
-            self.send_error(404)
+            self.send_json(404, {"ok": False, "error": "not found"})
+
+        def api_get(self, r, query):
+            st = panel.state("viewer")
+            sv = st["server"]
+            slim = [{k: v for k, v in t.items() if k not in ("rtt_hist", "rx_hist", "tx_hist", "strip", "join", "op", "busy")} |
+                    {"rx_rate": (t["rx_hist"] or [None])[-1], "tx_rate": (t["tx_hist"] or [None])[-1]} for t in st["tunnels"]]
+            if r == "/api/health":
+                down = [t["id"] for t in slim if t["status"] in ("down", "no-reply")]
+                return self.send_json(200, {"status": "degraded" if down or sv.get("service") != "active" else "ok", "service": sv.get("service"), "tunnels_down": down, "version": HELPER_VERSION})
+            if r == "/api/server":
+                return self.send_json(200, sv)
+            if r == "/api/nodes":
+                nodes = [{"id": t["id"], "name": t["name"], "ip": t["peer"], "connected": t["link"]["up"], "version": t["link"]["version"], "system": t["link"]["sys"]} for t in slim]
+                return self.send_json(200, page(nodes, query, ("id", "name", "ip", "version")))
+            if r == "/api/metrics":
+                return self.send_bytes(prometheus(slim, sv).encode(), "text/plain; version=0.0.4; charset=utf-8")
+            if r == "/api/openapi.json":
+                return self.send_json(200, openapi(panel.base))
+            if r == "/api/tunnels":
+                slim = [t for t in slim if all(t[k] == query[k] for k in ("status", "type") if k in query) and query.get("q", "").lower() in f"{t['name']} {t['peer']} {t['ports']}".lower()]
+                return self.send_json(200, page(slim, query, ("id", "name", "status", "type", "rtt", "loss")))
+            t = next((t for t in slim if t["id"] == int(r.rsplit("/", 1)[1])), None)
+            return self.send_json(200, t) if t else self.send_json(404, {"ok": False, "error": "unknown tunnel"})
+
+        def send_bytes(self, data, ctype, extra=None):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.common_headers()
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self):
             ip = self.client_address[0]
@@ -411,24 +558,27 @@ def run_panel():
                 if r is None:
                     return self.send_error(404)
                 if r == "/api/login":
-                    if panel.rate_limited(ip):
-                        return self.send_json(429, {"ok": False, "error": "too many attempts, wait 5 minutes"})
-                    b = self.body()
-                    if panel.check_password(str(b.get("user", "")), str(b.get("password", ""))):
-                        tok = panel.new_session()
-                        return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict; Max-Age=43200"})
-                    panel.note_fail(ip)
-                    return self.send_json(403, {"ok": False, "error": "wrong username or password"})
-                if not self.authed(mutating=True):
+                    code, answer, name = panel.login(ip, self.body())
+                    if not name:
+                        return self.send_json(code, answer)
+                    tok = panel.access.new_session(name, ip, self.headers.get("User-Agent", ""))
+                    panel.mon.store.add_audit(name, ip, "POST login", 200)
+                    return self.send_json(200, answer, {"Set-Cookie": f"sutaw_s={tok}; Path={panel.base}; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_HOURS * 3600}"})
+                if not self.authorize("POST", r):
                     return
                 if r == "/api/logout":
-                    with panel.lock:
-                        panel.sessions.pop(self.session() or "", None)
+                    with panel.access.lock:
+                        panel.access.sessions.pop(self.session() or "", None)
                     return self.send_json(200, {"ok": True}, {"Set-Cookie": f"sutaw_s=; Path={panel.base}; Max-Age=0"})
                 if r == "/api/restore":
-                    panel.restore(self.body(1 << 20))
+                    b = self.body(2 << 20)
+                    panel.restore(self.backup_of(b))
                     return self.send_json(200, {"ok": True})
+                if r == "/api/backups/preview":
+                    return self.send_json(200, panel.backups.preview(self.backup_of(self.body(2 << 20))))
                 b = self.body()
+                if self.manage(r, b, ip):
+                    return
                 ttype = b.get("type", "gre")
                 if ttype not in TYPES:
                     raise ValueError("invalid tunnel type")
@@ -462,15 +612,6 @@ def run_panel():
                     if not panel.mon.telegram("✅ پیام آزمایشی پنل SUTAW-Gre", wait=True):
                         raise ValueError("پیام ارسال نشد. تلگرام از این سرور باز نیست و هیچ سرور خارجی هم به پنل وصل نیست.")
                     return self.send_json(200, {"ok": True})
-                if r == "/api/account":
-                    user, new = str(b.get("user", "")).strip(), str(b.get("new", ""))
-                    if panel.rate_limited(ip) or not panel.check_password(panel.user, str(b.get("current", ""))):
-                        panel.note_fail(ip)
-                        raise ValueError("رمز فعلی درست نیست")
-                    if not re.fullmatch(r"[A-Za-z0-9_.@-]{3,32}", user) or len(new) < 8:
-                        raise ValueError("نام کاربری ۳ تا ۳۲ حرف انگلیسی و رمز جدید حداقل ۸ حرف باشد")
-                    panel.save_account(user, new)
-                    return self.send_json(200, {"ok": True})
                 if r == "/api/update/check":
                     if not panel.mon.check_update():
                         raise ValueError("گیت‌هاب از این سرور در دسترس نیست")
@@ -481,11 +622,106 @@ def run_panel():
                 if r == "/api/service/restart":
                     rc, _, msg = panel.cli("restart")
                     return self.send_json(200 if rc == 0 else 500, {"ok": rc == 0, "error": last_error(msg)})
-                self.send_error(404)
+                self.send_json(404, {"ok": False, "error": "not found"})
             except (ValueError, KeyError, RuntimeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e)})
             except subprocess.TimeoutExpired:
                 self.send_json(504, {"ok": False, "error": "operation timed out"})
+
+        @staticmethod
+        def backup_of(b):
+            """A backup from an uploaded file ({file, passphrase} or the bare file) or one kept on this server ({name, passphrase})."""
+            if b.get("app"):
+                return b
+            pw = str(b.get("passphrase", ""))
+            if b.get("name"):
+                obj = json.loads(panel.backups.read(str(b["name"])))
+                return unseal(obj, pw or panel.backups.config()["passphrase"])
+            obj = unseal(b.get("file"), pw)
+            if not isinstance(obj, dict):
+                raise ValueError("فایل پشتیبان خراب است")
+            return obj
+
+        def manage(self, r, b, ip):
+            """Accounts, tokens, alerts and backups. True when the request was answered."""
+            a, mon, me = panel.access, panel.mon, self.who["name"]
+
+            def own_password():
+                if a.limited(ip) or not a.check(me, str(b.get("current", ""))[:256]):
+                    a.failed(ip)
+                    raise ValueError("رمز فعلی درست نیست")
+            out = {"ok": True}
+            if r == "/api/account":
+                own_password()
+                user, new = str(b.get("user", "")).strip() or me, str(b.get("new", ""))
+                if user != me and (me != a.owner or not re.fullmatch(r"[A-Za-z0-9_.@-]{3,32}", user) or a.account(user)):
+                    raise ValueError("نام کاربری درست یا آزاد نیست")
+                check_strength(new)
+                panel.set_password(me, new, user)
+                a.end_sessions(me)
+                if me == a.owner or user == a.owner:
+                    try:
+                        os.unlink(os.path.join(STATE, "panel-first-password"))
+                    except OSError:
+                        pass
+            elif r == "/api/me/totp/start":
+                own_password()
+                out.update(a.start_totp(me))
+            elif r == "/api/me/totp/confirm":
+                out["codes"] = a.finish_totp(me, b.get("code", ""))
+                a.end_sessions(me, keep=self.session())
+            elif r == "/api/me/totp/stop":
+                own_password()
+                a.stop_totp(me)
+            elif r == "/api/users":
+                a.add_user(str(b.get("name", "")).strip(), b.get("role"), str(b.get("password", "")))
+            elif re.fullmatch(r"/api/users/[\w.@-]{3,32}", r):
+                a.change_user(r.rsplit("/", 1)[1], b.get("role"), str(b.get("password") or "") or None, bool(b.get("reset_totp")))
+            elif r == "/api/tokens":
+                out["token"] = a.add_token(me, b.get("name", ""), b.get("role"), int(b.get("days") or 0))
+            elif r == "/api/alerts":
+                rules = clean_rules(b)
+                mon.settings.update(lambda s: s.update(alerts=rules))
+            elif r == "/api/alerts/channels" or re.fullmatch(r"/api/alerts/channels/[0-9a-f]{8}", r):
+                cid = r.rsplit("/", 1)[1]
+                old = next((c for c in mon.alerts.channels() if c["id"] == cid), None)
+                if cid != "channels" and not old:
+                    raise ValueError("این کانال پیدا نشد")
+                ch = clean_channel(b, old)
+                if not old and len(mon.alerts.channels()) >= 20:
+                    raise ValueError("حداکثر ۲۰ کانال")
+                mon.settings.update(lambda s: s.update(channels=[ch if c["id"] == ch["id"] else c for c in s.get("channels", [])] + ([] if old else [ch])))
+                mon.alerts.bad.pop(ch["id"], None)
+                out["id"] = ch["id"]
+            elif re.fullmatch(r"/api/alerts/channels/[0-9a-f]{8}/test", r):
+                ch = next((c for c in mon.alerts.channels() if c["id"] == r.split("/")[4]), None)
+                if not ch:
+                    raise ValueError("این کانال پیدا نشد")
+                try:
+                    deliver(ch, {"kind": "test", "level": "info", "title": "پیام آزمایشی SUTAW Tunnel", "text": "اگر این را می‌بینید، این کانال کار می‌کند.", "tunnel": None,
+                                 "time": int(time.time()), "server": mon.settings.get()["telegram"].get("label") or socket.gethostname()})
+                except OSError as e:
+                    raise ValueError(f"ارسال نشد: {e}") from None
+                mon.alerts.bad.pop(ch["id"], None)
+            elif r == "/api/backups":
+                out.update(panel.backups.make("manual"))
+                out["ok"] = True
+            elif r == "/api/cert/issue":
+                panel.web.start(str(b.get("name", ""))[:253])
+            elif r == "/api/cert/custom":
+                chain = str(b.get("cert", "")).strip().encode() + b"\n"
+                names = re.findall(r"(?:DNS|IP Address):([^,\s]+)", openssl("x509", "-noout", "-ext", "subjectAltName", data=chain).decode())
+                if not names:
+                    raise ValueError("گواهی نام دامنه یا آی‌پی ندارد")
+                panel.web.install(chain, str(b.get("key", "")).strip().encode() + b"\n", names[0], "custom")
+            elif r == "/api/cert/remove":
+                panel.web.remove()
+            elif r == "/api/backups/config":
+                panel.backups.save_config(b)
+            else:
+                return False
+            self.send_json(200, out)
+            return True
 
         def node_poll(self):
             b = self.body()
@@ -554,7 +790,7 @@ def run_panel():
                 mon.node_call(t, "update")
                 rc, msg = 0, ""
             else:
-                return self.send_error(404)
+                return self.send_json(404, {"ok": False, "error": "not found"})
             self.send_json(200 if rc == 0 else 400, {"ok": rc == 0, "error": last_error(msg)})
 
         def save_telegram(self, b):
@@ -576,8 +812,34 @@ def run_panel():
             r = self.route()
             if r is None:
                 return self.send_error(404)
-            if not self.authed(mutating=True):
+            if not self.authorize("DELETE", r):
                 return
+            try:
+                self.delete(r)
+            except (ValueError, RuntimeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            except subprocess.TimeoutExpired:
+                self.send_json(504, {"ok": False, "error": "operation timed out"})
+
+        def delete(self, r):
+            a, me, last = panel.access, self.who["name"], r.rsplit("/", 1)[1]
+            if re.fullmatch(r"/api/me/sessions/[0-9a-f]{12}", r):
+                a.end_sessions(me, sid=last, everyone=self.who["role"] == "owner")
+                return self.send_json(200, {"ok": True})
+            if r == "/api/me/sessions":
+                a.end_sessions(me, keep=self.session())
+                return self.send_json(200, {"ok": True})
+            if re.fullmatch(r"/api/users/[\w.@-]{3,32}", r):
+                a.delete_user(last)
+                return self.send_json(200, {"ok": True})
+            if re.fullmatch(r"/api/tokens/[0-9a-f]{12}", r):
+                return self.send_json(200, {"ok": True}) if a.delete_token(last) else self.send_json(404, {"ok": False, "error": "unknown token"})
+            if re.fullmatch(r"/api/backups/[\w.-]+", r):
+                panel.backups.delete(last)
+                return self.send_json(200, {"ok": True})
+            if re.fullmatch(r"/api/alerts/channels/[0-9a-f]{8}", r):
+                panel.mon.settings.update(lambda s: s.update(channels=[c for c in s.get("channels", []) if c["id"] != last]))
+                return self.send_json(200, {"ok": True})
             m = re.fullmatch(r"/api/tunnels/(\d+)", r)
             if m:
                 t = get_tunnel(int(m.group(1)))
@@ -600,7 +862,7 @@ def run_panel():
                 inv = {k: v for k, v in inv.items() if not k.startswith(m.group(1))}
                 panel.save_invites(inv)
                 return self.send_json(200, {"ok": True})
-            self.send_error(404)
+            self.send_json(404, {"ok": False, "error": "not found"})
 
         def redeem(self, ip):
             if panel.rate_limited(ip):
@@ -676,7 +938,7 @@ def run_panel():
         def finish_request(self, request, client_address):
             request.settimeout(15)
             try:
-                tls = ctx.wrap_socket(request, server_side=True)
+                tls = ((peek_hello(request) and panel.web.context()) or ctx).wrap_socket(request, server_side=True)
             except (OSError, ssl.SSLError):
                 return
             try:

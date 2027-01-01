@@ -4,7 +4,7 @@ const Home = {
   build(root) {
     for (const k of ["figs", "inv", "warn"]) this[k] = h("div." + (k === "figs" ? "figures" : "stack"));
     this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card"); this.topo = h("div.mini-topo");
-    add(root, [pageHead("داشبورد", h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
+    add(root, [pageHead("داشبورد", can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
       h("div.cols.wide-left", null, h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart), h("section.card", null, h("div.card-head", null, h("h2", null, "توپولوژی"), h("a.link", { href: "#/topology" }, "نمای کامل")), this.topo)),
       h("div.cols.wide-left", null, this.top, this.ev)]);
     this.next = 0;
@@ -30,7 +30,7 @@ const Home = {
     const order = ts.slice().sort((a, b) => (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 6);
     slot(this.top, order.map((t) => [t.id, t.name, look(t), t.type, t.rtt, last(t.rx_hist), last(t.tx_hist), t.health.score]), () => [h("div.card-head", null, h("h2", null, "تانل‌ها"), h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها")),
       order.length ? h("div.rows", null, order.map((t) => h("a.row", { href: "#/t/" + t.id }, ring(t.health.score), h("div.row-main", null, h("b", null, tname(t)), h("span", null, stateTag(t), protoTag(t.type))),
-        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), button("افزودن سرور " + otherSide(), "primary", addModal))]);
+        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), can("admin") && button("افزودن سرور " + otherSide(), "primary", addModal))]);
     slot(this.ev, (S.events || []).slice(0, 6).map((e) => [e.id, e.end, e.title]), () => [h("div.card-head", null, h("h2", null, "آخرین رویدادها"), h("a.link", { href: "#/events" }, "همه")), (S.events || []).length ? eventList(S.events.slice(0, 6), true) : h("div.empty", null, "هنوز رویدادی ثبت نشده است.")]);
   }
 };
@@ -51,8 +51,8 @@ const Tunnels = {
     const mode = h("div.seg.wide-only", { role: "group", "aria-label": "نوع نمایش" }, [["cards", "cards", "کارت"], ["table", "rows", "جدول"]].map(([v, i, l]) => h("button", { type: "button", "aria-label": l, "aria-pressed": String(this.f.view === v), onclick: (e) => {
       this.f.view = v; pref("tview", v); mode.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); redraw(); } }, icon(i))));
     this.bulk = h("div.bulk.hidden"); this.list = h("div.stack"); this.inv = h("div.stack");
-    add(root, [pageHead("تانل‌ها", button("خروجی CSV", "", () => this.export()), h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), h("div.filters", null, q, st, so, mode), this.bulk, this.inv, this.list,
-      h("button.fab.narrow-only", { type: "button", "aria-label": "افزودن سرور", onclick: addModal }, icon("plus"))]);
+    add(root, [pageHead("تانل‌ها", button("خروجی CSV", "", () => this.export()), can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), h("div.filters", null, q, st, so, mode), this.bulk, this.inv, this.list,
+      can("admin") && h("button.fab.narrow-only", { type: "button", "aria-label": "افزودن سرور", onclick: addModal }, icon("plus"))]);
   },
   rows(s) {
     const f = this.f, load = (t) => (last(t.rx_hist) || 0) + (last(t.tx_hist) || 0);
@@ -65,16 +65,16 @@ const Tunnels = {
     const ts = this.rows(s), table = this.f.view === "table" && innerWidth > 860;
     this.drawBulk();
     if (this.list.contains(document.activeElement) && this.list._sig && document.activeElement.type !== "checkbox") return;
-    slot(this.list, [table, [...this.sel], ts.map((t) => [t.id, t.name, look(t), t.type, t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.health.score, t.conns, t.up24, t.op, t.diag, t.month, t.ports, t.backups])], () => {
-      if (!s.tunnels.length) return s.invites.length ? [] : h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"), h("p", null, "دستور اتصال را بسازید و روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود."), button("افزودن سرور", "primary", addModal));
+    slot(this.list, [table, [...this.sel], ts.map((t) => [t.id, t.name, look(t), t.type, t.rtt, t.loss, last(t.rx_hist), last(t.tx_hist), t.health.score, t.conns, t.up24, t.op, t.diag, t.month, t.ports, t.backups, t.test])], () => {
+      if (!s.tunnels.length) return s.invites.length ? [] : h("div.card.empty", null, h("h2", null, "هنوز سروری وصل نشده"), h("p", null, "دستور اتصال را بسازید و روی سرور ", otherSide(), " اجرا کنید؛ تانل همین‌جا ظاهر می‌شود."), can("admin") && button("افزودن سرور", "primary", addModal));
       if (!ts.length) return h("div.card.empty", null, "تانلی با این فیلتر پیدا نشد.");
-      const pick = (t) => h("input", { type: "checkbox", checked: this.sel.has(t.id), "aria-label": "انتخاب " + tname(t), onchange: (e) => { if (e.target.checked) this.sel.add(t.id); else this.sel.delete(t.id); this.drawBulk(); } });
-      if (table) return h("div.card.flush", null, h("div.scroll", null, h("table.grid", null, h("thead", null, h("tr", null, ["", "تانل", "وضعیت", "سلامت", "پروتکل", "تاخیر", "گم شدن", "دریافت", "ارسال", "اتصال", "۲۴ ساعت"].map((x) => h("th", null, x)))),
+      const pick = (t) => can("operator") && h("input", { type: "checkbox", checked: this.sel.has(t.id), "aria-label": "انتخاب " + tname(t), onchange: (e) => { if (e.target.checked) this.sel.add(t.id); else this.sel.delete(t.id); this.drawBulk(); } });
+      if (table) return h("div.card.flush", null, h("div.scroll", null, h("table.grid", null, h("thead", null, h("tr", null, ["", "تانل", "وضعیت", "سلامت", "پروتکل", "تاخیر", "گم شدن", "دریافت", "ارسال", "اتصال", "۲۴ ساعت", "تست"].map((x) => h("th", null, x)))),
         h("tbody", null, ts.map((t) => h("tr", null, h("td", null, pick(t)), h("td", null, h("a", { href: "#/t/" + t.id }, h("b", null, tname(t))), h("div.hint", null, mono(t.peer))), h("td", null, stateTag(t)), h("td", null, ring(t.health.score)), h("td", null, protoTag(t.type)),
-          [ms(t.rtt), t.loss == null ? "—" : t.loss.toFixed(0) + "%", rate(last(t.rx_hist)), rate(last(t.tx_hist)), t.conns == null ? "—" : t.conns, pct(t.up24)].map((v) => h("td.n", null, ltr(v)))))))));
+          [ms(t.rtt), t.loss == null ? "—" : t.loss.toFixed(0) + "%", rate(last(t.rx_hist)), rate(last(t.tx_hist)), t.conns == null ? "—" : t.conns, pct(t.up24)].map((v) => h("td.n", null, ltr(v))), h("td", null, testButton(t))))))));
       return h("div.tgrid", null, ts.map((t) => h("article.card.tun." + look(t), null, h("div.tun-head", null, pick(t), h("a.tun-name", { href: "#/t/" + t.id }, tname(t)), stateTag(t), ring(t.health.score)), route(t),
         h("div.nums", null, metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist))), metric("اتصال‌ها", t.conns == null ? "—" : t.conns), metric("این ماه", t.month ? bytes(t.month.rx + t.month.tx) : "—"), metric("آپتایم ۲۴ ساعت", pct(t.up24))),
-        strip(t.strip), h("div.tun-foot", null, h("span", null, "پورت‌ها: ", t.ports === "all" ? "همه" : mono(t.ports.length > 34 ? t.ports.slice(0, 34) + "…" : t.ports)), h("span", null, t.node_of_other ? "مدیریت از پنل مستر" : t.link.up ? (t.backups.length ? "پشتیبان آماده: " + fa.format(t.backups.length) : "بدون پشتیبان") : "نود به پنل وصل نیست")), problem(t))));
+        strip(t.strip), h("div.tun-foot", null, h("span", null, "پورت‌ها: ", t.ports === "all" ? "همه" : mono(t.ports.length > 34 ? t.ports.slice(0, 34) + "…" : t.ports)), h("span", null, t.node_of_other ? "مدیریت از پنل مستر" : t.link.up ? (t.backups.length ? "پشتیبان آماده: " + fa.format(t.backups.length) : "بدون پشتیبان") : "نود به پنل وصل نیست"), testButton(t)), problem(t))));
     });
   },
   drawBulk() {

@@ -25,6 +25,10 @@ def udp_port(t):
     return 21000 + c + (256 if b == 201 else 0)
 
 
+def newer_version(a, b):
+    return [int(x) for x in re.findall(r"\d+", a)[:3]] > [int(x) for x in re.findall(r"\d+", b)[:3]]
+
+
 def fmt_dur(sec):
     sec = int(sec)
     if sec < 60:
@@ -148,15 +152,15 @@ class Monitor:
         self.server_info = {}
         self.local_types, self.local_installable = None, []
         self.cpu = None
-        self.benches = {}
+        self.benches, self.bench_lock = {}, threading.Lock()
         self.conns = None
         self.latest = {"version": None, "checked": 0}
         self.switch_lock = threading.Lock()
         self.pool = ThreadPoolExecutor(max_workers=16)
-        self.notes = deque()
-        self.note_ev = threading.Event()
+        self.alerts = Alerts(self)
         # Outages left open by a previous run are closed or reopened by what the pings show now.
         self.open_events = {tid: eid for eid, tid in self.store.q("SELECT id,tid FROM events WHERE end IS NULL AND kind='down'")}
+        self.alerts.told.update(("down", tid) for tid in self.open_events)
 
     # --- node access
     def managed(self, t):
@@ -240,7 +244,7 @@ class Monitor:
         if eid:
             start = self.store.q("SELECT t FROM events WHERE id=?", eid)[0][0]
             self.store.run("UPDATE events SET end=? WHERE id=?", int(time.time()), eid)
-            self.notify(f"✅ تانل «{t['name']}» دوباره وصل شد\nمدت قطعی: {fmt_dur(time.time() - start)}\nنوع تانل: {TYPE_NAMES[t['type']]}")
+            self.alerts.add("up", f"تانل «{t['name']}» دوباره وصل شد", f"مدت قطعی: {fmt_dur(time.time() - start)}\nنوع تانل: {TYPE_NAMES[t['type']]}", t)
         elif not was_known and not self.store.q("SELECT 1 FROM minute WHERE tid=? LIMIT 1", t["id"]):
             self.store.event(t, "up", "ok", "تانل برای اولین بار وصل شد", proto_label(t))
 
@@ -320,7 +324,7 @@ class Monitor:
             if eid:
                 self.store.run("UPDATE events SET title=?, detail=? WHERE id=?", d["title"], d["hint"], eid)
             if s.pop("announce", False):
-                self.notify(f"🔴 تانل «{t['name']}» قطع شد\n{d['title']}\n{d['hint']}")
+                self.alerts.add("down", f"تانل «{t['name']}» قطع شد", f"{d['title']}\n{d['hint']}", t)
             if d["code"] == "local_down":
                 self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
             elif d["code"] == "node_iface_down":
@@ -411,10 +415,8 @@ class Monitor:
             # Another kind of packet gets past a filter; the same kind usually does not.
             order.sort(key=lambda x: PROTOCOLS[x]["net"] == PROTOCOLS[t["type"]]["net"] == "gre")
             # A recent comparison on this very path says more than the general order.
-            last = next(iter(self.store.benches(t["id"])), None)
-            if last and time.time() - last["t"] < 14 * 86400:
-                best = [r["type"] for r in rank(last["results"], cfg["policy"])]
-                order = [x for x in best if x in order] + [x for x in order if x not in best]
+            best = [r["type"] for r in rank(self.store.measured(t["id"]), cfg["policy"])]
+            order = [x for x in best if x in order] + [x for x in order if x not in best]
             if cfg["policy"] == "secure":
                 order = [x for x in order if PROTOCOLS[x]["enc"]]
         return [x for x in order if x != t["type"] and x in ready]
@@ -430,7 +432,7 @@ class Monitor:
         if self.apply_type(t, ttype, port):
             self.set_op(tid, kind, f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
             self.store.event(t, kind, "ok", f"نوع تانل خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد", why)
-            self.notify(f"🔁 نوع تانل «{t['name']}» خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد.\n{why}")
+            self.alerts.add(kind, f"نوع تانل «{t['name']}» خودکار از {old} به {TYPE_NAMES[ttype]} عوض شد", why, t)
             return True
         self.apply_type(t, t["type"], t["udp_port"], wait=5)
         return False
@@ -577,31 +579,43 @@ class Monitor:
         tid, s = t["id"], self.st(t["id"])
         if not self.links.fresh(tid):
             raise ValueError("برای مقایسه، سرور مقابل باید به پنل وصل باشد؛ دستور اتصال را یک بار روی آن اجرا کنید")
-        if s["busy"] or (self.benches.get(tid) or {}).get("state") == "running":
-            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
-        job = self.benches[tid] = {"state": "running", "now": None, "stage": "install", "types": types, "results": [], "at": int(time.time()), "stop": False}
+        with self.bench_lock:
+            job = self.benches.get(tid)
+            if job and job["state"] == "running" and not job["stop"]:
+                # Another type was picked while one is being measured: it waits for its turn.
+                job["types"].extend(x for x in types if x not in job["types"][len(job["results"]):])
+                return job
+            if s["busy"] or (job and job["state"] == "running"):
+                raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+            job = self.benches[tid] = {"state": "running", "now": None, "stage": "install", "types": list(types), "results": [], "at": int(time.time()), "stop": False}
+
+        def following():
+            with self.bench_lock:
+                if job["stop"] or s["up"] is False:
+                    job["error"] = "متوقف شد" if job["stop"] else "تانل اصلی وسط آزمایش قطع شد"
+                elif len(job["results"]) < len(job["types"]):
+                    return job["types"][len(job["results"])]
+                job.update(state="done", now=None)
 
         def go():
             try:
-                errors = self.prepare(t, types)
-                for x in types:
-                    if job["stop"] or s["up"] is False:
-                        job["error"] = "متوقف شد" if job["stop"] else "تانل اصلی وسط آزمایش قطع شد"
-                        break
-                    job.update(now=x, stage="test")
+                while (x := following()):
+                    job.update(now=x, stage="install")
                     empty = {"type": x, "ok": False, "rtt": None, "jitter": None, "loss": None, "down": None, "up": None, "setup": None, "cpu": None}
-                    if x in errors:
-                        job["results"].append(dict(empty, error=errors[x]))
-                    elif not self.can_probe(t, x):
-                        job["results"].append(dict(empty, error="کنار تانل IPIP فعلی قابل آزمایش نیست"))
+                    if not self.can_probe(t, x):
+                        r = dict(empty, error="کنار تانل IPIP فعلی قابل آزمایش نیست")
                     else:
-                        job["results"].append(self.probe(t, x, secs))
-                if any(r["ok"] for r in job["results"]):
-                    self.store.add_bench(tid, job["results"])
+                        error = self.prepare(t, [x]).get(x)
+                        job["stage"] = "test"
+                        r = dict(empty, error=error) if error else self.probe(t, x, secs)
+                    job["results"].append(r)
             except Exception as e:
                 job["error"] = str(e)
             finally:
-                job.update(state="done", now=None)
+                with self.bench_lock:
+                    job.update(state="done", now=None)
+                if job["results"]:
+                    self.store.add_bench(tid, job["results"])
         self.background("bench", t, go)
         return job
 
@@ -736,7 +750,7 @@ class Monitor:
             self.settings.set_tunnel(t["id"], quota_told=[month, level])
             title = f"{level}٪ سقف ترافیک ماهانه مصرف شد"
             self.store.event(t, "quota", "bad" if level == 100 else "warn", title, f"سقف: {cfg['quota_gb']:g} GB")
-            self.notify(f"📊 تانل «{t['name']}»: {title} (سقف {cfg['quota_gb']:g} GB)")
+            self.alerts.add("quota", f"تانل «{t['name']}»: {title}", f"سقف: {cfg['quota_gb']:g} GB", t, key=level)
         if level == 100 and cfg["quota_action"] == "pause" and t["enabled"]:
             self.settings.set_tunnel(t["id"], quota_paused=month)
             self.panel.cli("tunnel-enable", str(t["id"]), "no")
@@ -767,7 +781,7 @@ class Monitor:
             if old["up"] and old["bad"] >= 4:
                 old["up"] = False
                 self.store.event(t, "service", "warn", f"سرویس پورت {x['foreign']} روی سرور خارج بالا نیست", "تانل را جدا بررسی کنید؛ خود برنامه (مثلاً xray) گوش نمی‌دهد.")
-                self.notify(f"⚠️ تانل «{t['name']}»: سرویس پورت {x['foreign']} روی سرور خارج متوقف شده است.")
+                self.alerts.add("service", f"تانل «{t['name']}»: سرویس پورت {x['foreign']} روی سرور خارج متوقف شده است", "", t, key=x["foreign"])
             elif not old["up"] and x["up"]:
                 old["up"] = True
                 self.store.event(t, "service", "ok", f"سرویس پورت {x['foreign']} دوباره بالا آمد")
@@ -807,27 +821,9 @@ class Monitor:
                             raise ValueError(str(e)) from None
         return False
 
-    def notify(self, text):
-        self.notes.append([text, 0])
-        self.note_ev.set()
-
-    def notifier(self):
-        while True:
-            self.note_ev.wait(30)
-            self.note_ev.clear()
-            for note in list(self.notes):
-                try:
-                    done = self.telegram(note[0]) or not self.settings.get()["telegram"].get("enabled")
-                except Exception as e:
-                    print("telegram:", e, file=sys.stderr)
-                    done = True
-                note[1] += 1
-                if done or note[1] > 20:
-                    self.notes.remove(note)
-
     # --- main loops
     def run(self):
-        threading.Thread(target=self.notifier, daemon=True).start()
+        threading.Thread(target=self.alerts.loop, daemon=True).start()
         threading.Thread(target=self.slow_loop, daemon=True).start()
         while True:
             start = time.time()
@@ -886,6 +882,15 @@ class Monitor:
                         self.adopt(t)
                 if tick % 60 == 0:
                     self.store.prune(now)
+                self.alerts.check([t for t in load_tunnels() if t["enabled"]], self.server_info)
+                self.panel.backups.tick()
+                self.pool.submit(self.panel.web.tick, lambda title, text="": self.alerts.add("cert", title, text))
+                if tick % 240 == 1 and subprocess.run(["openssl", "x509", "-in", self.panel.cert, "-noout", "-checkend", str(21 * 86400)], capture_output=True).returncode == 1:
+                    self.alerts.add("cert", "گواهی پنل کمتر از ۲۱ روز دیگر منقضی می‌شود")
+                v = self.latest["version"]
+                if v and v != self.settings.get().get("told_version") and newer_version(v, HELPER_VERSION):
+                    self.settings.update(lambda s: s.update(told_version=v))
+                    self.alerts.add("update", f"نسخه‌ی {v} آماده است", "از تنظیمات پنل آپدیت کنید.")
                 if now - self.latest["checked"] > 6 * 3600:
                     self.pool.submit(self.check_update)  # may hang on a filtered network
             except Exception as e:

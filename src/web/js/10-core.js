@@ -38,6 +38,7 @@ function slot(node, data, build) {
 }
 
 const errors = [
+  [/^forbidden$/, () => "سطح دسترسی شما برای این کار کافی نیست"],
   [/overlaps between tunnel/, (m) => "پورت با تانل دیگری تداخل دارد: " + m],
   [/is reserved \(SSH/, (m) => "این پورت برای SSH، پنل یا استثناها رزرو است: " + m],
   [/already exists/, () => "برای این آی‌پی از قبل تانل وجود دارد"],

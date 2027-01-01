@@ -61,7 +61,7 @@ menu() {
    2) Install Foreign server (mother panel / join)
   ${B}Web panel${N}
    3) Show panel address, user and password
-   4) Reset panel password
+   4) Reset panel password            18) Remove the browser certificate warning
   ${B}Tunnels${N}
    5) List tunnels / join commands
    6) Add Foreign server (Iran only)
@@ -81,6 +81,7 @@ EOF
         1) setup_iran;; 2) setup_foreign;;
         3) if [[ -f $PANEL_CONF ]]; then panel_info; else panel_install; fi;;
         4) panel_passwd;;
+        18) SUTAW_QUIET=1 load_config; ask p 'Domain that points to this server (empty: use the IP)' ''; panel_cert "$p";;
         5) root; SUTAW_QUIET=1 load_config; list_tunnels; [[ $ROLE == iran ]] && show_join_codes;;
         6) tunnel_add;; 7) tunnel_del;;
         8) SUTAW_QUIET=1 load_config; id=$(pick_tunnel ''); ask p 'New ports (e.g. 2050 2080:443, or all)' ''; tunnel_set_ports "$id" "$p";;
@@ -109,7 +110,7 @@ Usage: sutaw-gre.sh [command]
   tunnels | codes [id]         list tunnels / print join commands
   test [id | <code>]           live test: on Iran prints a code, on Foreign paste it
   status | mtu-test [id]
-  panel-install | panel-info | panel-passwd | panel-remove
+  panel-install | panel-info | panel-passwd | panel-cert [domain] | panel-remove
   start | stop | restart | deps | update | upgrade-local | remove | version
 EOF
 }

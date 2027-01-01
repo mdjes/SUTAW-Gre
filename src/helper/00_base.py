@@ -4,6 +4,8 @@
 HELPER_VERSION = "__VERSION__"
 
 import base64
+import email.message
+import email.utils
 import hashlib
 import hmac
 import ipaddress
@@ -12,6 +14,7 @@ import os
 import re
 import secrets
 import signal
+import smtplib
 import socket
 import sqlite3
 import ssl

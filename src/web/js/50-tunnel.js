@@ -28,10 +28,10 @@ const Tunnel = {
     crumb([["تانل‌ها", "#/tunnels"], [tname(t)]]);
     slot(this.head, [t.name, look(t), t.peer, t.link.hostname, t.enabled, t.managed, t.health.score, t.type], () => h("div.page-head", null,
       h("div.tun-title", null, ring(t.health.score, "big"), h("div", null, h("h1", null, tname(t)), h("div.tun-sub", null, stateTag(t), protoTag(t.type), mono(t.peer), t.link.hostname ? mono(t.link.hostname) : null))),
-      h("div.actions", null, h("a.btn.primary", { href: "#/t/" + t.id + "/diag", onclick: () => { Tunnel.autotest = true; if (this.tab === "diag") this.startTest(); } }, "تست کامل"), t.node_of_other ? null : [
+      h("div.actions", null, can("operator") && h("a.btn.primary", { href: "#/t/" + t.id + "/diag", onclick: () => { Tunnel.autotest = true; if (this.tab === "diag") this.startTest(); } }, "تست کامل"), t.node_of_other || !can("operator") ? null : [
         button(t.enabled ? "توقف" : "فعال کردن", "", (b) => t.enabled ? confirmBox("توقف تانل", "ترافیک پورت‌های این تانل تا فعال کردن دوباره قطع می‌شود.", "توقف تانل", () => api("POST", "tunnels/" + t.id + "/enable", { on: false }))
           : act(b, () => api("POST", "tunnels/" + t.id + "/enable", { on: true }), "تانل فعال شد")),
-        button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/tunnels"; }))])));
+        can("admin") && button("حذف", "danger", () => confirmBox("حذف تانل", "تانل «" + t.name + "» و تاریخچه‌اش حذف می‌شود" + (t.link.up ? "؛ روی سرور مقابل هم پاک می‌شود." : "."), "حذف تانل", async () => { await api("DELETE", "tunnels/" + t.id); location.hash = "#/tunnels"; }))])));
     const p = problem(t);
     slot(this.alert, [t.op, t.status, t.diag, t.link.up], () => p);
     this.alert.classList.toggle("hidden", !p);
@@ -72,12 +72,12 @@ const Tunnel = {
       const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); extra.classList.toggle("hidden", portF.classList.contains("hidden"));
         port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
       sync();
-      if (t.busy) ok.disabled = true;
-      return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "مقایسه‌ی واقعی پروتکل‌ها"))];
+      if (t.busy || !can("operator")) ok.disabled = true;
+      return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
     });
-    if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : this.settings(t));
+    if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : can("admin") ? this.settings(t) : [h("h2", null, "نام و سقف ترافیک"), h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.")]);
     slot(b.mtu, [t.mtu, t.iface_mtu, t.node_of_other, t.status, t.link.version, sv.version], () => [h("h2", null, "اندازه‌ی بسته و نسخه"), h("dl.facts", null, [["MTU فعلی", ltr(t.iface_mtu || "—")], ["تنظیم", t.mtu === "auto" ? "خودکار" : "اندازه‌گیری‌شده"], ["رابط شبکه", mono(t.iface)], ["نسخه‌ی سرور مقابل", ltr(t.link.version || "—")]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
-      t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online", onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
+      t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online" || !can("operator"), onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),
         t.link.up && newer(sv.version, t.link.version) ? button("آپدیت سرور مقابل", "", (x) => act(x, () => api("POST", "tunnels/" + t.id + "/update", {}), "دستور آپدیت فرستاده شد")) : null)]);
   },
   saveSettings(t, change) {
@@ -101,7 +101,7 @@ const Tunnel = {
     slot(this.boxes.ports, [t.ports, t.services, t.node_of_other, t.link.up], () => {
       const map = Object.fromEntries((t.services || []).map((x) => [x.iran, x]));
       const rows = t.ports === "all" ? [["همه‌ی پورت‌ها", "همان پورت", null]] : t.ports.split(" ").map((p) => [p.split(":")[0], p.split(":")[1] || p, map[parseInt(p, 10)]]);
-      return [h("div.card-head", null, h("h2", null, "پورت‌های فوروارد شده"), t.node_of_other ? null : button("ویرایش پورت‌ها", "", () => this.editPorts(t))), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["پورت روی ایران", "پورت روی خارج", "پروتکل", "سرویس مقصد"].map((x) => h("th", null, x)))),
+      return [h("div.card-head", null, h("h2", null, "پورت‌های فوروارد شده"), t.node_of_other || !can("admin") ? null : button("ویرایش پورت‌ها", "", () => this.editPorts(t))), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, ["پورت روی ایران", "پورت روی خارج", "پروتکل", "سرویس مقصد"].map((x) => h("th", null, x)))),
         h("tbody", null, rows.map(([a, b, x]) => h("tr", null, h("td", null, t.ports === "all" ? a : mono(a)), h("td", null, t.ports === "all" ? b : mono(b)), h("td", null, ltr("TCP + UDP")), h("td", null, x ? h("span." + (x.up ? "tag-ok" : "tag-bad"), null, x.up ? "گوش می‌دهد" : "برنامه‌ای گوش نمی‌دهد") : h("span.hint", null, "نامشخص"))))))),
         h("p.hint", null, "پورت SSH، پورت پنل و پورت‌های استثنا هیچ‌وقت فوروارد نمی‌شوند.")];
     });
@@ -126,6 +126,7 @@ const Tunnel = {
   update_failover(t) {
     const b = this.boxes, ready = Object.keys(S.proto).filter((k) => k !== t.type && support(k, t.link)[0] !== "no");
     if (!b.fo.contains(document.activeElement)) slot(b.fo, [t.settings, t.type, t.node_of_other, ready], () => {
+      if (!can("admin")) return h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.");
       if (t.node_of_other) return h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.");
       const c = t.settings, order = c.order.slice(), list = h("ol.order"), fo = h("input", { type: "checkbox", checked: c.failover }), fb = h("input", { type: "checkbox", checked: c.failback });
       const policy = h("select", null, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))), loss = h("input", { type: "number", min: "5", max: "90", dir: "ltr", value: String(c.degrade_loss) }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره");
@@ -148,7 +149,7 @@ const Tunnel = {
     slot(b.plan, [t.type, t.primary, t.backups, t.settings.failover, t.settings.failback, t.link.up], () => [h("h2", null, "وضعیت"), h("dl.facts", null, [["پروتکل فعلی", protoTag(t.type)], ["پروتکل اصلی", protoTag(t.primary)]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
       t.primary !== t.type ? h("p.tag-warn", null, t.settings.failback ? "روی پشتیبان کار می‌کند؛ پروتکل اصلی مرتب آزمایش می‌شود." : "روی پشتیبان کار می‌کند و بازگشت خودکار خاموش است.") : null, h("h3", null, "ترتیب آزمایش در قطعی"),
       !t.link.up ? h("p.tag-warn", null, "سرور مقابل به پنل وصل نیست، پس تغییر خودکار ممکن نیست.") : t.backups.length ? h("ol.order", null, t.backups.map((k, i) => h("li", null, h("i", null, fa.format(i + 1)), protoTag(k)))) : h("p.tag-warn", null, "هیچ پشتیبانی روی هر دو سرور آماده نیست."),
-      h("p.hint", null, "پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با اجرای مقایسه، نیازهایشان نصب می‌شود."), h("a.btn", { href: "#/bench/" + t.id }, "مقایسه و آماده‌سازی")]);
+      h("p.hint", null, "پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با تست هرکدام، نیازهایشان نصب می‌شود."), h("a.btn", { href: "#/bench/" + t.id }, "تست و آماده‌سازی")]);
   },
 
   // --- diagnostics

@@ -9,14 +9,14 @@ function crumb(parts) {
   slot($("crumbs"), parts, () => parts.map(([t, href], i) => [i ? h("i", { "aria-hidden": "true" }, "/") : null, href ? h("a", { href }, t) : h("b", null, t)]));
 }
 function navigate() {
-  const m = /^#\/(?:t\/(\d+)(?:\/(\w+))?|(\w+)(?:\/(\d+))?)?/.exec(location.hash) || [];
+  const m = /^#\/(?:t\/(\d+)(?:\/(\w+))?|(\w+)(?:\/(\w+))?)?/.exec(location.hash) || [];
   const name = m[1] ? "tunnel" : m[3] !== "tunnel" && VIEWS[m[3]] ? m[3] : "home", keep = S.view === "tunnel" && name === "tunnel";
   if (S.view && VIEWS[S.view].destroy) VIEWS[S.view].destroy();
   $("tip").classList.add("hidden");
   S.view = name;
   const root = $("view");
   root.replaceChildren(); root.className = "v-" + name;
-  VIEWS[name].build(root, m[1] ? +m[1] : m[4] ? +m[4] : undefined, m[2] || "");
+  VIEWS[name].build(root, m[1] ? +m[1] : +m[4] || undefined, m[2] || m[4] || "");
   crumb([[VIEWS[name].title]]);
   const cur = name === "tunnel" ? "tunnels" : name;
   document.querySelectorAll("#nav a,#tabs a").forEach((a) => { if (a.dataset.v === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
@@ -44,8 +44,8 @@ $("bell-btn").addEventListener("click", () => {
 function palette() {
   if (!S.state) return;
   const ts = S.state.tunnels, go = (x) => () => { location.hash = x; };
-  const items = [...Object.keys(VIEWS).filter((v) => v !== "tunnel").map((v) => [VIEWS[v].title, "صفحه", go("#/" + (v === "home" ? "" : v))]), ...ts.flatMap((t) => [[tname(t), P(t.type).name + " · " + t.peer, go("#/t/" + t.id)], ["تست کامل " + tname(t), "فرمان", () => { Tunnel.autotest = true; location.hash = "#/t/" + t.id + "/diag"; }], ["مقایسه‌ی پروتکل‌ها روی " + tname(t), "فرمان", go("#/bench/" + t.id)]]),
-    ["افزودن سرور", "فرمان", addModal], ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], ["خروج", "فرمان", logout]];
+  const items = [...Object.keys(VIEWS).filter((v) => v !== "tunnel").map((v) => [VIEWS[v].title, "صفحه", go("#/" + (v === "home" ? "" : v))]), ...ts.flatMap((t) => [[tname(t), P(t.type).name + " · " + t.peer, go("#/t/" + t.id)], ["تست کامل " + tname(t), "فرمان", () => { Tunnel.autotest = true; location.hash = "#/t/" + t.id + "/diag"; }], ["تست پروتکل‌ها روی " + tname(t), "فرمان", go("#/bench/" + t.id)]]),
+    ...(can("admin") ? [["افزودن سرور", "فرمان", addModal]] : []), ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], ["خروج", "فرمان", logout]];
   let at = 0, shown = [];
   const list = h("div.pal", { role: "listbox" }), q = h("input", { type: "search", placeholder: "نام تانل، آی‌پی، صفحه یا فرمان", "aria-label": "جستجو", oninput: () => { at = 0; draw(); }, onkeydown: (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % (shown.length || 1); draw(); }
@@ -84,6 +84,7 @@ function showLogin() {
 }
 async function showApp() {
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  try { S.me = await api("GET", "me"); } catch (e) { if (e.auth) return; }
   try { S.proto = Object.fromEntries((await api("GET", "protocols")).protocols.map((p) => [p.id, p])); } catch (e) { if (e.auth) return; }
   navigate(); await refresh(); loop();
 }
@@ -94,11 +95,15 @@ function toggleTheme() {
 }
 $("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const ask = (on) => { $("lc-box").classList.toggle("hidden", !on); $("lc").required = on; if (!on) $("lc").value = ""; };
   $("login-err").textContent = ""; $("login-btn").disabled = true;
   try {
-    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value }) });
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value, code: $("lc").value.trim() }) });
+    const why = r.ok ? "" : (await r.json().catch(() => ({}))).error;
+    if (why === "otp") { ask(true); $("lc").focus(); $("login-btn").disabled = false; return; }
+    if (why === "otp wrong") { $("lc").value = ""; $("lc").focus(); throw new Error("کد دومرحله‌ای درست نیست یا قبلاً استفاده شده است."); }
     if (!r.ok) throw new Error(r.status === 429 ? "تلاش زیاد بود؛ ۵ دقیقه صبر کنید." : "نام کاربری یا رمز عبور درست نیست.");
-    $("lp").value = ""; await showApp();
+    $("lp").value = ""; ask(false); await showApp();
   } catch (x) { $("login-err").textContent = x instanceof TypeError ? "ارتباط با پنل برقرار نشد." : x.message; }
   $("login-btn").disabled = false;
 });
