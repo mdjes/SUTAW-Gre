@@ -416,9 +416,11 @@ health() {
         load_tunnel "$id"
         [[ $T_ENABLED == yes ]] || continue
         if [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) != up* ]]; then
-            if retry_due "$id" && ( preflight_global && tunnel_preflight && type_supported "$T_TYPE" ) >/dev/null 2>&1; then
+            if retry_due "$id" && ( preflight_global && tunnel_preflight ) >/dev/null 2>&1; then
                 warn "Tunnel $id is not running; starting it again."
-                "$INSTALL_PATH" tunnel-rebuild "$id" || retry_later "$id"
+                # Its program may be missing or, after an update, too old: fetch it first.
+                { type_supported "$T_TYPE" >/dev/null 2>&1 || "$INSTALL_PATH" type-install "$T_TYPE"; } &&
+                    "$INSTALL_PATH" tunnel-rebuild "$id" || retry_later "$id"
             fi
         elif ! tunnel_ok; then
             # A crashing Backhaul process is restarted by systemd; this only covers one that was stopped.

@@ -35,8 +35,8 @@ What "tested" means here: the type connected and carried traffic between two vir
 | Backhaul TCPMUX | `bh-tcpmux` | no | experimental | yes, Backhaul lab |
 | Backhaul WebSocket | `bh-ws` | no | experimental | yes, Backhaul lab |
 | Backhaul WebSocket Mux | `bh-wsmux` | no | experimental | yes, Backhaul lab |
-| Backhaul WebSocket TLS | `bh-wss` | TLS, certificate not checked | experimental | yes, Backhaul lab |
-| Backhaul WebSocket TLS Mux | `bh-wssmux` | TLS, certificate not checked | experimental | yes, Backhaul lab |
+| Backhaul WebSocket TLS | `bh-wss` | TLS, server key pinned | experimental | yes, Backhaul lab |
+| Backhaul WebSocket TLS Mux | `bh-wssmux` | TLS, server key pinned | experimental | yes, Backhaul lab |
 | Backhaul UDP | `bh-udp` | no | experimental | yes, Backhaul lab |
 
 ## Features new in 6.0

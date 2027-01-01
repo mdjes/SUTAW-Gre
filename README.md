@@ -41,7 +41,7 @@ curl -fsSL -o sutaw-gre.sh https://raw.githubusercontent.com/mdjes/SUTAW-Gre/mai
 پیش‌نیازها خودکار نصب می‌شوند. در پایان نصب، **لینک پنل، نام کاربری و رمز** چاپ می‌شود:
 
 ```
-  ✔ SUTAW-Gre 6.2.0 is installed   (foreign server, 1.2.3.4)
+  ✔ SUTAW-Gre 6.3.0 is installed   (foreign server, 1.2.3.4)
   URL:      https://1.2.3.4:51948/2o7blvoiqz/
   User:     admin
   Password: ••••••••••••••••
@@ -155,8 +155,8 @@ sutaw-gre.sh update | upgrade-local | remove
 | `bh-tcpmux` | TCP | ندارد | دارد | آزمایشی |
 | `bh-ws` | TCP | ندارد | ندارد | آزمایشی |
 | `bh-wsmux` | TCP | ندارد | دارد | آزمایشی |
-| `bh-wss` | TCP | TLS، بدون بررسی گواهی | ندارد | آزمایشی |
-| `bh-wssmux` | TCP | TLS، بدون بررسی گواهی | دارد | آزمایشی |
+| `bh-wss` | TCP | TLS، کلید سرور بررسی می‌شود | ندارد | آزمایشی |
+| `bh-wssmux` | TCP | TLS، کلید سرور بررسی می‌شود | دارد | آزمایشی |
 | `bh-udp` | UDP | ندارد | ندارد | آزمایشی |
 
 «آزمایشی» یعنی بین دو سرور مجازی کار کرده (`tests/lab/backhaul.sh`) ولی روی سرورهای واقعی هنوز تأیید نشده است.
@@ -168,6 +168,8 @@ sutaw-gre.sh update | upgrade-local | remove
 | UTCPMUX، UWSMUX، TCPTUN، FAKETCPTUN | پشتیبانی نمی‌شود (فقط در Backhaul Premium، بدون سورس عمومی) |
 | TLS، HTTP/2، QUIC، KCP، SSH | با GOST و به صورت حامل WireGuard: `wg-tls`، `wg-h2`، `wg-quic`، `wg-kcp`، `wg-ssh` |
 | TLS Mux، HTTP/2 Mux، QUIC Mux، SSH Forward و Reverse جداگانه، MPTCP | ساخته نشده |
+
+کلاینت خود Backhaul هیچ گواهی‌ای را بررسی نمی‌کند، برای همین SUTAW آن را با [یک وصله‌ی کوچک](tools/patches/backhaul-tls-pin.patch) می‌سازد: سرور خارج فقط کلیدی را می‌پذیرد که هر دو سرور از توکن تانل می‌سازند. هنگام آپدیت از 6.2 اول ایران و بعد خارج را آپدیت کنید.
 
 تنظیمات Mux و Pool در صفحه‌ی تانل، بخش «پیکربندی»، است. از خط فرمان:
 

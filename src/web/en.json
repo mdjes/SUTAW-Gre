@@ -733,7 +733,7 @@
 "فعال": "Active",
 "فعال کردن": "Enable",
 "فقط TCP": "TCP only",
-"فقط TCP. Backhaul گواهی سرور را بررسی نمی‌کند.": "TCP only. Backhaul does not check the server certificate.",
+"فقط TCP. کلید سرور ایران بررسی می‌شود؛ هر دو سرور را آپدیت کنید (اول ایران).": "TCP only. The Iran server's key is verified; update both servers (Iran first).",
 "فقط TCP. رمزنگاری ندارد.": "TCP only. No encryption.",
 "فقط UDP": "UDP only",
 "فقط UDP. رمزنگاری ندارد.": "UDP only. No encryption.",
