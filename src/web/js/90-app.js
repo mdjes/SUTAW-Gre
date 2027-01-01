@@ -101,21 +101,26 @@ $("login-form").addEventListener("submit", async (e) => {
   const ask = (on) => { $("lc-box").classList.toggle("hidden", !on); $("lc").required = on; if (!on) $("lc").value = ""; };
   $("login-err").textContent = ""; $("login-btn").disabled = true;
   try {
-    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value, code: $("lc").value.trim() }) });
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ user: $("lu").value, password: $("lp").value, code: $("lc").value.trim(), remember: $("lr").checked }) });
     const why = r.ok ? "" : (await r.json().catch(() => ({}))).error;
     if (why === "otp") { ask(true); $("lc").focus(); $("login-btn").disabled = false; return; }
     if (why === "otp wrong") { $("lc").value = ""; $("lc").focus(); throw new Error("کد دومرحله‌ای درست نیست یا قبلاً استفاده شده است."); }
     if (!r.ok) throw new Error(r.status === 429 ? "تلاش زیاد بود؛ ۵ دقیقه صبر کنید." : "نام کاربری یا رمز عبور درست نیست.");
-    $("lp").value = ""; ask(false); await showApp();
+    // Ask the browser to keep the password too. Only some browsers can, and none on a certificate they do not trust.
+    if ($("lr").checked && window.PasswordCredential) navigator.credentials.store(new PasswordCredential({ id: $("lu").value, password: $("lp").value })).catch(() => {});
+    pref("remember", $("lr").checked ? "" : "no");
+    $("lp").value = ""; if ($("lp").type === "text") $("lp-show").click(); ask(false); await showApp();
   } catch (x) { $("login-err").textContent = x instanceof TypeError ? "ارتباط با پنل برقرار نشد." : x.message; }
   $("login-btn").disabled = false;
 });
 $("logout-btn").addEventListener("click", logout);
+$("lp-show").addEventListener("click", (e) => { const on = $("lp").type === "password"; $("lp").type = on ? "text" : "password"; e.currentTarget.textContent = on ? "پنهان" : "نمایش"; e.currentTarget.setAttribute("aria-pressed", String(on)); });
 $("theme-btn").addEventListener("click", toggleTheme);
 $("side-btn").addEventListener("click", () => { const on = $("app").classList.toggle("slim"); pref("slim", on ? "1" : ""); });
 document.documentElement.dataset.theme = pref("theme") === "light" ? "light" : "dark";
 if (pref("slim")) $("app").classList.add("slim");
 S.seen = +(pref("seen") || 0);
+$("lr").checked = pref("remember") !== "no";
 addEventListener("hashchange", () => { if (S.state || S.timer) navigate(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.timer) refresh(); });
 fetch("api/session", { credentials: "same-origin" }).then((r) => r.json()).then((j) => j.ok ? showApp() : showLogin()).catch(showLogin);

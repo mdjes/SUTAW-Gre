@@ -8,7 +8,7 @@ It connects an "Iran" server (where users arrive) to one or more "Foreign" serve
 
 ## What it does
 
-- **32 tunnel types:** kernel tunnels (GRE, GRETAP, IPIP, VXLAN, GENEVE, FOU, GUE), WireGuard, OpenVPN, WireGuard carried by GOST (TLS, WebSocket, HTTP/2, gRPC, QUIC, KCP, SSH, ICMP and others), a DNS tunnel and seven Backhaul transports.
+- **34 tunnel types:** kernel tunnels (GRE, GRETAP, IPIP, VXLAN, GENEVE, FOU, GUE), WireGuard, OpenVPN, WireGuard carried by GOST (TLS, WebSocket, HTTP/2, gRPC, QUIC, KCP, SSH, ICMP and others), a DNS tunnel, seven Backhaul transports, REALITY (Xray) and WireGuard over FakeTCP (udp2raw). The panel gets a trusted certificate on its own and can keep you signed in for 30 days.
 - **Test before you switch:** each type can be tested beside the running tunnel, on the real path.
 - **Diagnosis and failover:** the panel says which direction is blocked, and switches to a backup type only after it has answered.
 - **Relays:** route a tunnel through one to three other servers.
@@ -40,7 +40,7 @@ sudo bash sutaw-gre.sh                 # first install
 sudo bash sutaw-gre.sh upgrade-local   # upgrade
 ```
 
-The bundle holds the GOST and Backhaul programs. It does not hold system packages (python3, iptables, and for some types wireguard-tools, openvpn or iodine).
+The bundle holds the GOST, Backhaul, Xray and udp2raw programs. It does not hold system packages (python3, iptables, and for some types wireguard-tools, openvpn or iodine).
 
 ## Ports
 
@@ -79,4 +79,4 @@ sutaw-gre.sh update | upgrade-local | remove
 
 ## Licences
 
-Vazirmatn font: OFL. GOST: MIT. Backhaul: AGPL-3.0, built unchanged from upstream source, which is attached to its release. WireGuard tools, OpenVPN and iodine come from the system's package repository.
+Vazirmatn font: OFL. GOST: MIT. Backhaul: AGPL-3.0, built unchanged from upstream source, which is attached to its release. Xray: MPL-2.0. udp2raw: MIT. WireGuard tools, OpenVPN and iodine come from the system's package repository.

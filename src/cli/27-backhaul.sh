@@ -9,7 +9,8 @@ BACKHAUL_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/backhaul-$BACK
 BACKHAUL_MAX_PORTS=256
 declare -A BACKHAUL_SHA=([amd64]='00f95b6b64294cf5dfaa00ead0b755dc541aa13bf79fddcacdad6ba831a43078' [arm64]='d8fd9700614e393900d83b5398208eaafd30ee97c4552d49d9e5ba5155b0c92e')
 
-is_forward() { [[ ${P_KIND[$1]:-} == backhaul ]]; }
+# The kinds that forward ports themselves, with no network interface.
+is_forward() { [[ ${P_KIND[$1]:-} == @(backhaul|reality) ]]; }
 backhaul_ok() {
     local want=${BACKHAUL_SHA[$(machine_arch)]:-none}
     [[ -x $BACKHAUL_BIN && $(sha256sum "$BACKHAUL_BIN" | cut -d' ' -f1) == "$want" ]]
@@ -63,13 +64,13 @@ bh_ports() {
         (( n <= BACKHAUL_MAX_PORTS )) || return 1
     done
 }
-# The first wanted port that another program holds. Our own Backhaul processes do not count: a restart frees them.
+# The first wanted port that another program holds. Our own forwarders do not count: a restart frees them.
 bh_busy_port() {
     local lp tp proto flag
     while read -r lp tp; do
         for proto in $(bh_protos "$T_TYPE"); do
             flag=t; [[ $proto == tcp ]] || flag=u
-            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qv '"backhaul"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
+            if ss -Hlnp"$flag" "sport = :$lp" 2>/dev/null | grep -qvE '"(backhaul|xray)"'; then printf '%s/%s\n' "$lp" "$proto"; return 0; fi
         done
     done < <(bh_ports)
     return 1
@@ -77,7 +78,7 @@ bh_busy_port() {
 bh_check_ports() {
     local busy
     busy=$(bh_busy_port) || return 0
-    die "Port $busy is used by another program on this server, so Backhaul cannot listen on it."
+    die "Port $busy is used by another program on this server, so the tunnel cannot listen on it."
 }
 bh_protos() { case ${P_VIA[$1]} in tcp) echo tcp udp;; udp) echo udp;; *) echo tcp;; esac; }
 bh_token() { derive sutaw-backhaul token | od -An -v -tx1 | tr -d ' \n'; }
@@ -157,29 +158,36 @@ bh_firewall() {
         ipt -t mangle -I "$C_MSS_OUT" 1 -d "$T_REMOTE" -p "$proto" "$out" "$T_UDP" -m comment --comment "acct-$T_IF"
     done
 }
-# Up and, on the Foreign end, connected to Iran.
-bh_connected() { [[ -n $(ss -Htn state established "dst $T_REMOTE and dport = :$T_UDP" 2>/dev/null) ]]; }
+# Up and, on the Foreign end, connected to Iran. REALITY is the other way round: Iran connects to Foreign.
+bh_connected() {
+    local port=dport
+    [[ ${P_KIND[$T_TYPE]} != reality ]] || port=sport
+    [[ -n $(ss -Htn state established "dst $T_REMOTE and $port = :$T_UDP" 2>/dev/null) ]]
+}
 
 # The config this end runs with, token hidden (the panel's export and preview).
 tunnel_config() {
     valid_id "${1:-}" && [[ -f $TUN_DIR/$1.conf ]] || die 'Unknown tunnel id.'
     load_tunnel "$1"
-    is_forward "$T_TYPE" || die "${P_NAME[$T_TYPE]} has no Backhaul config."
-    bh_config '[hidden]' "$RUN_DIR/carriers/$T_IF"
+    case ${P_KIND[$T_TYPE]} in
+        backhaul) bh_config '[hidden]' "$RUN_DIR/carriers/$T_IF";;
+        reality) reality_config hide;;
+        *) die "${P_NAME[$T_TYPE]} has no config file to show.";;
+    esac
 }
 
 # ---------------------------------------------------------------- cores: the programs the tunnel types run on
 core_of() { # TYPE
     case ${P_KIND[$1]} in
         kernel) echo kernel;; wireguard) echo wireguard;; openvpn) echo openvpn;; dns) echo iodine;;
-        carrier) echo gost;; backhaul) echo backhaul;;
+        carrier) echo gost;; backhaul) echo backhaul;; reality) echo xray;; faketcp) echo udp2raw;;
     esac
 }
 core_users() { # CORE: ids of enabled tunnels that need it
     local id
     for id in $(tunnel_ids); do
         SUTAW_QUIET=1 load_tunnel "$id"
-        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == gost ) ]] && printf '%s ' "$id"
+        [[ $(core_of "$T_TYPE") == "$1" || ( $1 == wireguard && $(core_of "$T_TYPE") == @(gost|udp2raw) ) ]] && printf '%s ' "$id"
     done
     return 0
 }
@@ -224,6 +232,12 @@ cores_json() {
     read -r ok v integ < <(pinned_state "$BACKHAUL_BIN" "${BACKHAUL_SHA[$(machine_arch)]:-}")
     [[ $v != pinned ]] || v=$BACKHAUL_VERSION+${BACKHAUL_COMMIT:0:7}
     printf ,; core_row backhaul "$ok" "$v" "$integ" "$BACKHAUL_BIN"
+    read -r ok v integ < <(pinned_state "$XRAY_BIN" "${XRAY_SHA[$(machine_arch)]:-}")
+    [[ $v != pinned ]] || v=$XRAY_VERSION
+    printf ,; core_row xray "$ok" "$v" "$integ" "$XRAY_BIN"
+    read -r ok v integ < <(pinned_state "$UDP2RAW_BIN" "${UDP2RAW_SHA[$(machine_arch)]:-}")
+    [[ $v != pinned ]] || v=${UDP2RAW_COMMIT:0:7}
+    printf ,; core_row udp2raw "$ok" "$v" "$integ" "$UDP2RAW_BIN"
     printf ']\n'
 }
 core_install() { # CORE [FILE]
@@ -231,18 +245,23 @@ core_install() { # CORE [FILE]
     case $1 in
         gost) install_gost "${2:-}";;
         backhaul) install_backhaul "${2:-}";;
+        xray) install_xray "${2:-}";;
+        udp2raw) install_udp2raw "${2:-}";;
         wireguard|openvpn|iodine)
             [[ -z ${2:-} ]] || die "$1 comes from the system packages; install it with apt."
             case $1 in wireguard) t=wireguard;; openvpn) t=openvpn-udp;; iodine) t=dns;; esac
             ensure_type "$t";;
-        *) die 'Unknown core (gost, backhaul, wireguard, openvpn, iodine).';;
+        *) die 'Unknown core (gost, backhaul, xray, udp2raw, wireguard, openvpn, iodine).';;
     esac
     ok "$1 is ready."
 }
 core_remove() {
     local bin users
     SUTAW_QUIET=1 load_config
-    case ${1:-} in gost) bin=$GOST_BIN;; backhaul) bin=$BACKHAUL_BIN;; *) die 'Only the gost and backhaul cores can be removed here.';; esac
+    case ${1:-} in
+        gost) bin=$GOST_BIN;; backhaul) bin=$BACKHAUL_BIN;; xray) bin=$XRAY_BIN;; udp2raw) bin=$UDP2RAW_BIN;;
+        *) die 'Only the gost, backhaul, xray and udp2raw cores can be removed here.';;
+    esac
     users=$(core_users "$1")
     [[ -z $users ]] || die "Tunnel ${users% } still uses $1; change its type first."
     rm -f "$bin"

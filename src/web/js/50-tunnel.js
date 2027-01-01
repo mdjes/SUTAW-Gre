@@ -64,24 +64,29 @@ const Tunnel = {
       const pick = protoPicker(t.type, t.link, () => sync(), t.ports), port = h("input", { dir: "ltr", inputmode: "numeric", value: t.udp_port }), dial = h("select", null, h("option", { value: "iran" }, "ایران به خارج وصل شود"), h("option", { value: "foreign" }, "خارج به ایران وصل شود"));
       dial.value = t.dial;
       const domain = h("input", { dir: "ltr", value: t.domain || "", placeholder: "t.example.com", autocomplete: "off" });
-      const domF = h("label.field", null, h("span", null, "دامنه‌ی DNS (اختیاری)"), domain, h("small.hint", null, "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند."));
-      const portF = h("label.field", null, h("span", null, "پورت تانل"), port), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
+      const domLabel = h("span"), domHint = h("small.hint"), domF = h("label.field", null, domLabel, domain, domHint);
+      const portHint = h("small.hint"), portF = h("label.field", null, h("span", null, "پورت تانل"), port, portHint), dialF = h("label.field", null, h("span", null, "شروع‌کننده‌ی اتصال"), dial), extra = h("div.form-row", null, portF, dialF, domF);
       const ok = button("اعمال روی هر دو سرور", "primary", () => confirmBox("تغییر به " + P(pick.value).name, t.link.up ? "هر دو سرور با هم تغییر می‌کنند و اتصال چند ثانیه قطع می‌شود. اگر پروتکل جدید جواب ندهد، خودکار به قبلی برمی‌گردد."
         : "سرور مقابل به پنل وصل نیست؛ بعد از تغییر باید دستور اتصال را روی آن هم اجرا کنید و تا آن موقع تانل قطع است.", "تغییر پروتکل", async () => {
-        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: P(pick.value).net === "dns" ? domain.value.trim() : undefined });
+        const r = await api("POST", "tunnels/" + t.id + "/type", { type: pick.value, port: port.value.trim(), dial: dial.value, domain: wantsDomain(P(pick.value)) ? domain.value.trim() : undefined });
         if (r.command) setTimeout(() => joinModal(Object.assign({}, t, { join: r.command })), 50);
       }));
-      const sync = () => { const p = P(pick.value); portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", p.net !== "dns"); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
-        port.placeholder = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0)); };
+      const plain = String(21000 + (+t.local_tun.split(".")[2]) + (t.local_tun.startsWith("10.201.") ? 256 : 0));
+      const sync = () => { const p = P(pick.value), sni = p.kind === "reality"; portF.classList.toggle("hidden", !(p.net === "udp" || p.net === "tcp")); dialF.classList.toggle("hidden", !p.dial); domF.classList.toggle("hidden", !wantsDomain(p)); extra.classList.toggle("hidden", [portF, dialF, domF].every((x) => x.classList.contains("hidden")));
+        domLabel.textContent = tr(sni ? "سایت پوششی (SNI)" : "دامنه‌ی DNS (اختیاری)"); domain.placeholder = sni ? "www.nvidia.com" : "t.example.com";
+        domHint.textContent = tr(sni ? "اتصال دو سرور شبیه بازدید از این سایت دیده می‌شود. خالی: www.nvidia.com" : "خالی: مستقیم از پورت 53 سرور مقابل. با دامنه: رکورد NS آن باید به سرور شنونده اشاره کند.");
+        domain.value = pick.value === t.type ? t.domain || "" : "";
+        port.value = pick.value === t.type ? t.udp_port : ""; port.placeholder = plain;
+        portHint.textContent = tr(sni ? "پورت 443 طبیعی‌تر است، اگر روی سرور خارج آزاد باشد. خالی: پورت خودکار." : ""); };
       sync();
       if (t.busy || !can("operator")) ok.disabled = true;
       return [h("h2", null, "پروتکل تانل"), pick, extra, h("div.actions", null, ok, h("a.btn", { href: "#/bench/" + t.id }, "تست تک‌تک پروتکل‌ها"))];
     });
     b.route.classList.toggle("hidden", t.node_of_other || sv.role !== "iran");
     if (!b.route.contains(document.activeElement) && !b.route.querySelector(".cmd")) slot(b.route, [t.hops, t.busy, t.link.up], () => routeCard(t));
-    b.bh.classList.toggle("hidden", !isForward(t.type));
+    b.bh.classList.toggle("hidden", P(t.type).kind !== "backhaul");
     b.mtu.classList.toggle("hidden", isForward(t.type));
-    if (isForward(t.type) && !b.bh.contains(document.activeElement)) slot(b.bh, [t.type, t.tune, t.busy, t.node_of_other], () => t.node_of_other ? ro : backhaulSettings(t));
+    if (P(t.type).kind === "backhaul" && !b.bh.contains(document.activeElement)) slot(b.bh, [t.type, t.tune, t.busy, t.node_of_other], () => t.node_of_other ? ro : backhaulSettings(t));
     if (!b.set.contains(document.activeElement)) slot(b.set, [t.settings, t.month, t.name, t.node_of_other], () => t.node_of_other ? ro : can("admin") ? this.settings(t) : [h("h2", null, "نام و سقف ترافیک"), h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.")]);
     slot(b.mtu, [t.mtu, t.iface_mtu, t.node_of_other, t.status, t.link.version, sv.version], () => [h("h2", null, "اندازه‌ی بسته و نسخه"), h("dl.facts", null, [["MTU فعلی", ltr(t.iface_mtu || "—")], ["تنظیم", t.mtu === "auto" ? "خودکار" : "اندازه‌گیری‌شده"], ["رابط شبکه", mono(t.iface)], ["نسخه‌ی سرور مقابل", ltr(t.link.version || "—")]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
       t.node_of_other ? null : h("div.actions", null, h("button.btn", { type: "button", disabled: t.status !== "online" || !can("operator"), onclick: (e) => act(e.currentTarget, () => api("POST", "tunnels/" + t.id + "/mtu", {}), "اندازه‌گیری شروع شد") }, "تنظیم خودکار MTU"),

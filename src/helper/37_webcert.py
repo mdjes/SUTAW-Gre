@@ -263,9 +263,15 @@ class WebCert:
         out = openssl("x509", "-in", path or self.crt, "-noout", "-dates").decode()
         return [int(ssl.cert_time_to_seconds(x.partition("=")[2].strip())) for x in out.splitlines()[:2]]
 
+    def brief(self):
+        """For the dashboard: whether browsers get a trusted certificate, and why not."""
+        s, j = self.state(), self.job
+        return {"active": bool(self.context()), "busy": bool(j and j["state"] == "running"), "auto": s.get("auto") is not False, "error": s.get("error")}
+
     def show(self):
         s, j = self.state(), self.job
-        out = {"active": bool(self.context()), "name": s.get("name"), "kind": s.get("kind"), "error": s.get("error"), "job": dict(j) if j else None, "ip": load_global()["public_ip"]}
+        out = {"active": bool(self.context()), "name": s.get("name"), "kind": s.get("kind"), "error": s.get("error"), "job": dict(j) if j else None, "ip": load_global()["public_ip"],
+               "auto": s.get("auto") is not False}
         if out["active"]:
             out["ends"] = self.ends
         return out
@@ -314,23 +320,31 @@ class WebCert:
         write_private(self.key, key)
         write_private(self.crt, chain)
         write_private(os.path.join(WEB_DIR, "name"), name.encode())
-        self.save(name=name, kind=kind, error=None, tried=int(time.time()))
+        self.save(name=name, kind=kind, error=None, tried=int(time.time()), tries=0, auto=True)
         if kind == "custom":
             self.job = None
 
-    def start(self, name):
+    def claim(self):
+        """Mark that a certificate is being fetched; False when one already is."""
         with self.lock:
             if self.job and self.job["state"] == "running":
-                raise ValueError("گرفتن گواهی در حال انجام است")
+                return False
             self.job = {"state": "running", "step": "", "error": None}
+            return True
 
-        def go():
-            try:
-                self.issue(name)
-                self.job.update(state="done")
-            except Exception as e:
-                self.job.update(state="done", error=str(e))
-        threading.Thread(target=go, daemon=True).start()
+    def run(self, name):
+        try:
+            self.issue(name)
+            self.job.update(state="done")
+        except Exception as e:
+            self.job.update(state="done", error=str(e))
+            self.save(error=str(e))
+        return self.job["error"]
+
+    def start(self, name):
+        if not self.claim():
+            raise ValueError("گرفتن گواهی در حال انجام است")
+        threading.Thread(target=self.run, args=(name,), daemon=True).start()
 
     def remove(self):
         for f in (self.crt, self.key, self.conf, os.path.join(WEB_DIR, "name")):
@@ -338,13 +352,30 @@ class WebCert:
                 os.unlink(f)
             except OSError:
                 pass
+        self.save(auto=False)    # removed on purpose: do not fetch another one by itself
         self.job = None
 
+    def automatic(self, s, alert):
+        """The panel gets a certificate for its own address without being asked, until the user removes it."""
+        ip = load_global()["public_ip"]
+        if s.get("auto") is False or not is_ip(ip) or not (ipaddress.ip_address(ip).is_global or os.environ.get("SUTAW_LAB")):
+            return
+        # At once the first time, then after 1, 2, 4, 8 and every 12 hours: the authority limits failed tries.
+        n = s.get("tries", 0)
+        if n and time.time() - s.get("tried", 0) < min(3600 * 2 ** (n - 1), 12 * 3600):
+            return
+        if not self.claim():
+            return
+        self.save(tried=int(time.time()), tries=n + 1)
+        error = self.run(ip)
+        if error and not n:
+            alert("گواهی معتبر پنل گرفته نشد", error)
+
     def tick(self, alert):
-        """Renew when a third of the lifetime is left; a failed try is repeated after 4 hours."""
+        """Get the first certificate, and renew when a third of the lifetime is left; a failed try is repeated after 4 hours."""
         s = self.state()
         if not s.get("name"):
-            return
+            return self.automatic(s, alert)
         a, b = self.dates()
         left = b - time.time()
         if s["kind"] != "acme":

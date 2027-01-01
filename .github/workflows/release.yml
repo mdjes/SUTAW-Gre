@@ -1,4 +1,5 @@
-# Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once each: the GOST builds
+# Runs when main changes. Publishes v<VERSION> if that release does not exist yet, and once each: the Xray and udp2raw
+# builds, the GOST builds
 # that the wg-* carried types download, and the Backhaul builds that the bh-* types download.
 name: Release
 on:
@@ -66,8 +67,49 @@ jobs:
         run: |
           printf '%s\n' 'Backhaul (https://github.com/Musixal/Backhaul, AGPL-3.0), built unchanged from upstream source by tools/build-backhaul.sh; that source is attached. SUTAW Tunnel downloads these files for the Backhaul tunnel types and checks their SHA-256.' > notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Backhaul builds" --notes-file notes.md out/*
+  xray:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^XRAY_VERSION=\K[0-9.]+' src/cli/28-reality.sh)
+          echo "tag=xray-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "xray-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build Xray from the pinned source and compare with the checksums in src/cli/28-reality.sh
+        run: tools/build-xray.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'Xray-core (https://github.com/XTLS/Xray-core, MPL-2.0), built unchanged from upstream source by tools/build-xray.sh; that source is attached. SUTAW Tunnel downloads these files for the REALITY type and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Xray builds" --notes-file notes.md out/*
+  udp2raw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        run: |
+          v=$(grep -oP '^UDP2RAW_COMMIT=\K[0-9a-f]{7}' src/cli/26-faketcp.sh)
+          echo "tag=udp2raw-$v" >> "$GITHUB_OUTPUT"
+          if gh release view "udp2raw-$v" >/dev/null 2>&1; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: ${{ !steps.have.outputs.yes }}
+        name: Build udp2raw with the pinned Zig toolchain and compare with the checksums in src/cli/26-faketcp.sh
+        run: tools/build-udp2raw.sh out
+      - if: ${{ !steps.have.outputs.yes }}
+        env:
+          TAG: ${{ steps.have.outputs.tag }}
+        run: |
+          printf '%s\n' 'udp2raw (https://github.com/wangyu-/udp2raw, MIT license), built by tools/build-udp2raw.sh; the source as built is attached. SUTAW Tunnel downloads these files for the WireGuard + FakeTCP type and checks their SHA-256.' > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "udp2raw builds" --notes-file notes.md out/*
   offline:
-    needs: [panel, carriers, backhaul]
+    needs: [panel, carriers, backhaul, xray, udp2raw]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,5 +120,7 @@ jobs:
           backhaul=$(grep -oP '^BACKHAUL_VERSION=\K[0-9.]+' src/cli/27-backhaul.sh)
           gh release download carriers-1 --pattern 'gost-linux-*.xz' --dir cores
           gh release download "backhaul-$backhaul" --pattern 'backhaul-linux-*.xz' --dir cores
+          gh release download "xray-$(grep -oP '^XRAY_VERSION=\K[0-9.]+' src/cli/28-reality.sh)" --pattern 'xray-linux-*.xz' --dir cores
+          gh release download "udp2raw-$(grep -oP '^UDP2RAW_COMMIT=\K[0-9a-f]{7}' src/cli/26-faketcp.sh)" --pattern 'udp2raw-linux-*.xz' --dir cores
           tools/build-offline.sh cores bundle
           gh release upload "v$v" bundle/*

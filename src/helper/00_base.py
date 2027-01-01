@@ -48,8 +48,8 @@ TUN_PREFIX = "sgre"
 PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
 def is_forward(ttype):
-    """Backhaul types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
-    return PROTOCOLS.get(ttype, {}).get("kind") == "backhaul"
+    """Backhaul and REALITY types forward ports themselves: no interface, no tunnel addresses, panel on Iran only."""
+    return PROTOCOLS.get(ttype, {}).get("kind") in ("backhaul", "reality")
 
 
 # The delegated domain of a DNS tunnel (the shell checks the same pattern).
@@ -156,7 +156,7 @@ def read_int(path):
 
 
 def forward_info(iface):
-    """(role, probe port, "tcp" or "udp") of a port-forwarding (Backhaul) tunnel, else None. Written by the CLI."""
+    """(role, probe port, "tcp" or "udp") of a port-forwarding (Backhaul or REALITY) tunnel, else None. Written by the CLI."""
     try:
         with open(f"{RUN_DIR}/carriers/{iface}/forward") as f:
             role, port, proto = f.read().split()

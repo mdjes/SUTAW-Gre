@@ -121,9 +121,9 @@ Usage: sutaw-gre.sh [command]
   types                        tunnel types and whether this server can run them
   type-install <type>          install what a tunnel type needs
   carrier-install [file]       install GOST (the wg-* carried types), also from a local file
-  core-install <core> [file]   install gost, backhaul, wireguard, openvpn or iodine (gost/backhaul also from a file)
-  core-remove <core>           remove gost or backhaul when no tunnel uses it
-  tunnel-config <id>           show the Backhaul config of a tunnel (token hidden)
+  core-install <core> [file]   install gost, backhaul, xray, udp2raw, wireguard, openvpn or iodine (the first four also from a file)
+  core-remove <core>           remove gost, backhaul, xray or udp2raw when no tunnel uses it
+  tunnel-config <id>           show the Backhaul or REALITY config of a tunnel (secrets hidden)
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands

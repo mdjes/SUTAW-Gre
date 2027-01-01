@@ -1,36 +1,60 @@
 // ---------------- dashboard
+const avgSeries = (ts, k) => { const n = Math.max(0, ...ts.map((t) => t[k].length)); return Array.from({ length: n }, (_, i) => { const v = ts.map((t) => t[k][i - n + t[k].length]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; }); };
+// The browser warning of a self-signed certificate, and what the panel is doing about it.
+function certNotice(c) {
+  if (!c || c.active || !can("owner")) return [];
+  return [h("div.notice.warn", null, h("div", null, h("h3", null, "مرورگر هنوز برای این پنل هشدار امنیتی می‌دهد"),
+    h("p", null, c.busy ? "پنل در حال گرفتن گواهی معتبر است. حدود یک دقیقه بعد صفحه را ببندید و دوباره باز کنید."
+      : c.error ? ["گرفتن گواهی معتبر نشد: ", c.error] : !c.auto ? "گواهی معتبر حذف شده است و خودکار گرفته نمی‌شود." : "پنل تا چند دقیقه‌ی دیگر خودش گواهی معتبر می‌گیرد.")),
+    h("div.actions", null, h("a.btn", { href: "#/settings/security" }, "گواهی پنل")))];
+}
 const Home = {
   title: "داشبورد",
   build(root) {
-    for (const k of ["figs", "inv", "warn"]) this[k] = h("div." + (k === "figs" ? "figures" : "stack"));
-    this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card"); this.topo = h("div.mini-topo");
-    add(root, [pageHead("داشبورد", can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")), this.figs, this.warn, this.inv,
-      h("div.cols.wide-left", null, h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart), h("section.card", null, h("div.card-head", null, h("h2", null, "توپولوژی"), h("a.link", { href: "#/topology" }, "نمای کامل")), this.topo)),
+    for (const k of ["cert", "warn", "inv"]) this[k] = h("div.stack");
+    this.hero = h("section.hero"); this.kpis = h("div.kpis");
+    this.chart = h("div.chart"); this.leg = h("div"); this.top = h("section.card"); this.ev = h("section.card");
+    add(root, [pageHead("داشبورد", h("a.btn.wide-only", { href: "#/topology" }, icon("topology"), "توپولوژی"), can("admin") && h("button.btn.primary.wide-only", { type: "button", onclick: addModal }, icon("plus"), "افزودن سرور")),
+      this.cert, this.warn, this.inv, this.hero, this.kpis,
+      h("section.card", null, h("div.card-head", null, h("h2", null, "ترافیک زنده"), this.leg), this.chart),
       h("div.cols.wide-left", null, this.top, this.ev)]);
     this.next = 0;
   },
   update(s) {
-    const ts = s.tunnels, on = ts.filter((t) => t.status === "online"), bad = ts.filter((t) => t.enabled && isDown(t)), weak = ts.filter((t) => look(t) === "degraded");
-    const scores = ts.filter((t) => t.enabled && t.health.score != null).map((t) => t.health.score), rx = sumSeries(ts, "rx_hist"), tx = sumSeries(ts, "tx_hist");
+    const ts = s.tunnels, used = ts.filter((t) => t.enabled), bad = used.filter(isDown), weak = ts.filter((t) => look(t) === "degraded"), wait = used.filter((t) => t.status === "checking" || t.status === "switching");
+    const scores = used.filter((t) => t.health.score != null).map((t) => t.health.score), score = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+    const rx = sumSeries(ts, "rx_hist"), tx = sumSeries(ts, "tx_hist"), rtt = avgSeries(used, "rtt_hist");
     const conns = ts.every((t) => t.conns == null) ? null : ts.reduce((a, t) => a + (t.conns || 0), 0), month = ts.reduce((a, t) => a + (t.month ? t.month.rx + t.month.tx : 0), 0);
-    const fig = (l, v, sub, cls) => h("div.fig" + (cls ? "." + cls : ""), null, h("span", null, l), h("b", null, ltr(v)), h("small", null, sub));
-    slot(this.figs, [ts.map((t) => t.status), on.length, bad.length, weak.length, scores, Math.round(last(rx) / 1e4), Math.round(last(tx) / 1e4), conns, Math.round(month / 1e7)], () => [
-      fig("سلامت شبکه", scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) + " / 100" : "—", scores.length ? "میانگین تانل‌های روشن" : "داده‌ای نیست"),
-      fig("تانل‌های سالم", on.length - weak.length + " / " + ts.filter((t) => t.enabled).length, bad.length ? fa.format(bad.length) + " قطع" : weak.length ? fa.format(weak.length) + " دارای اختلال" : ts.some((t) => t.enabled && t.status !== "online") ? "در حال بررسی یا تغییر" : "بدون قطعی", bad.length ? "bad" : weak.length ? "warn" : ""),
-      fig("نودهای متصل", ts.filter((t) => t.link.up).length + 1 + " / " + (ts.length + 1), "با همین سرور"),
-      fig("ترافیک لحظه‌ای", rate((last(rx) || 0) + (last(tx) || 0)), "دریافت و ارسال"),
-      fig("اتصال‌های فعال", conns == null ? "—" : conns.toLocaleString("en-US"), conns == null ? "کرنل این آمار را نمی‌دهد" : "تعداد اتصال، نه کاربر"),
-      fig("مصرف این ماه", bytes(month), "ماه میلادی")]);
+    const ups = used.map((t) => t.up24).filter((v) => v != null), up = ups.length ? ups.reduce((a, b) => a + b, 0) / ups.length : null;
+    // Connected is not the same as healthy: name the worst measured problem instead of claiming all is well.
+    const issue = used.filter((t) => t.health.parts.length && t.health.score < 85).sort((a, b) => a.health.score - b.health.score)[0], why = issue && issue.health.parts.slice().sort((a, b) => b.points - a.points)[0];
+    const state = bad.length ? "bad" : weak.length ? "warn" : !used.length || wait.length ? "idle" : issue ? "warn" : "ok";
+    const title = bad.length ? (bad.length === 1 ? "تانل " + tname(bad[0]) + " قطع است" : fa.format(bad.length) + " تانل قطع است")
+      : weak.length ? (weak.length === 1 ? "تانل " + tname(weak[0]) + " دارای اختلال است" : fa.format(weak.length) + " تانل دارای اختلال است")
+        : !ts.length ? "هنوز سروری وصل نیست" : !used.length ? "همه‌ی تانل‌ها متوقف‌اند" : wait.length ? "در حال بررسی تانل‌ها" : issue ? "تانل‌ها وصل‌اند، ولی باید بررسی شوند" : "همه‌چیز سالم است";
+    const shown = ts.slice().sort((a, b) => (isDown(b) - isDown(a)) || (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 3);
+    this.hero.className = "hero " + state;
+    slot(this.hero, [title, why && [why.key, why.value], score, shown.map((t) => [t.id, t.name, look(t), t.type, Math.round(t.rtt * 10), Math.round(Math.log10(10 + (last(t.rx_hist) || 0))), Math.round(Math.log10(10 + (last(t.tx_hist) || 0)))]), conns, Math.round(month / 1e7), up && up.toFixed(1), used.length], () => [
+      h("div.hero-sum", null, h("div.hero-title", null, ring(score, "huge"), h("div", null, h("h2", null, title), h("p.hint", null, score == null ? "با وصل شدن تانل، سلامت آن اینجا می‌آید." : issue && !bad.length && !weak.length ? [tname(issue), ": ", PART[why.key][0], " ", ltr(why.value + PART[why.key][1])] : "امتیاز سلامت تانل‌های روشن"))),
+        h("div.pills", null, [["آپتایم ۲۴ ساعت", pct(up)], ["اتصال‌های فعال", conns == null ? "—" : conns.toLocaleString("en-US")], ["مصرف این ماه", bytes(month)]].map(([l, v]) => h("span.pill", null, l, h("b", null, ltr(v)))))),
+      h("div.hero-map", null, shown.length ? [shown.map((t) => h("a.leg-row", { href: "#/t/" + t.id }, h("div.leg-head", null, h("b", null, tname(t)), stateTag(t), h("span.grow"), h("span.hint", null, "تاخیر ", ltr(ms(t.rtt)))), route(t))),
+        ts.length > shown.length ? h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها (", fa.format(ts.length), ")") : null]
+        : h("div.empty", null, h("p", null, "دستور اتصال را بسازید و روی سرور دیگر اجرا کنید."), can("admin") && button("افزودن سرور " + otherSide(), "primary", addModal)))]);
+    const kpi = (cls, ic, label, value, sub, series) => h("div.kpi." + cls, null, h("span.kpi-ic", null, icon(ic)), h("div", null, h("span.kpi-l", null, label), h("b", null, ltr(value)), h("small", null, sub)), series ? spark(series) : null);
+    slot(this.kpis, [rx.slice(-40), tx.slice(-40), rtt.slice(-40).map((v) => v && Math.round(v * 10)), ts.filter((t) => t.link.up).length, ts.length], () => [
+      kpi("s1", "down", "دریافت", rate(last(rx)), "همه‌ی تانل‌ها", rx), kpi("s2", "up", "ارسال", rate(last(tx)), "همه‌ی تانل‌ها", tx),
+      kpi("acc", "pulse", "تاخیر میانگین", ms(last(rtt)), "تانل‌های روشن", rtt),
+      kpi("sec", "server", "نودهای متصل", ts.filter((t) => t.link.up).length + 1 + " / " + (ts.length + 1), "با همین سرور", null)]);
+    slot(this.cert, s.server.cert || null, () => certNotice(s.server.cert)); this.cert.classList.toggle("hidden", !this.cert.childNodes.length);
     slot(this.warn, ts.map((t) => [t.status, t.diag, t.op, t.name]), () => ts.map((t) => problem(t, true)).filter(Boolean));
     this.warn.classList.toggle("hidden", !this.warn.childNodes.length);
     slot(this.inv, s.invites, () => s.invites.map(inviteCard)); this.inv.classList.toggle("hidden", !s.invites.length);
     this.leg.replaceChildren(liveLegend(last(rx), last(tx)));
     if (ts.length) liveChart(this.chart, rx, tx); else this.chart.replaceChildren(h("div.empty", null, "با وصل شدن اولین سرور، ترافیک اینجا می‌آید."));
-    slot(this.topo, ts.map((t) => [t.id, t.name, look(t), t.type, Math.round(t.rtt)]), () => topoSvg(s, true));
     const order = ts.slice().sort((a, b) => (last(b.rx_hist) || 0) + (last(b.tx_hist) || 0) - (last(a.rx_hist) || 0) - (last(a.tx_hist) || 0)).slice(0, 6);
     slot(this.top, order.map((t) => [t.id, t.name, look(t), t.type, t.rtt, last(t.rx_hist), last(t.tx_hist), t.health.score]), () => [h("div.card-head", null, h("h2", null, "تانل‌ها"), h("a.link", { href: "#/tunnels" }, "همه‌ی تانل‌ها")),
       order.length ? h("div.rows", null, order.map((t) => h("a.row", { href: "#/t/" + t.id }, ring(t.health.score), h("div.row-main", null, h("b", null, tname(t)), h("span", null, stateTag(t), protoTag(t.type))),
-        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, h("p", null, "هنوز سروری وصل نشده است."), can("admin") && button("افزودن سرور " + otherSide(), "primary", addModal))]);
+        metric("تاخیر", ms(t.rtt)), metric("دریافت", rate(last(t.rx_hist))), metric("ارسال", rate(last(t.tx_hist)))))) : h("div.empty", null, "هنوز سروری وصل نشده است.")]);
     slot(this.ev, (S.events || []).slice(0, 6).map((e) => [e.id, e.end, e.title]), () => [h("div.card-head", null, h("h2", null, "آخرین رویدادها"), h("a.link", { href: "#/events" }, "همه")), (S.events || []).length ? eventList(S.events.slice(0, 6), true) : h("div.empty", null, "هنوز رویدادی ثبت نشده است.")]);
   }
 };

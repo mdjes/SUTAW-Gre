@@ -1,4 +1,5 @@
 """Unit tests for the Python helper; they need no root and no network. Run: python3 -m unittest discover tests"""
+import glob
 import importlib.util
 import os
 import pathlib
@@ -175,8 +176,16 @@ class DiagnoseTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_no_shell_function_is_defined_twice(self):
+        # The parts are joined into one script, so a second definition silently replaces the first.
+        names = []
+        for path in glob.glob(os.path.join(ROOT, "src", "cli", "*.sh")):
+            with open(path, encoding="utf-8") as f:
+                names += re.findall(r"(?m)^([A-Za-z_]\w*)\(\)", f.read())
+        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
+
     def test_registry_is_complete(self):
-        self.assertEqual(len(h.TYPES), 32)
+        self.assertEqual(len(h.TYPES), 34)
         self.assertEqual(sum(p["group"] == "emergency" for p in h.PROTOCOLS.values()), 10)
         for p in h.PROTOCOLS.values():
             for key in ("id", "name", "kind", "net", "overhead", "enc", "group", "level", "fit", "limit"):
@@ -192,6 +201,17 @@ class ProtocolTests(unittest.TestCase):
     def shell(self, script):
         return subprocess.run(["bash", "-c", f"source {ROOT}/sutaw-gre.sh\n{script}"], env=dict(os.environ, SUTAW_LIB="1"),
                               capture_output=True, text=True, timeout=60)
+
+    def test_counting_rules_are_removed_with_their_tunnel(self):
+        # iptables -S prints a rule without a target with its comment at the end of the line.
+        r = self.shell("ROLE=foreign C_INPUT=IN C_MSS_OUT=OUT\n"
+                       "ipt() { if [[ $3 == -S ]]; then printf '%s\\n' \"-A $4 -p tcp -m comment --comment acct-sgpr1\" "
+                       "\"-A $4 -p tcp -m comment --comment outer-sgpr1 -j ACCEPT\" \"-A $4 -p tcp -m comment --comment acct-sgpr10\"; else echo \"$*\"; fi; }\n"
+                       "drop_outer_rules sgpr1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.count("acct-sgpr1\n"), 2, r.stdout)
+        self.assertEqual(r.stdout.count("outer-sgpr1 -j ACCEPT"), 1, r.stdout)
+        self.assertNotIn("sgpr10", r.stdout)
 
     def test_wireguard_keys_never_touch_a_file(self):
         # Ubuntu 26.04 confines wg with AppArmor: a key file outside /etc/wireguard gives "fopen: Permission denied".
