@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One archive per architecture for servers that cannot reach GitHub: the installer and the core programs.
-# Usage: build-offline.sh CORES_DIR OUT_DIR   (CORES_DIR holds CORE-linux-ARCH.xz for gost, backhaul, xray, udp2raw)
+# Usage: build-offline.sh CORES_DIR OUT_DIR   (CORES_DIR holds CORE-linux-ARCH.xz for gost, backhaul, backpack, xray, udp2raw)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cores=${1:?cores directory} out=${2:?output directory}
@@ -11,7 +11,7 @@ for arch in amd64 arm64; do
     d=$work/$arch/sutaw-tunnel-$version
     mkdir -p "$d/cores"
     cp "$root/sutaw-gre.sh" "$d/"
-    for core in gost backhaul xray udp2raw; do
+    for core in gost backhaul backpack xray udp2raw; do
         f=$core-linux-$arch.xz
         want=$(SUTAW_LIB=1 bash -c '. "$1"; n=${2^^}_SHA[$3]; echo "${!n}"' _ "$root/sutaw-gre.sh" "$core" "$arch")
         [[ $(xz -dc "$cores/$f" | sha256sum | cut -d' ' -f1) == "$want" ]] || { echo "Checksum of $f does not match the installer." >&2; exit 1; }

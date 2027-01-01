@@ -516,3 +516,17 @@ def print_verdict(result):
         print(f"\n  {YELLOW}{BOLD}RESULT: TUNNEL WORKS, WITH WARNINGS{RESET}  see the '!' lines above.\n")
     else:
         print(f"\n  {RED}{BOLD}RESULT: TUNNEL DOES NOT WORK ✘{RESET}  see the '✘' lines above.\n")
+
+
+def engine_connected(name, folder="/run/backpack"):
+    """What a BackPack engine says about its control connection, asked on its local status socket."""
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(3)
+            sock.connect(f"{folder}/{name}.sock")
+            sock.sendall(b'{"op":"status"}\n')
+            with sock.makefile("rb") as f:
+                answer = json.loads(f.readline())
+        return bool(answer["ok"] and answer["body"]["connected"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False

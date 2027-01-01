@@ -38,6 +38,10 @@ What "tested" means here: the type connected and carried traffic between two vir
 | Backhaul WebSocket TLS | `bh-wss` | TLS, server key pinned | experimental | yes, Backhaul lab |
 | Backhaul WebSocket TLS Mux | `bh-wssmux` | TLS, server key pinned | experimental | yes, Backhaul lab |
 | Backhaul UDP | `bh-udp` | no | experimental | yes, Backhaul lab |
+| BackPack Stealth | `bp-stealth` | Noise | experimental | yes, BackPack lab |
+| BackPack WSS Mux | `bp-wssmux` | TLS, token bound to the session | experimental | yes, BackPack lab |
+| BackPack KCP + FEC | `bp-kcp` | token key | experimental | yes, BackPack lab |
+| BackPack QUIC | `bp-quic` | TLS 1.3 | experimental | yes, BackPack lab |
 
 ## Features new in 6.0
 
@@ -67,4 +71,4 @@ Not tested: high load, capacity, long-running stability on real servers.
 
 ## Not supported
 
-Backhaul Premium (UTCPMUX, UWSMUX, TCPTUN, FAKETCPTUN: closed source), IPsec, SoftEther, FRP, Rathole, Hysteria 2, TUIC, VPP, DPDK, XDP.
+Backhaul Premium (UTCPMUX, UWSMUX, TCPTUN, FAKETCPTUN: closed source), IPsec, SoftEther, FRP, Rathole, BackPack transports other than the four above, Hysteria 2, TUIC, VPP, DPDK, XDP.

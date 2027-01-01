@@ -213,7 +213,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
 
     def test_registry_is_complete(self):
-        self.assertEqual(len(h.TYPES), 34)
+        self.assertEqual(len(h.TYPES), 38)
         self.assertEqual(sum(p["group"] == "emergency" for p in h.PROTOCOLS.values()), 10)
         for p in h.PROTOCOLS.values():
             for key in ("id", "name", "kind", "net", "overhead", "enc", "group", "level", "fit", "limit"):
@@ -350,6 +350,42 @@ class BackhaulTests(unittest.TestCase):
         client = self.shell("ROLE=foreign T_TYPE=bh-tcpmux T_TUNE=''; bh_config secret /c").stdout
         self.assertIn('remote_addr = "203.0.113.2:21001"', client)
         self.assertNotIn("ports =", client)
+
+    def test_backpack_config(self):
+        for ttype in ("bp-stealth", "bp-wssmux", "bp-kcp", "bp-quic"):
+            self.assertTrue(h.is_forward(ttype))
+            for side in ("iran", "foreign"):
+                conf = self.shell(f"ROLE={side} T_TYPE={ttype}; bp_config secret /c").stdout
+                # Both ends must prove the token, and the engine must not retune the server or open a page.
+                for line in ('peer_auth = "required"', "skip_optz = true", "web_port = 0", "sniffer = false"):
+                    self.assertIn(line, conf, (ttype, side))
+        iran = self.shell("T_TYPE=bp-wssmux; bp_config secret /c").stdout
+        for line in ('transport = "wssmux"', 'port_protocol = "both"', 'tls_cert = "/c/leaf.crt"', "mux_version = 2",
+                     '"203.0.113.1:2080=127.0.0.1:443"', '"127.0.0.1:27001=127.0.0.1:28001"'):
+            self.assertIn(line, iran)
+        foreign = self.shell("ROLE=foreign T_TYPE=bp-stealth; bp_config secret /c").stdout
+        self.assertIn('remote_addr = "203.0.113.2:21001"', foreign)
+        self.assertNotIn("ports =", foreign)
+        self.assertEqual(self.shell("bh_protos bp-kcp; bh_protos bh-wss").stdout.split("\n")[:2], ["tcp udp", "tcp"])
+
+    def test_backpack_engine_is_asked_for_its_connection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(os.path.join(folder, "sgre1.sock"))
+            server.listen()
+
+            def serve():
+                for connected in ("true", "false"):
+                    conn, _ = server.accept()
+                    with conn:
+                        conn.recv(100)
+                        conn.sendall(('{"ok":true,"body":{"connected":%s}}\n' % connected).encode())
+
+            threading.Thread(target=serve, daemon=True).start()
+            self.assertTrue(h.engine_connected("sgre1", folder))
+            self.assertFalse(h.engine_connected("sgre1", folder))
+            self.assertFalse(h.engine_connected("other", folder))
+            server.close()
 
     def test_round_trips_through_a_forwarder(self):
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
