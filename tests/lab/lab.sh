@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Two-server lab in network namespaces: iran (45.0.1.2) -- router -- foreign (45.0.2.2), plus an internet user (45.0.3.2).
-# lab.sh up | down | on <host> <command...> | block <gre|ipip|vxlan|wireguard> <both|to-foreign|to-iran> | unblock
+# lab.sh up | down | on <host> <command...> | block <gre|ipip|udp|tcp|UDP_PORT> <both|to-foreign|to-iran> | unblock | netem ...
+# Needs a kernel with the tunnel modules (any Ubuntu server, or a VM).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=${LAB_ROOT:-/tmp/sutaw-lab}; HOSTS="iran foreign user"
 net() { case $1 in iran) echo 1;; foreign) echo 2;; user) echo 3;; esac; }
@@ -29,9 +30,11 @@ on)
     h=$2; shift 2
     exec nsenter -t "$(cat "$ROOT/$h/run/holder")" -m -n env PATH="$HERE/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin" TMPDIR="$ROOT/$h/tmp" "$@";;
 block)
-    case $2 in gre) p=14747;; ipip) p=14704;; *) p=21000:21600;; esac
-    [[ $3 == to-iran ]] || ip netns exec lab-router iptables -A FORWARD -i r-iran -o r-foreign -p udp --dport $p -j DROP
-    [[ $3 == to-foreign ]] || ip netns exec lab-router iptables -A FORWARD -i r-foreign -o r-iran -p udp --dport $p -j DROP;;
+    case $2 in gre) m=(-p 47);; ipip) m=(-p 4);; udp|tcp) m=(-p "$2");; *) m=(-p udp --dport "$2");; esac
+    [[ $3 == to-iran ]] || ip netns exec lab-router iptables -A FORWARD -i r-iran -o r-foreign "${m[@]}" -j DROP
+    [[ $3 == to-foreign ]] || ip netns exec lab-router iptables -A FORWARD -i r-foreign -o r-iran "${m[@]}" -j DROP;;
+netem) # delay/loss/rate on the path between the servers, e.g. netem delay 40ms loss 1% rate 200mbit
+    shift; for h in iran foreign; do ip netns exec lab-router tc qdisc replace dev "r-$h" root netem "$@"; done;;
 unblock) ip netns exec lab-router iptables -F FORWARD;;
 *) grep '^# ' "$0"; exit 1;;
 esac

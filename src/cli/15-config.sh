@@ -37,7 +37,7 @@ save_global() {
 save_tunnel() {
     write_kv "$1" "ID=$T_ID" "NAME=$T_NAME" "PEER_IP=$T_PEER_IP" "LOCAL_TUN=$T_LOCAL_TUN" \
         "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN" \
-        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}"
+        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}" "DIAL=${T_DIAL:-}"
 }
 load_config() {
     parse_kv "$CONFIG" '' ROLE PUBLIC_IP IRAN_IP FOREIGN_IP SSH_PORT EXCLUDE_TCP EXCLUDE_UDP MTU
@@ -60,7 +60,7 @@ migrate_legacy() {
     valid_ip "$IRAN_IP" && valid_ip "$FOREIGN_IP" || die 'Invalid legacy endpoint addresses.'
     if [[ -z $(tunnel_ids) ]]; then
         # TARGET=public keeps v3 behaviour (DNAT to the Foreign public IP) so an old Foreign peer keeps accepting it.
-        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL=''
+        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL='' T_DIAL=''
         if [[ $ROLE == iran ]]; then T_PEER_IP=$FOREIGN_IP T_LOCAL_TUN=$LEGACY_NET.1 T_PEER_TUN=$LEGACY_NET.2
         else T_PEER_IP=$IRAN_IP T_LOCAL_TUN=$LEGACY_NET.2 T_PEER_TUN=$LEGACY_NET.1; fi
         save_tunnel "$TUN_DIR/1.conf"
@@ -87,28 +87,36 @@ tunnel_ids() {
     done | sort -n
 }
 load_tunnel_file() {
-    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL
+    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL
+}
+# Ports and ids that both ends derive from the shared inner subnet (10.B.C.0/30).
+tunnel_numbers() {
+    local -a o
+    IFS=. read -ra o <<< "$T_LOCAL_TUN"
+    T_IDX=$(( o[2] + (o[1] == 201 ? 256 : 0) ))
+    local base=$T_IDX
+    T_VNI=$(( o[1]*256 + o[2] ))
+    if [[ -n $T_PROBE ]]; then base=$((base+3000)) T_VNI=$((T_VNI+65536)); fi
+    T_UDP=${T_PORT:-$(( 21000 + base ))} T_WGPORT=$(( 22000 + base )) T_RELAY=$(( 23000 + base ))
 }
 load_tunnel() {
     local id=$1
-    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL
+    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL
     T_ID=$id; T_IF=$TUN_PREFIX$id; T_TARGET=${T_TARGET:-tun}
     [[ -z $T_AGENT_TOKEN ]] || valid_token "$T_AGENT_TOKEN" || die "Tunnel $id: invalid AGENT_TOKEN."
     T_TYPE=${T_TYPE:-gre}
     valid_type "$T_TYPE" || die "Tunnel $id: invalid TYPE."
     [[ -z $T_PORT ]] || valid_port "$T_PORT" || die "Tunnel $id: invalid PORT."
     [[ -z $T_CTRL ]] || valid_ctrl "$T_CTRL" || die "Tunnel $id: invalid CTRL."
-    [[ $T_TYPE != wireguard || -n $T_AGENT_TOKEN ]] || die "Tunnel $id: WireGuard needs a tunnel token; run the join command again."
+    ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a tunnel token; run the join command again."
+    valid_dial "$T_DIAL" || die "Tunnel $id: invalid DIAL."
     T_MTU=${T_MTU:-auto}; T_ENABLED=${T_ENABLED:-yes}; T_PORTS=${T_PORTS:-all}; T_CREATED=${T_CREATED:-0}
     valid_ip "$T_PEER_IP" && valid_ip "$T_LOCAL_TUN" && valid_ip "$T_PEER_TUN" || die "Tunnel $id: invalid addresses."
     valid_specs "$T_PORTS" && valid_mtu "$T_MTU" && valid_name "$T_NAME" || die "Tunnel $id: invalid ports/MTU/name."
     [[ $T_ENABLED == yes || $T_ENABLED == no ]] || die "Tunnel $id: invalid ENABLED."
     [[ $T_TARGET == tun || $T_TARGET == public ]] || die "Tunnel $id: invalid TARGET."
-    # Both ends derive the VXLAN id and the default UDP port from the shared inner subnet (10.B.C.0/30).
-    local -a o
-    IFS=. read -ra o <<< "$T_LOCAL_TUN"
-    T_VNI=$(( o[1]*256 + o[2] ))
-    T_UDP=${T_PORT:-$(( 21000 + o[2] + (o[1] == 201 ? 256 : 0) ))}
+    T_PROBE=''
+    tunnel_numbers
     # Where Iran sends forwarded traffic. The Foreign tunnel IP (default) makes UDP replies from
     # services bound to 0.0.0.0 leave with the right source address; "public" is the v3 behaviour.
     if [[ $T_TARGET == tun ]]; then T_DEST=$T_PEER_TUN; else T_DEST=$T_PEER_IP; fi

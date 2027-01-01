@@ -6,6 +6,7 @@ Usage: tools/build.py           write sutaw-gre.sh
        tools/build.py --check   fail if sutaw-gre.sh does not match src/
 """
 import base64
+import json
 import pathlib
 import sys
 
@@ -37,17 +38,35 @@ def assets():
     return "\n".join(lines + ["}"]) + "\n"
 
 
+def protocols():
+    return json.loads((SRC / "protocols.json").read_text(encoding="utf-8"))
+
+
+def protocol_tables():
+    """src/protocols.json as bash arrays, so shell and Python share one list."""
+    ps = protocols()
+    lines = ["# Generated from src/protocols.json", f'TYPES="{" ".join(p["id"] for p in ps)}"']
+    for var, key in (("NAME", "name"), ("KIND", "kind"), ("DEV", "dev"), ("NET", "net"), ("OVERHEAD", "overhead"), ("ENCAP", "encap"),
+                     ("PROTO", "proto"), ("VIA", "via"), ("DIAL", "dial"), ("DEPS", "deps")):
+        lines.append(f"declare -A P_{var}=(" + " ".join(f"[{p['id']}]='{p.get(key, '')}'" for p in ps) + ")")
+    return "\n".join(lines) + "\n"
+
+
+def protocol_dict():
+    return 'PROTOCOLS = {p["id"]: p for p in json.loads(r"""' + json.dumps(protocols(), ensure_ascii=False) + '""")}\nTYPES = tuple(PROTOCOLS)\n'
+
+
 def helper():
     parts = sorted((SRC / "helper").glob("*.py"))
     body = [p.read_text(encoding="utf-8").rstrip("\n") + "\n" for p in parts]
-    return "\n\n".join(body[:-1] + [assets(), body[-1]])
+    return "\n\n".join(body[:1] + [protocol_dict()] + body[1:-1] + [assets(), body[-1]])
 
 
 def build():
     parts = sorted((SRC / "cli").glob("*.sh"))
     body = [p.read_text(encoding="utf-8").rstrip("\n") + "\n" for p in parts]
     heredoc = "emit_helper() {\ncat <<'SUTAW_PY_EOF'\n" + helper() + "SUTAW_PY_EOF\n}\n"
-    return "\n".join(body[:-1] + [heredoc, body[-1]])
+    return "\n".join(body[:1] + [protocol_tables()] + body[1:-1] + [heredoc, body[-1]])
 
 
 if __name__ == "__main__":

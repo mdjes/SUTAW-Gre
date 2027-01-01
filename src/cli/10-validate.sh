@@ -18,6 +18,7 @@ valid_mtu() { [[ ${1:-} == auto ]] || { [[ ${1:-} =~ ^[1-9][0-9]{2,3}$ ]] && (( 
 valid_name() { [[ ${#1} -le 40 && $1 != *[\'\"\\\$\`\|\;\<\>\&]* && $1 != *[[:cntrl:]]* ]]; }
 valid_id() { [[ ${1:-} =~ ^[1-9][0-9]{0,2}$ ]] && (( 10#$1 <= 250 )); }
 valid_type() { [[ " $TYPES " == *" ${1:-} "* && -n ${1:-} ]]; }
+valid_dial() { [[ -z ${1:-} || $1 == iran || $1 == foreign ]]; }
 valid_token() { [[ ${1:-} =~ ^[0-9a-f]{64}$ ]]; }
 # Control channel of a node: master_ip:panel_port:certificate_sha256
 valid_ctrl() {

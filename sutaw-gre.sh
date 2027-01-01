@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# SUTAW-Gre | Multi-tunnel manager (GRE, IPIP, VXLAN, WireGuard) for Ubuntu/Debian
+# SUTAW Tunnel (SUTAW-Gre) | Multi-protocol tunnel manager for Ubuntu/Debian
 # Built from src/ by tools/build.py - edit the files there, not this one.
 # One Iran server -> many Foreign servers, per-port routing, live tunnel test, web panel.
 set -Eeuo pipefail
 umask 077
-VERSION="5.0.0"
+VERSION="5.9.0"
 UPDATE_URL="https://raw.githubusercontent.com/mdjes/SUTAW-Gre/main/sutaw-gre.sh"
 INSTALL_PATH=/usr/local/sbin/sutaw-gre.sh
 CONFIG=/etc/sutaw-gre.conf
@@ -27,10 +27,10 @@ PRIORITY=10500
 MARK=0x535554
 MASK=0xffffffff
 TUN_PREFIX=sgre
+PROBE_PREFIX=sgpr
 LEGACY_TUN=SUTAW-Gre
 LEGACY_NET=10.200.200
 MAX_TUNNELS=199
-TYPES="gre ipip vxlan wireguard"
 C_INPUT=SUTAWG_IN
 C_FORWARD=SUTAWG_FWD
 C_MANGLE=SUTAWG_MPR
@@ -82,6 +82,19 @@ self_install() {
 }
 ipt() { iptables -w 10 "$@"; }
 
+# Generated from src/protocols.json
+TYPES="gre gretap ipip vxlan geneve gre-udp ipip-udp gue wireguard openvpn-udp openvpn-tcp wg-tls wg-wss wg-quic wg-kcp"
+declare -A P_NAME=([gre]='GRE' [gretap]='GRETAP' [ipip]='IPIP' [vxlan]='VXLAN' [geneve]='GENEVE' [gre-udp]='GRE over UDP' [ipip-udp]='IPIP over UDP' [gue]='GUE' [wireguard]='WireGuard' [openvpn-udp]='OpenVPN UDP' [openvpn-tcp]='OpenVPN TCP' [wg-tls]='WireGuard + TLS' [wg-wss]='WireGuard + WSS' [wg-quic]='WireGuard + QUIC' [wg-kcp]='WireGuard + KCP')
+declare -A P_KIND=([gre]='kernel' [gretap]='kernel' [ipip]='kernel' [vxlan]='kernel' [geneve]='kernel' [gre-udp]='kernel' [ipip-udp]='kernel' [gue]='kernel' [wireguard]='wireguard' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='carrier' [wg-wss]='carrier' [wg-quic]='carrier' [wg-kcp]='carrier')
+declare -A P_DEV=([gre]='gre' [gretap]='gretap' [ipip]='ipip' [vxlan]='vxlan' [geneve]='geneve' [gre-udp]='gre' [ipip-udp]='ipip' [gue]='ipip' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='')
+declare -A P_NET=([gre]='gre' [gretap]='gre' [ipip]='ipip' [vxlan]='udp' [geneve]='udp' [gre-udp]='udp' [ipip-udp]='udp' [gue]='udp' [wireguard]='udp' [openvpn-udp]='udp' [openvpn-tcp]='tcp' [wg-tls]='tcp' [wg-wss]='tcp' [wg-quic]='udp' [wg-kcp]='udp')
+declare -A P_OVERHEAD=([gre]='24' [gretap]='38' [ipip]='20' [vxlan]='50' [geneve]='50' [gre-udp]='32' [ipip-udp]='28' [gue]='32' [wireguard]='60' [openvpn-udp]='90' [openvpn-tcp]='90' [wg-tls]='100' [wg-wss]='100' [wg-quic]='100' [wg-kcp]='100')
+declare -A P_ENCAP=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='fou' [ipip-udp]='fou' [gue]='gue' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='')
+declare -A P_PROTO=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='47' [ipip-udp]='4' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='' [wg-wss]='' [wg-quic]='' [wg-kcp]='')
+declare -A P_VIA=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='' [openvpn-tcp]='' [wg-tls]='tls' [wg-wss]='wss' [wg-quic]='quic' [wg-kcp]='kcp')
+declare -A P_DIAL=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='' [openvpn-udp]='True' [openvpn-tcp]='True' [wg-tls]='True' [wg-wss]='True' [wg-quic]='True' [wg-kcp]='True')
+declare -A P_DEPS=([gre]='' [gretap]='' [ipip]='' [vxlan]='' [geneve]='' [gre-udp]='' [ipip-udp]='' [gue]='' [wireguard]='wireguard-tools' [openvpn-udp]='openvpn' [openvpn-tcp]='openvpn' [wg-tls]='wireguard-tools gost' [wg-wss]='wireguard-tools gost' [wg-quic]='wireguard-tools gost' [wg-kcp]='wireguard-tools gost')
+
 # ---------------------------------------------------------------- validation
 valid_ip() {
     local ip=${1:-} o
@@ -102,6 +115,7 @@ valid_mtu() { [[ ${1:-} == auto ]] || { [[ ${1:-} =~ ^[1-9][0-9]{2,3}$ ]] && (( 
 valid_name() { [[ ${#1} -le 40 && $1 != *[\'\"\\\$\`\|\;\<\>\&]* && $1 != *[[:cntrl:]]* ]]; }
 valid_id() { [[ ${1:-} =~ ^[1-9][0-9]{0,2}$ ]] && (( 10#$1 <= 250 )); }
 valid_type() { [[ " $TYPES " == *" ${1:-} "* && -n ${1:-} ]]; }
+valid_dial() { [[ -z ${1:-} || $1 == iran || $1 == foreign ]]; }
 valid_token() { [[ ${1:-} =~ ^[0-9a-f]{64}$ ]]; }
 # Control channel of a node: master_ip:panel_port:certificate_sha256
 valid_ctrl() {
@@ -181,7 +195,7 @@ save_global() {
 save_tunnel() {
     write_kv "$1" "ID=$T_ID" "NAME=$T_NAME" "PEER_IP=$T_PEER_IP" "LOCAL_TUN=$T_LOCAL_TUN" \
         "PEER_TUN=$T_PEER_TUN" "PORTS=$T_PORTS" "MTU=$T_MTU" "ENABLED=$T_ENABLED" "CREATED=$T_CREATED" "TARGET=$T_TARGET" "AGENT_TOKEN=$T_AGENT_TOKEN" \
-        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}"
+        "TYPE=${T_TYPE:-gre}" "PORT=${T_PORT:-}" "CTRL=${T_CTRL:-}" "DIAL=${T_DIAL:-}"
 }
 load_config() {
     parse_kv "$CONFIG" '' ROLE PUBLIC_IP IRAN_IP FOREIGN_IP SSH_PORT EXCLUDE_TCP EXCLUDE_UDP MTU
@@ -204,7 +218,7 @@ migrate_legacy() {
     valid_ip "$IRAN_IP" && valid_ip "$FOREIGN_IP" || die 'Invalid legacy endpoint addresses.'
     if [[ -z $(tunnel_ids) ]]; then
         # TARGET=public keeps v3 behaviour (DNAT to the Foreign public IP) so an old Foreign peer keeps accepting it.
-        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL=''
+        T_ID=1 T_NAME=main T_PORTS=all T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=public T_AGENT_TOKEN='' T_TYPE=gre T_PORT='' T_CTRL='' T_DIAL=''
         if [[ $ROLE == iran ]]; then T_PEER_IP=$FOREIGN_IP T_LOCAL_TUN=$LEGACY_NET.1 T_PEER_TUN=$LEGACY_NET.2
         else T_PEER_IP=$IRAN_IP T_LOCAL_TUN=$LEGACY_NET.2 T_PEER_TUN=$LEGACY_NET.1; fi
         save_tunnel "$TUN_DIR/1.conf"
@@ -231,28 +245,36 @@ tunnel_ids() {
     done | sort -n
 }
 load_tunnel_file() {
-    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL
+    parse_kv "$1" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL
+}
+# Ports and ids that both ends derive from the shared inner subnet (10.B.C.0/30).
+tunnel_numbers() {
+    local -a o
+    IFS=. read -ra o <<< "$T_LOCAL_TUN"
+    T_IDX=$(( o[2] + (o[1] == 201 ? 256 : 0) ))
+    local base=$T_IDX
+    T_VNI=$(( o[1]*256 + o[2] ))
+    if [[ -n $T_PROBE ]]; then base=$((base+3000)) T_VNI=$((T_VNI+65536)); fi
+    T_UDP=${T_PORT:-$(( 21000 + base ))} T_WGPORT=$(( 22000 + base )) T_RELAY=$(( 23000 + base ))
 }
 load_tunnel() {
     local id=$1
-    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL
+    parse_kv "$TUN_DIR/$id.conf" T_ ID NAME PEER_IP LOCAL_TUN PEER_TUN PORTS MTU ENABLED CREATED TARGET AGENT_TOKEN TYPE PORT CTRL DIAL
     T_ID=$id; T_IF=$TUN_PREFIX$id; T_TARGET=${T_TARGET:-tun}
     [[ -z $T_AGENT_TOKEN ]] || valid_token "$T_AGENT_TOKEN" || die "Tunnel $id: invalid AGENT_TOKEN."
     T_TYPE=${T_TYPE:-gre}
     valid_type "$T_TYPE" || die "Tunnel $id: invalid TYPE."
     [[ -z $T_PORT ]] || valid_port "$T_PORT" || die "Tunnel $id: invalid PORT."
     [[ -z $T_CTRL ]] || valid_ctrl "$T_CTRL" || die "Tunnel $id: invalid CTRL."
-    [[ $T_TYPE != wireguard || -n $T_AGENT_TOKEN ]] || die "Tunnel $id: WireGuard needs a tunnel token; run the join command again."
+    ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a tunnel token; run the join command again."
+    valid_dial "$T_DIAL" || die "Tunnel $id: invalid DIAL."
     T_MTU=${T_MTU:-auto}; T_ENABLED=${T_ENABLED:-yes}; T_PORTS=${T_PORTS:-all}; T_CREATED=${T_CREATED:-0}
     valid_ip "$T_PEER_IP" && valid_ip "$T_LOCAL_TUN" && valid_ip "$T_PEER_TUN" || die "Tunnel $id: invalid addresses."
     valid_specs "$T_PORTS" && valid_mtu "$T_MTU" && valid_name "$T_NAME" || die "Tunnel $id: invalid ports/MTU/name."
     [[ $T_ENABLED == yes || $T_ENABLED == no ]] || die "Tunnel $id: invalid ENABLED."
     [[ $T_TARGET == tun || $T_TARGET == public ]] || die "Tunnel $id: invalid TARGET."
-    # Both ends derive the VXLAN id and the default UDP port from the shared inner subnet (10.B.C.0/30).
-    local -a o
-    IFS=. read -ra o <<< "$T_LOCAL_TUN"
-    T_VNI=$(( o[1]*256 + o[2] ))
-    T_UDP=${T_PORT:-$(( 21000 + o[2] + (o[1] == 201 ? 256 : 0) ))}
+    T_PROBE=''
+    tunnel_numbers
     # Where Iran sends forwarded traffic. The Foreign tunnel IP (default) makes UDP replies from
     # services bound to 0.0.0.0 leave with the right source address; "public" is the v3 behaviour.
     if [[ $T_TARGET == tun ]]; then T_DEST=$T_PEER_TUN; else T_DEST=$T_PEER_IP; fi
@@ -283,16 +305,16 @@ decode_code() {
     raw=$(b64url_dec "$body") || return 1
     [[ $raw != *$'\n'* ]] || return 1
     J_TYPE=${raw%%|*}
-    J_TTYPE=gre J_UDP='' J_TOKEN='' J_PPORT='' J_FP=''
+    J_TTYPE=gre J_UDP='' J_TOKEN='' J_PPORT='' J_FP='' J_DIAL=''
     case $J_TYPE in
         j) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU <<< "$raw"
            valid_ip "$J_IRAN" && valid_ip "$J_FOREIGN" && valid_ip "$J_ITUN" && valid_ip "$J_FTUN" &&
                valid_specs "$J_PORTS" && valid_mtu "$J_MTU";;
-        k) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU J_TTYPE J_UDP J_TOKEN J_PPORT J_FP <<< "$raw"
+        k) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU J_TTYPE J_UDP J_TOKEN J_PPORT J_FP J_DIAL <<< "$raw"
            J_TYPE=j
            J_UDP=${J_UDP#-} J_TOKEN=${J_TOKEN#-} J_PPORT=${J_PPORT#-} J_FP=${J_FP#-}
            valid_ip "$J_IRAN" && valid_ip "$J_FOREIGN" && valid_ip "$J_ITUN" && valid_ip "$J_FTUN" &&
-               valid_specs "$J_PORTS" && valid_mtu "$J_MTU" && valid_type "$J_TTYPE" &&
+               valid_specs "$J_PORTS" && valid_mtu "$J_MTU" && valid_type "$J_TTYPE" && valid_dial "$J_DIAL" &&
                { [[ -z $J_UDP ]] || valid_port "$J_UDP"; } && { [[ -z $J_TOKEN ]] || valid_token "$J_TOKEN"; } &&
                { [[ -z $J_PPORT ]] || valid_ctrl "$J_IRAN:$J_PPORT:$J_FP"; };;
         i) IFS='|' read -r _ J_IRAN J_PPORT J_TOKEN J_FP <<< "$raw"
@@ -303,6 +325,378 @@ decode_code() {
         *) return 1;;
     esac
 }
+
+# ---------------------------------------------------------------- tunnel adapters
+# One adapter per kind: kernel, wireguard, openvpn, carrier (WireGuard carried by GOST). The P_* tables come from
+# src/protocols.json. An adapter works on the loaded tunnel (T_*), which is a real tunnel or a temporary probe.
+RUN_DIR=/run/sutaw-gre
+CARRIER_UNIT=sutaw-tunnel@.service
+GOST_BIN=$LIB_DIR/gost
+GOST_URL=https://github.com/mdjes/SUTAW-Gre/releases/download/carriers-1/gost-linux
+declare -A GOST_SHA=(
+    [amd64]=c65a95c8a6b239fd14da231c755eda999b8ab4fc8550fe2ffb239c062235d68b
+    [arm64]=81f7b46c135208a784d6fc1b0be26f8537163c6057e38a98cfc6a4297fb5ab75
+)
+machine_arch() { case $(uname -m) in x86_64) echo amd64;; aarch64) echo arm64;; *) uname -m;; esac; }
+uses_gost() { [[ ${P_KIND[$1]} == carrier ]]; }
+needs_token() { [[ ${P_KIND[$1]} != kernel ]]; }
+# The side that opens the connection (only for types with a client and a server).
+is_dialer() { [[ $ROLE == "${T_DIAL:-iran}" ]]; }
+
+# --- secrets: everything comes from the tunnel's 256-bit token, which both ends already share
+derive() { printf '%s|%s|%s' "$1" "$2" "$T_AGENT_TOKEN" | openssl dgst -sha256 -binary; }
+wg_priv() { derive sutaw-wg "$1" | base64 -w0; }
+wg_pub() {
+    { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; base64 -d <<< "$1"; } |
+        openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64 -w0
+}
+# A private CA per tunnel: both ends derive the same CA key, then sign their own leaf key with it.
+# Fixed dates, because server clocks are often wrong. The directory is root-only and lives in /run.
+make_certs() {
+    local d=$1 use=$2
+    { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; derive sutaw-ca key; } | openssl pkey -inform DER -out "$d/ca.key"
+    cat > "$d/ca.cnf" <<EOF
+[ca]
+default_ca=d
+[d]
+database=$d/index
+new_certs_dir=$d
+rand_serial=yes
+default_md=default
+policy=p
+unique_subject=no
+[p]
+commonName=supplied
+[req]
+distinguished_name=dn
+prompt=no
+[dn]
+CN=node
+[v3ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign
+subjectKeyIdentifier=hash
+[v3leaf]
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=${use}Auth
+subjectAltName=IP:$PUBLIC_IP
+EOF
+    : > "$d/index"
+    local dates=(-startdate 20200101000000Z -enddate 20491231235959Z -batch -notext -config "$d/ca.cnf")
+    openssl req -new -key "$d/ca.key" -subj /CN=ca -config "$d/ca.cnf" -out "$d/ca.csr" &&
+        openssl ca "${dates[@]}" -selfsign -keyfile "$d/ca.key" -extensions v3ca -in "$d/ca.csr" -out "$d/ca.crt" &&
+        openssl genpkey -algorithm ed25519 -out "$d/leaf.key" &&
+        openssl req -new -key "$d/leaf.key" -subj /CN=node -config "$d/ca.cnf" -out "$d/leaf.csr" &&
+        openssl ca "${dates[@]}" -keyfile "$d/ca.key" -cert "$d/ca.crt" -extensions v3leaf -in "$d/leaf.csr" -out "$d/leaf.crt"
+}
+
+# --- carrier processes, supervised by systemd
+write_carrier_unit() {
+    [[ -f $UNIT_DIR/$CARRIER_UNIT && ${1:-} != force ]] && return 0
+    cat > "$UNIT_DIR/$CARRIER_UNIT" <<EOF
+[Unit]
+Description=SUTAW tunnel carrier %i
+After=network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/bin/bash $RUN_DIR/carriers/%i/run
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+EOF
+    chmod 644 "$UNIT_DIR/$CARRIER_UNIT"
+    systemctl daemon-reload
+}
+carrier_unit() { printf 'sutaw-tunnel@%s.service' "$T_IF"; }
+stop_carrier() { # IFACE
+    [[ $1 =~ ^[A-Za-z0-9-]+$ && -d /run/sutaw-gre/carriers/$1 ]] || return 0
+    systemctl stop "sutaw-tunnel@$1.service" >/dev/null 2>&1 || :
+    rm -rf "/run/sutaw-gre/carriers/$1"
+}
+start_carrier() {
+    write_carrier_unit
+    systemctl reset-failed "$(carrier_unit)" 2>/dev/null || :
+    systemctl start "$(carrier_unit)"
+}
+new_carrier_dir() {
+    stop_carrier "$T_IF"
+    CDIR=$RUN_DIR/carriers/$T_IF
+    mkdir -p "$CDIR"; chmod 700 "$RUN_DIR" "$CDIR"
+}
+port_taken() { [[ -n $(ss -Hln"${1:0:1}" "sport = :$2" 2>/dev/null) ]]; }
+
+# --- kernel adapter
+up_kernel() {
+    local -a dev=(type "${P_DEV[$T_TYPE]}") encap=() fou=(gue)
+    if [[ -n ${P_ENCAP[$T_TYPE]} ]]; then
+        [[ ${P_ENCAP[$T_TYPE]} == gue ]] || fou=(ipproto "${P_PROTO[$T_TYPE]}")
+        modprobe fou 2>/dev/null || :
+        ip fou del port "$T_UDP" 2>/dev/null || :
+        ip fou add port "$T_UDP" "${fou[@]}" || return 1
+        mkdir -p "$RUN_DIR/fou"; printf '%s\n' "$T_UDP" > "$RUN_DIR/fou/$T_IF"
+        encap=(encap "${P_ENCAP[$T_TYPE]}" encap-sport "$T_UDP" encap-dport "$T_UDP" encap-csum)
+    fi
+    case ${P_DEV[$T_TYPE]} in
+        gre|gretap)
+            dev+=(local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255)
+            # A probe may run next to a GRE tunnel between the same two servers; a key tells them apart.
+            [[ -z $T_PROBE ]] || dev+=(key "$T_VNI");;
+        ipip) dev+=(local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255);;
+        # A fixed source port keeps both directions in one UDP flow, which stateful firewalls on the path accept.
+        vxlan) dev+=(id "$T_VNI" local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 dstport "$T_UDP" srcport "$T_UDP" "$((T_UDP+1))" nolearning);;
+        geneve) dev+=(id "$T_VNI" remote "$T_PEER_IP" ttl 255 dstport "$T_UDP");;
+    esac
+    ip link add "$T_IF" "${dev[@]}" "${encap[@]}"
+}
+# --- WireGuard adapter: up_wireguard [ENDPOINT|none] [LISTEN_PORT]
+up_wireguard() {
+    local endpoint=${1:-$T_PEER_IP:$T_UDP} port=${2:-$T_UDP} other=foreign keys rc=0
+    local -a ep=()
+    [[ $ROLE == foreign ]] && other=iran
+    [[ $endpoint == none ]] || ep=(endpoint "$endpoint" persistent-keepalive 15)
+    keys=$(mktemp -d)
+    wg_priv "$ROLE" > "$keys/priv"; wg_priv psk > "$keys/psk"
+    ip link add "$T_IF" type wireguard &&
+        wg set "$T_IF" listen-port "$port" private-key "$keys/priv" peer "$(wg_pub "$(wg_priv "$other")")" \
+            preshared-key "$keys/psk" allowed-ips 0.0.0.0/0 "${ep[@]}" || rc=1
+    rm -rf "$keys"
+    return "$rc"
+}
+# --- OpenVPN adapter: TLS with a private CA and tls-crypt, on a tun device that outlives restarts of the process
+up_openvpn() {
+    local net=${P_NET[$T_TYPE]} side=server proto=udp4 i
+    is_dialer && side=client
+    [[ $net == tcp ]] && proto=tcp4-$side
+    new_carrier_dir
+    if [[ $side == server ]] && port_taken "$net" "$T_UDP"; then warn "Port $T_UDP is used by another program."; return 1; fi
+    make_certs "$CDIR" "$side" 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
+    {
+        echo '-----BEGIN OpenVPN Static key V1-----'
+        for i in 1 2 3 4 5 6 7 8; do derive sutaw-tc "$i" | od -An -v -tx1 | tr -d ' '; done
+        echo '-----END OpenVPN Static key V1-----'
+    } > "$CDIR/tc.key"
+    {
+        printf '%s\n' "dev $T_IF" 'dev-type tun' "proto $proto" "tls-$side" "ca $CDIR/ca.crt" "cert $CDIR/leaf.crt" "key $CDIR/leaf.key" \
+            "tls-crypt $CDIR/tc.key" 'tls-version-min 1.2' 'data-ciphers AES-256-GCM:CHACHA20-POLY1305' 'data-ciphers-fallback AES-256-GCM' \
+            'ifconfig-noexec' 'route-noexec' "tun-mtu $TUN_MTU" 'mssfix 0' 'ping 5' 'ping-restart 20' 'persist-tun' 'persist-key' 'verb 1' \
+            'setenv opt disable-dco' 'script-security 1'
+        if [[ $side == client ]]; then printf '%s\n' 'remote-cert-tls server' "remote $T_PEER_IP $T_UDP" 'nobind' 'connect-retry 2 10'
+        else printf '%s\n' 'remote-cert-tls client' 'dh none' "local $PUBLIC_IP" "lport $T_UDP"; fi
+    } > "$CDIR/openvpn.conf"
+    printf 'exec %s --config %q\n' "$(command -v openvpn)" "$CDIR/openvpn.conf" > "$CDIR/run"
+    ip tuntap add dev "$T_IF" mode tun || return 1
+    start_carrier
+}
+# --- WireGuard inside a TLS, WebSocket, QUIC or KCP connection made by GOST
+up_carrier() {
+    local via=${P_VIA[$T_TYPE]} pass auth
+    pass=$(derive sutaw-relay auth | od -An -v -tx1 | tr -d ' \n')
+    auth="\"auth\":{\"username\":\"sutaw\",\"password\":\"$pass\"}"
+    new_carrier_dir
+    if is_dialer; then
+        make_certs "$CDIR" client 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
+        cat > "$CDIR/gost.json" <<EOF
+{"log":{"level":"warn"},"services":[{"name":"in","addr":"127.0.0.1:$T_RELAY","handler":{"type":"udp","chain":"c"},
+"listener":{"type":"udp","metadata":{"keepalive":true,"ttl":"60s"}},"forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}],
+"chains":[{"name":"c","hops":[{"name":"h","nodes":[{"name":"peer","addr":"$T_PEER_IP:$T_UDP","connector":{"type":"relay",$auth},
+"dialer":{"type":"$via","tls":{"caFile":"$CDIR/ca.crt","secure":true,"serverName":"$T_PEER_IP"}}}]}]}]}
+EOF
+    else
+        if port_taken "${P_NET[$T_TYPE]}" "$T_UDP"; then warn "Port $T_UDP is used by another program."; return 1; fi
+        make_certs "$CDIR" server 2> "$CDIR/openssl.log" || { warn 'Certificate generation failed.'; return 1; }
+        # The relay has one fixed destination (the local WireGuard port), so it can never be used as an open proxy.
+        cat > "$CDIR/gost.json" <<EOF
+{"log":{"level":"warn"},"services":[{"name":"out","addr":"$PUBLIC_IP:$T_UDP","handler":{"type":"relay",$auth},
+"listener":{"type":"$via","tls":{"certFile":"$CDIR/leaf.crt","keyFile":"$CDIR/leaf.key"}},
+"forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}]}
+EOF
+    fi
+    printf 'export GOGC=50\nexec %q -C %q\n' "$GOST_BIN" "$CDIR/gost.json" > "$CDIR/run"
+    start_carrier || return 1
+    if is_dialer; then up_wireguard "127.0.0.1:$T_RELAY" "$T_WGPORT"; else up_wireguard none "$T_WGPORT"; fi
+}
+
+# --- lifecycle
+make_tunnel() {
+    if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr add "$T_LOCAL_TUN/30" dev "$T_IF" &&
+        ip link set dev "$T_IF" up; then
+        printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
+        return 0
+    fi
+    drop_tunnel "$T_IF" || :
+    return 1
+}
+drop_tunnel() { # IFACE
+    stop_carrier "$1"
+    ip link del "$1" 2>/dev/null || ip tunnel del "$1" 2>/dev/null || :
+    if [[ -f $RUN_DIR/fou/$1 ]]; then
+        ip fou del port "$(cat "$RUN_DIR/fou/$1")" 2>/dev/null || :
+        rm -f "$RUN_DIR/fou/$1"
+    fi
+    [[ ! -e /sys/class/net/$1 ]]
+}
+# Rules for the encapsulated packets themselves. They are the only ones that depend on the tunnel type.
+tunnel_outer_rules() {
+    local net=${P_NET[$T_TYPE]} dir=--dport
+    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP") match
+    case $net in
+        gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
+        ipip) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 4 "${tag[@]}" -j ACCEPT; return;;
+    esac
+    if [[ -n ${P_DIAL[$T_TYPE]} ]]; then
+        # The listening end answers only the peer.
+        if is_dialer; then dir=--sport
+        else ipt -I "$C_INPUT" 1 -i "$WAN_IF" -d "$PUBLIC_IP" -p "$net" --dport "$T_UDP" "${tag[@]}" -j DROP; fi
+    fi
+    match=("${ends[@]}" -p "$net" "$dir" "$T_UDP" "${tag[@]}")
+    ipt -I "$C_INPUT" 1 "${match[@]}" -j ACCEPT
+    # An "all ports" tunnel must not forward the packets that carry a tunnel.
+    if [[ $ROLE == iran ]]; then
+        ipt -t mangle -I "$C_MANGLE" 1 "${match[@]}" -j RETURN
+        ipt -t nat -I "$C_NAT_PRE" 1 "${match[@]}" -j RETURN
+    fi
+}
+drop_outer_rules() { # IFACE
+    del_rules_matching filter "$C_INPUT" "--comment \"?outer-$1\"? "
+    if [[ $ROLE == iran ]]; then
+        del_rules_matching mangle "$C_MANGLE" "--comment \"?outer-$1\"? "
+        del_rules_matching nat "$C_NAT_PRE" "--comment \"?outer-$1\"? "
+    fi
+}
+tunnel_ok() {
+    local link
+    link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
+    case ${P_KIND[$T_TYPE]} in
+        kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_PEER_IP "* ]] || return 1
+                [[ -z ${P_ENCAP[$T_TYPE]} || $link == *"encap ${P_ENCAP[$T_TYPE]} "* ]] || return 1;;
+        openvpn) [[ -d $RUN_DIR/carriers/$T_IF && $link == *" tun "* ]] || return 1;;
+        *) [[ $link == *wireguard* ]] || return 1;;
+    esac
+    ip -o link show dev "$T_IF" | grep -Eq '<[^>]*\bUP\b' || return 1
+    ip -o -4 addr show dev "$T_IF" | grep -Fq "$T_LOCAL_TUN/30"
+}
+
+# --- requirements
+# type_supported TYPE [--installable]: works right now / would work after installing its packages.
+type_supported() {
+    valid_type "$1" || return 1
+    local probe=sgrechk need=${P_DEV[$1]}
+    local -a opts=()
+    if [[ -n ${P_ENCAP[$1]} ]]; then
+        modprobe fou 2>/dev/null || :
+        ip fou add port 20999 ipproto 47 2>/dev/null || return 1
+        ip fou del port 20999 2>/dev/null || :
+    fi
+    case ${P_KIND[$1]} in
+        openvpn) modprobe tun 2>/dev/null || :; [[ -c /dev/net/tun ]] || return 1;;
+        wireguard|carrier) need=wireguard;;
+    esac
+    case $need in
+        gre|gretap|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
+        vxlan) opts=(id 1 dstport 4789);;
+        geneve) opts=(id 1 remote 127.0.0.2);;
+    esac
+    if [[ -n $need ]]; then
+        ip link del "$probe" 2>/dev/null || :
+        ip link add "$probe" type "$need" "${opts[@]}" 2>/dev/null || return 1
+        ip link del "$probe" 2>/dev/null || :
+    fi
+    [[ ${2:-} == --installable ]] && return 0
+    [[ ${P_DEPS[$1]} != *wireguard-tools* ]] || command -v wg >/dev/null || return 1
+    [[ ${P_DEPS[$1]} != *openvpn* ]] || command -v openvpn >/dev/null || return 1
+    ! uses_gost "$1" || gost_ok
+}
+types_json() {
+    local t ready='' later=''
+    for t in $TYPES; do
+        if type_supported "$t"; then ready+="\"$t\","
+        elif type_supported "$t" --installable; then later+="\"$t\","; fi
+    done
+    printf '{"ready":[%s],"installable":[%s]}\n' "${ready%,}" "${later%,}"
+}
+apt_install() {
+    local -a get=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y --no-install-recommends "$@")
+    log "Installing $*..."
+    timeout 180 "${get[@]}" >/dev/null 2>&1 || { timeout 120 apt-get update && timeout 180 "${get[@]}"; } >/dev/null 2>&1
+}
+gost_ok() {
+    local want=${GOST_SHA[$(machine_arch)]:-none}
+    [[ -x $GOST_BIN && $(sha256sum "$GOST_BIN" | cut -d' ' -f1) == "$want" ]]
+}
+# install_gost [FILE]: from our release page or a local .xz / plain file; only the exact pinned build is accepted.
+install_gost() (
+    arch=$(machine_arch) src=${1:-}
+    [[ -n ${GOST_SHA[$arch]:-} ]] || die "GOST is not available for $arch."
+    gost_ok && exit 0
+    command -v xz >/dev/null || apt_install xz-utils || die 'xz-utils could not be installed.'
+    mkdir -p "$LIB_DIR"; tmp=$(mktemp -d "$LIB_DIR/gost.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+    if [[ -z $src ]]; then
+        log 'Downloading GOST...'
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 240 "$GOST_URL-$arch.xz" -o "$tmp/gost.xz" ||
+            die 'GOST could not be downloaded. Copy its file to this server and run: mdtun carrier-install FILE'
+        src=$tmp/gost.xz
+    fi
+    [[ -f $src ]] || die "No such file: $src"
+    xz -dc "$src" > "$tmp/gost" 2>/dev/null || cp "$src" "$tmp/gost"
+    [[ $(sha256sum "$tmp/gost" | cut -d' ' -f1) == "${GOST_SHA[$arch]}" ]] || die 'GOST checksum does not match; nothing was installed.'
+    chmod 755 "$tmp/gost"; mv -f "$tmp/gost" "$GOST_BIN"
+)
+# Installs what a tunnel type needs and checks that this kernel supports it.
+ensure_type() {
+    local t=$1
+    valid_type "$t" || die "Invalid tunnel type (one of: $TYPES)"
+    type_supported "$t" && return 0
+    type_supported "$t" --installable || die "This server's kernel does not support ${P_NAME[$t]} tunnels."
+    if [[ ${P_DEPS[$t]} == *wireguard-tools* ]] && ! command -v wg >/dev/null; then
+        apt_install wireguard-tools && command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
+    fi
+    if [[ ${P_DEPS[$t]} == *openvpn* ]] && ! command -v openvpn >/dev/null; then
+        apt_install openvpn && command -v openvpn >/dev/null || die 'OpenVPN could not be installed (apt-get install openvpn).'
+    fi
+    if uses_gost "$t"; then install_gost || exit 1; fi
+    type_supported "$t" || die "${P_NAME[$t]} is not usable on this server."
+}
+
+# ---------------------------------------------------------------- probes
+# A probe is a second, temporary tunnel of another type next to the running one. It shows whether that type gets
+# through, and how fast it is, without touching live traffic.
+load_probe() { # ID TYPE
+    load_tunnel "$1"
+    T_TYPE=$2 T_PROBE=1 T_IF=$PROBE_PREFIX$1 T_MTU=auto T_PORT=''
+    tunnel_numbers
+    local net=10.$((202 + T_IDX / 256)).$((T_IDX % 256)) mine=${T_LOCAL_TUN##*.}
+    T_LOCAL_TUN=$net.$mine T_PEER_TUN=$net.$((3-mine))
+}
+probe_up() {
+    root; SUTAW_QUIET=1 load_config; lock_runtime
+    local id=$1 current
+    valid_id "$id" && [[ -f $TUN_DIR/$id.conf && -f $STATE/active ]] || die 'Unknown tunnel id or service stopped.'
+    valid_type "${2:-}" || die 'Invalid tunnel type.'
+    SUTAW_QUIET=1 load_tunnel "$id"; current=$T_TYPE
+    [[ ${P_DEV[$current]} != ipip || ${P_DEV[$2]} != ipip || ! -e /sys/class/net/$T_IF ]] ||
+        die 'IPIP types cannot be tested next to a running IPIP tunnel.'
+    SUTAW_QUIET=1 load_probe "$id" "$2"
+    ! needs_token "$T_TYPE" || [[ -n $T_AGENT_TOKEN ]] || die 'This tunnel has no token yet; run its join command on the other server once.'
+    type_supported "$T_TYPE" || die "${P_NAME[$T_TYPE]} is not ready on this server."
+    preflight_global
+    probe_clean "$id"
+    tunnel_preflight && make_tunnel || die "Could not create a ${P_NAME[$T_TYPE]} test tunnel."
+    tunnel_outer_rules
+    ipt -I "$C_INPUT" 1 -i "$T_IF" -s "$T_PEER_TUN" -d "$T_LOCAL_TUN" -m conntrack ! --ctstate INVALID -j ACCEPT
+    printf '%s %s %s\n' "$T_IF" "$T_LOCAL_TUN" "$T_PEER_TUN"
+}
+probe_clean() { # ID
+    local ifc=$PROBE_PREFIX$1
+    drop_tunnel "$ifc" || :
+    drop_outer_rules "$ifc"
+    del_rules_matching filter "$C_INPUT" "-i $ifc "
+}
+probe_down() { root; SUTAW_QUIET=1 load_config; lock_runtime; valid_id "${1:-}" && probe_clean "$1"; }
 
 # ---------------------------------------------------------------- runtime
 lock_runtime() {
@@ -324,7 +718,7 @@ remove_chain() {
 # All SUTAW GRE interfaces: v4 sgreN plus the v2/v3 interface name.
 owned_ifaces() {
     ip -o link show 2>/dev/null | awk -F': ' '{split($2,a,"@"); print a[1]}' |
-        grep -E "^(${TUN_PREFIX}[0-9]{1,3}|${LEGACY_TUN})$" || :
+        grep -E "^((${TUN_PREFIX}|${PROBE_PREFIX})[0-9]{1,3}|${LEGACY_TUN})$" || :
 }
 # Removes only SUTAW-named chains/interfaces and the exact SUTAW rule; this also cleans v2/v3 leftovers
 # (the v2->v3 upgrade bug: old runtime stayed up and blocked the new install).
@@ -337,8 +731,9 @@ cleanup_runtime() {
     ip route del unreachable default metric 42760 table "$TABLE" 2>/dev/null || :
     for i in $(owned_ifaces); do
         ip route flush table "$TABLE" dev "$i" 2>/dev/null || :
-        ip link del "$i" 2>/dev/null || ip tunnel del "$i" 2>/dev/null || rc=1
+        drop_tunnel "$i" || rc=1
     done
+    for i in "$RUN_DIR"/carriers/*/; do [[ ! -d $i ]] || stop_carrier "$(basename "$i")"; done
     if (( rc == 0 )); then
         rm -f "$STATE/active" "$STATE/owns-table" "$STATE/route-destination" "$STATE/peer-health" "$STATE/mtu"
         rm -rf "$STATE/tunnels"
@@ -360,8 +755,7 @@ tunnel_preflight() {
     wan_mtu=$(cat "/sys/class/net/$dev/mtu")
     route_mtu=$(awk '{for(i=1;i<NF;i++) if($i=="mtu"){print $(i+1);exit}}' <<< "$route")
     if [[ $route_mtu =~ ^[0-9]+$ ]] && (( route_mtu < wan_mtu )); then wan_mtu=$route_mtu; fi
-    local overhead
-    case $T_TYPE in ipip) overhead=20;; vxlan) overhead=50;; wireguard) overhead=60;; *) overhead=24;; esac
+    local overhead=${P_OVERHEAD[$T_TYPE]}
     TUN_MTU=$((wan_mtu-overhead))
     local want=$T_MTU
     [[ $want == auto ]] && want=$MTU
@@ -370,77 +764,6 @@ tunnel_preflight() {
     elif (( want < TUN_MTU )); then TUN_MTU=$want; fi
     (( TUN_MTU >= 576 )) || { warn "Tunnel $T_ID: underlying MTU too small."; return 1; }
     MSS=$((TUN_MTU-40))
-}
-# WireGuard keys are derived from the tunnel's 256-bit token, which both ends already share,
-# so changing the tunnel type never needs a key exchange.
-wg_priv() { printf 'sutaw-wg|%s|%s' "$1" "$T_AGENT_TOKEN" | openssl dgst -sha256 -binary | base64 -w0; }
-wg_pub() {
-    { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20'; base64 -d <<< "$1"; } |
-        openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64 -w0
-}
-make_wireguard() {
-    local other=foreign keys rc=0
-    [[ $ROLE == foreign ]] && other=iran
-    keys=$(mktemp -d)
-    wg_priv "$ROLE" > "$keys/priv"; wg_priv psk > "$keys/psk"
-    ip link add "$T_IF" type wireguard &&
-        wg set "$T_IF" listen-port "$T_UDP" private-key "$keys/priv" peer "$(wg_pub "$(wg_priv "$other")")" \
-            preshared-key "$keys/psk" endpoint "$T_PEER_IP:$T_UDP" allowed-ips 0.0.0.0/0 persistent-keepalive 15 || rc=1
-    rm -rf "$keys"
-    return "$rc"
-}
-# Installs what a tunnel type needs and checks that this kernel supports it.
-ensure_type() {
-    local t=$1
-    if [[ $t == wireguard ]] && ! command -v wg >/dev/null; then
-        log 'Installing wireguard-tools...'
-        timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools >/dev/null 2>&1 ||
-            { timeout 120 apt-get update && timeout 180 env DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools; } >/dev/null 2>&1 || :
-        command -v wg >/dev/null || die 'WireGuard tools could not be installed (apt-get install wireguard-tools).'
-    fi
-    type_supported "$t" || die "This server's kernel does not support $t tunnels."
-}
-type_supported() {
-    local probe=sgrechk
-    local -a opts=()
-    case $1 in
-        gre|ipip) opts=(local 127.0.0.1 remote 127.0.0.2);;
-        vxlan) opts=(id 1 dstport 4789);;
-        wireguard) ;;
-        *) return 1;;
-    esac
-    ip link del "$probe" 2>/dev/null || :
-    ip link add "$probe" type "$1" "${opts[@]}" 2>/dev/null || return 1
-    ip link del "$probe" 2>/dev/null || :
-}
-make_tunnel() {
-    case $T_TYPE in
-        gre) ip tunnel add "$T_IF" mode gre local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 || return 1;;
-        ipip) ip tunnel add "$T_IF" mode ipip local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 || return 1;;
-        # A fixed source port keeps both directions in one UDP flow, which stateful firewalls on the path accept.
-        vxlan) ip link add "$T_IF" type vxlan id "$T_VNI" local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 \
-                   dstport "$T_UDP" srcport "$T_UDP" "$((T_UDP+1))" nolearning || return 1;;
-        wireguard) make_wireguard || return 1;;
-    esac
-    ip link set dev "$T_IF" mtu "$TUN_MTU"
-    ip -4 addr add "$T_LOCAL_TUN/30" dev "$T_IF"
-    ip link set dev "$T_IF" up
-    printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
-}
-# Rules for the encapsulated packets themselves. They are the only ones that depend on the tunnel type.
-tunnel_outer_rules() {
-    local -a match
-    case $T_TYPE in
-        gre) match=(-p 47);;
-        ipip) match=(-p 4);;
-        *) match=(-p udp --dport "$T_UDP");;
-    esac
-    ipt -I "$C_INPUT" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j ACCEPT
-    # An "all ports" tunnel must not forward the UDP packets that carry a tunnel.
-    if [[ $ROLE == iran && ( $T_TYPE == vxlan || $T_TYPE == wireguard ) ]]; then
-        ipt -t mangle -I "$C_MANGLE" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j RETURN
-        ipt -t nat -I "$C_NAT_PRE" 1 -i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP" "${match[@]}" -j RETURN
-    fi
 }
 del_rules_matching() { # TABLE CHAIN PATTERN
     local line
@@ -453,22 +776,17 @@ del_rules_matching() { # TABLE CHAIN PATTERN
 }
 # Rebuild one tunnel's interface (new type, MTU or a repair) without touching the other tunnels.
 tunnel_swap() {
-    local id=$1 peer
+    local id=$1
     lock_runtime
     load_tunnel "$id"
     [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
     preflight_global
-    peer=${T_PEER_IP//./\\.}
-    ip link del "$T_IF" 2>/dev/null || ip tunnel del "$T_IF" 2>/dev/null || :
-    del_rules_matching filter "$C_INPUT" "-s $peer/32 .*-i $WAN_IF "
+    probe_clean "$id"
+    drop_tunnel "$T_IF" || :
+    drop_outer_rules "$T_IF"
     del_rules_matching mangle "$C_MSS_FWD" "-[io] $T_IF "
     del_rules_matching mangle "$C_MSS_OUT" "-o $T_IF "
-    if [[ $ROLE == iran ]]; then
-        del_rules_matching mangle "$C_MANGLE" "-s $peer/32 .*-j RETURN"
-        del_rules_matching nat "$C_NAT_PRE" "-s $peer/32 .*-j RETURN"
-    fi
     if ! tunnel_preflight || ! make_tunnel; then
-        ip link del "$T_IF" 2>/dev/null || :
         printf 'error\n' > "$STATE/tunnels/$id"
         return 1
     fi
@@ -570,7 +888,6 @@ apply() {
         if ! tunnel_preflight; then printf 'error\n' > "$STATE/tunnels/$id"; continue; fi
         if ! make_tunnel; then
             warn "Tunnel $id: could not create a $T_TYPE interface."
-            ip link del "$T_IF" 2>/dev/null || :
             printf 'error\n' > "$STATE/tunnels/$id"; continue
         fi
         tunnel_outer_rules
@@ -600,17 +917,6 @@ stop_runtime() {
     cleanup_runtime || die 'Cleanup incomplete.'
     ok 'SUTAW-Gre runtime stopped.'
 }
-tunnel_ok() {
-    local link
-    link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
-    case $T_TYPE in
-        wireguard) [[ $link == *wireguard* ]] || return 1;;
-        vxlan) [[ $link == *"vxlan id $T_VNI remote $T_PEER_IP "* ]] || return 1;;
-        *) [[ $link == *"$T_TYPE"*"remote $T_PEER_IP "* ]] || return 1;;
-    esac
-    ip -o link show dev "$T_IF" | grep -Eq '<[^>]*\bUP\b' || return 1
-    ip -o -4 addr show dev "$T_IF" | grep -Fq "$T_LOCAL_TUN/30"
-}
 local_health() {
     local t p c id
     [[ -f $STATE/active ]] || return 1
@@ -618,15 +924,15 @@ local_health() {
         if [[ $ROLE == foreign ]] && iran_only_chain "$c"; then continue; fi
         ipt -t "$t" -C "$p" -j "$c" >/dev/null 2>&1 || return 1
     done < <(chain_specs)
-    for id in $(tunnel_ids); do
-        load_tunnel "$id"
-        [[ $T_ENABLED == yes && $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]] || continue
-        tunnel_ok || return 1
-    done
     if [[ $ROLE == iran ]]; then
         [[ $(sysctl -n net.ipv4.ip_forward) == 1 ]] || return 1
         ip -4 rule show priority "$PRIORITY" | grep -q "lookup $TABLE" || return 1
     fi
+    for id in $(tunnel_ids); do
+        load_tunnel "$id"
+        [[ $T_ENABLED == yes && $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]] || continue
+        tunnel_ok || return 2
+    done
 }
 # Per-tunnel ICMP probe; writes "state rtt_ms loss% unix_time" for status/panel.
 probe_tunnel() {
@@ -647,12 +953,32 @@ health() {
         return 0
     fi
     SUTAW_QUIET=1 load_config
-    if ! local_health; then
-        warn 'Local tunnel configuration damaged; restarting service once.'
+    local id old rc=0
+    local_health || rc=$?
+    if (( rc == 1 )); then
+        warn 'Firewall or routing rules are damaged; restarting the service once.'
         systemctl try-restart "$SERVICE"
         return 0
     fi
-    local id old
+    # Repair a single broken tunnel, or one that could not start at boot, without interrupting the others.
+    for id in $(tunnel_ids); do
+        load_tunnel "$id"
+        [[ $T_ENABLED == yes ]] || continue
+        if [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) != up* ]]; then
+            # It has no forwarding rules yet, so this needs a full start; tried once, and only when the peer is routable now.
+            if [[ ! -f $STATE/retried-$id ]] && ( preflight_global && tunnel_preflight && type_supported "$T_TYPE" ) >/dev/null 2>&1; then
+                touch "$STATE/retried-$id"
+                warn "Tunnel $id can start now; restarting the service once."
+                systemctl try-restart "$SERVICE"
+                return 0
+            fi
+        elif ! tunnel_ok; then
+            warn "Tunnel $id is damaged; rebuilding it."
+            "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
+        else rm -f "$STATE/retried-$id"; fi
+        # A test tunnel left behind by an interrupted test.
+        if [[ -n $(find "/sys/class/net/$PROBE_PREFIX$id/" -maxdepth 0 -mmin +5 2>/dev/null) ]]; then "$INSTALL_PATH" probe-down "$id" || :; fi
+    done
     mkdir -p "$STATE/health"
     for id in $(tunnel_ids); do
         load_tunnel "$id"
@@ -855,6 +1181,7 @@ deploy() (
     [[ -f $CONFIG ]] || die 'No configuration; install a role first.'
     "$INSTALL_PATH" check-config
     write_units
+    if [[ -f $UNIT_DIR/$CARRIER_UNIT ]]; then write_carrier_unit force; fi
     if [[ -f $PANEL_CONF ]]; then write_panel_unit; fi
     if "$INSTALL_PATH" has-agent; then write_agent_unit; else rm -f "$UNIT_DIR/$AGENT_SERVICE"; fi
     systemctl daemon-reload
@@ -1004,7 +1331,7 @@ stage_new_tunnel() {
     id=$(free_tunnel_id)
     T_ID=$id T_NAME=${name:-foreign-$id} T_PEER_IP=$peer T_LOCAL_TUN=10.200.$id.1 T_PEER_TUN=10.200.$id.2
     T_PORTS=$ports T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun
-    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL=
+    T_AGENT_TOKEN=$(new_token) T_TYPE=${4:-gre} T_PORT=${5:-} T_CTRL='' T_DIAL=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     # Validate the combined configuration before touching the live system.
     validate_stage || die 'Tunnel rejected.'
@@ -1064,7 +1391,7 @@ tunnel_add_managed() (
     new_stage; trap 'rm -rf "$STAGE"' EXIT
     T_ID=$id T_NAME=${name:-iran-$id} T_PEER_IP=$peer T_LOCAL_TUN=$ltun T_PEER_TUN=$ptun T_PORTS=$ports
     T_MTU=auto T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$token
-    T_TYPE=$type T_PORT=$udp T_CTRL=
+    T_TYPE=$type T_PORT=$udp T_CTRL='' T_DIAL=''
     save_tunnel "$STAGE/tunnels/$id.conf"
     validate_stage || die 'Tunnel rejected.'
     deploy "$INSTALL_PATH" "$STAGE" >&2
@@ -1080,7 +1407,7 @@ join_code_for() {
         fp=$(openssl x509 -in "$CONF_DIR/panel.crt" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
     fi
     make_join_code_v5 "$PUBLIC_IP" "$T_PEER_IP" "$T_LOCAL_TUN" "$T_PEER_TUN" "$T_PORTS" "$T_MTU" \
-        "$T_TYPE" "${T_PORT:--}" "${T_AGENT_TOKEN:--}" "$pport" "$fp"
+        "$T_TYPE" "${T_PORT:--}" "${T_AGENT_TOKEN:--}" "$pport" "$fp" ${T_DIAL:+"$T_DIAL"}
 }
 print_join() {
     local id=$1 code
@@ -1127,7 +1454,7 @@ tunnel_add() (
         print_join "$NEW_ID"
     fi
 )
-# tunnel-set ID [--type T] [--udp-port P] [--mtu M] [--name N] [--ctrl C] [--check]
+# tunnel-set ID [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N] [--ctrl C] [--check]
 # Changes one tunnel in place; if the new setup cannot be created the old one is put back.
 tunnel_set() (
     root; deps; SUTAW_QUIET=1 load_config
@@ -1141,12 +1468,13 @@ tunnel_set() (
             --udp-port) [[ -z ${2:-} ]] || valid_port "$2" || die 'Invalid UDP port.'; T_PORT=${2:-} swap=1; shift 2;;
             --mtu) valid_mtu "${2:-}" || die 'Invalid MTU (576-9000 or auto).'; T_MTU=$2 swap=1; shift 2;;
             --name) valid_name "${2:-}" && [[ -n ${2:-} ]] || die 'Invalid name (max 40 chars, no quotes or shell symbols).'; T_NAME=$2; shift 2;;
+            --dial) valid_dial "${2:-}" || die 'Invalid direction (iran or foreign).'; T_DIAL=${2:-} swap=1; shift 2;;
             --ctrl) valid_ctrl "${2:-}" || die 'Invalid control address.'; T_CTRL=$2; shift 2;;
             --check) check=1; shift;;
             *) die "Unknown option $1";;
         esac
     done
-    if [[ $T_TYPE == wireguard && -z $T_AGENT_TOKEN ]]; then die 'This tunnel has no token yet; run its join command on the other server once.'; fi
+    if needs_token "$T_TYPE" && [[ -z $T_AGENT_TOKEN ]]; then die 'This tunnel has no token yet; run its join command on the other server once.'; fi
     (( swap )) && ensure_type "$T_TYPE" >&2
     (( check )) && exit 0
     conf=$TUN_DIR/$id.conf old=$(mktemp)
@@ -1159,6 +1487,11 @@ tunnel_set() (
     fi
     rm -f "$old"
     ok "Tunnel $id updated."
+)
+tunnel_rebuild() (
+    root; deps; SUTAW_QUIET=1 load_config
+    valid_id "${1:-}" && [[ -f $TUN_DIR/$1.conf ]] || die 'Unknown tunnel id.'
+    tunnel_swap "$1"
 )
 tunnel_enable() (
     root; deps; SUTAW_QUIET=1 load_config
@@ -1272,7 +1605,7 @@ join_cmd() (
     fi
     T_ID=$id T_NAME=iran-$id T_PEER_IP=$J_IRAN T_LOCAL_TUN=$J_FTUN T_PEER_TUN=$J_ITUN T_PORTS=$J_PORTS
     T_MTU=$J_MTU T_ENABLED=yes T_CREATED=$(date +%s) T_TARGET=tun T_AGENT_TOKEN=$J_TOKEN
-    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP}
+    T_TYPE=$J_TTYPE T_PORT=$J_UDP T_CTRL=${J_PPORT:+$J_IRAN:$J_PPORT:$J_FP} T_DIAL=$J_DIAL
     ensure_type "$T_TYPE"
     save_tunnel "$STAGE/tunnels/$id.conf"
     src=$(source_file)
@@ -1313,7 +1646,7 @@ join_mother() {
     [[ -n $name ]] && valid_name "$name" || name=mother
     SUTAW_QUIET=1 load_tunnel_file "$STAGE/tunnels/$NEW_ID.conf"
     T_LOCAL_TUN=$itun T_PEER_TUN=$ftun T_AGENT_TOKEN=$token T_NAME=$name
-    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP
+    T_TYPE=$type T_PORT=$udp T_CTRL=$J_FOREIGN:$J_PPORT:$J_FP T_DIAL=''
     ensure_type "$type"
     save_tunnel "$STAGE/tunnels/$NEW_ID.conf"
     validate_stage || die 'Tunnel rejected.'
@@ -1476,7 +1809,7 @@ remove_all() {
     systemctl stop "$SERVICE" 2>/dev/null || :
     stop_runtime
     systemctl disable "$SERVICE" 2>/dev/null || :
-    rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$UNIT_DIR/$AGENT_SERVICE" "$CONFIG" "$INSTALL_PATH" "$SHORTCUT"
+    rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$UNIT_DIR/$AGENT_SERVICE" "$UNIT_DIR/$CARRIER_UNIT" "$CONFIG" "$INSTALL_PATH" "$SHORTCUT"
     rm -rf "$CONF_DIR" "$LIB_DIR" "$STATE" 2>/dev/null || :
     systemctl daemon-reload
     systemctl reset-failed "$SERVICE" 2>/dev/null || :
@@ -1486,11 +1819,11 @@ install_deps() {
     root
     command -v apt-get >/dev/null || die 'Debian/Ubuntu only.'
     apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y iproute2 iptables iputils-ping python3 curl ca-certificates util-linux openssl
+    DEBIAN_FRONTEND=noninteractive apt-get install -y iproute2 kmod iptables iputils-ping python3 curl ca-certificates util-linux openssl
 }
 banner() {
     printf '\n%s╔══════════════════════════════════════════════╗%s\n' "$C" "$N"
-    printf '%s║%s  %sSUTAW-Gre v%-6s%s  Multi-tunnel manager     %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
+    printf '%s║%s  %sSUTAW Tunnel v%-6s%s  by MDJE              %s║%s\n' "$C" "$N" "$B" "$VERSION" "$N" "$C" "$N"
     printf '%s╚══════════════════════════════════════════════╝%s\n' "$C" "$N"
     if [[ -f $CONFIG ]]; then
         ( SUTAW_QUIET=1 load_config 2>/dev/null && printf '  %s%s%s server | %s | tunnels: %s | service: %s\n' "$B" "$ROLE" "$N" "$PUBLIC_IP" "$(tunnel_ids | wc -l)" "$(systemctl is-active "$SERVICE" 2>/dev/null || :)" ) || :
@@ -1517,7 +1850,7 @@ menu() {
    5) List tunnels / join commands
    6) Add Foreign server (Iran only)
    7) Remove a tunnel
-   8) Change ports of a tunnel        17) Change tunnel type (GRE / IPIP / VXLAN / WireGuard)
+   8) Change ports of a tunnel        17) Change tunnel type
   ${B}Diagnostics${N}
    9) Live tunnel test (Iran: get code / Foreign: paste code)
   10) Status
@@ -1550,8 +1883,11 @@ Usage: sutaw-gre.sh [command]
   install-iran | install-foreign
   join <code>                  connect this Foreign server using a code from Iran / panel
   tunnel-add [--peer IP] [--ports "2050 2080:443 3000-3100|all"] [--name N]
-             [--type gre|ipip|vxlan|wireguard] [--udp-port P] [--yes]
-  tunnel-set <id> [--type T] [--udp-port P] [--mtu M] [--name N]
+             [--type T] [--udp-port P] [--yes]
+  tunnel-set <id> [--type T] [--udp-port P] [--dial iran|foreign] [--mtu M] [--name N]
+  types                        tunnel types and whether this server can run them
+  type-install <type>          install what a tunnel type needs
+  carrier-install [file]       install GOST (wg-tls, wg-wss, wg-quic, wg-kcp), also from a local file
   tunnel-enable <id> yes|no    resume / pause a tunnel
   tunnel-del <id> [--yes]      remove a tunnel
   tunnels | codes [id]         list tunnels / print join commands
@@ -1560,6 +1896,14 @@ Usage: sutaw-gre.sh [command]
   panel-install | panel-info | panel-passwd | panel-remove
   start | stop | restart | deps | update | upgrade-local | remove | version
 EOF
+}
+show_types() {
+    root
+    local t st
+    for t in $TYPES; do
+        if type_supported "$t"; then st="${G}ready${N}"; elif type_supported "$t" --installable; then st="${Y}needs: ${P_DEPS[$t]}${N}"; else st="${D}not supported by this kernel${N}"; fi
+        printf '  %-12s %-18s %s\n' "$t" "${P_NAME[$t]}" "$st"
+    done
 }
 
 emit_helper() {
@@ -1607,7 +1951,7 @@ C_INPUT = "SUTAWG_IN"
 AGENT_PORT = 7420
 MOTHER_NET = "10.201"
 TUN_PREFIX = "sgre"
-TYPES = ("gre", "ipip", "vxlan", "wireguard")
+PROBE_PREFIX = "sgpr"
 TG_API = os.environ.get("SUTAW_TG_API", "https://api.telegram.org")
 
 TTY = sys.stdout.isatty()
@@ -1658,7 +2002,7 @@ def load_tunnels():
                     "ports": t.get("PORTS", "all") or "all", "enabled": t.get("ENABLED", "yes") != "no",
                     "created": int(t.get("CREATED", "0") or 0), "iface": f"{TUN_PREFIX}{tid}",
                     "agent_token": t.get("AGENT_TOKEN", ""), "ctrl": t.get("CTRL", ""),
-                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "mtu": t.get("MTU", "") or "auto"})
+                    "type": t.get("TYPE", "") or "gre", "udp_port": t.get("PORT", ""), "dial": t.get("DIAL", "") or "iran", "mtu": t.get("MTU", "") or "auto"})
     res.sort(key=lambda x: x["id"])
     return res
 
@@ -1777,6 +2121,10 @@ def read_json(path, default):
             return json.load(f)
     except (OSError, ValueError):
         return default
+
+
+PROTOCOLS = {p["id"]: p for p in json.loads(r"""[{"id": "gre", "name": "GRE", "kind": "kernel", "dev": "gre", "net": "gre", "overhead": 24, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "کم‌ترین سربار و بیشترین سرعت، وقتی مسیر پروتکل ۴۷ را عبور می‌دهد.", "limit": "رمزنگاری ندارد و روی بعضی مسیرها فیلتر است."}, {"id": "gretap", "name": "GRETAP", "kind": "kernel", "dev": "gretap", "net": "gre", "overhead": 38, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "GRE در لایه‌ی ۲؛ برای مسیرهایی که GRE معمولی را بد مدیریت می‌کنند.", "limit": "همان پروتکل ۴۷ است؛ اگر GRE فیلتر باشد این هم وصل نمی‌شود."}, {"id": "ipip", "name": "IPIP", "kind": "kernel", "dev": "ipip", "net": "ipip", "overhead": 20, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "سبک‌ترین تانل؛ وقتی GRE بسته است ولی پروتکل ۴ باز است.", "limit": "رمزنگاری ندارد و بعضی دیتاسنترها پروتکل ۴ را عبور نمی‌دهند."}, {"id": "vxlan", "name": "VXLAN", "kind": "kernel", "dev": "vxlan", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "تانل کرنلی روی UDP با یک جریان ثابت؛ انتخاب اول وقتی GRE بسته است.", "limit": "رمزنگاری ندارد و به باز بودن UDP نیاز دارد."}, {"id": "geneve", "name": "GENEVE", "kind": "kernel", "dev": "geneve", "net": "udp", "overhead": 50, "enc": false, "group": "kernel", "level": "stable", "deps": "", "fit": "جایگزین VXLAN با سربرگ متفاوت.", "limit": "رمزنگاری ندارد؛ پورت مبدأ آن متغیر است و بعضی فایروال‌ها نمی‌پذیرند."}, {"id": "gre-udp", "name": "GRE over UDP", "kind": "kernel", "dev": "gre", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "47", "fit": "GRE روی مسیری که فقط UDP را عبور می‌دهد (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "ipip-udp", "name": "IPIP over UDP", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 28, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "fou", "proto": "4", "fit": "کم‌سربارترین تانل روی UDP (FOU).", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "gue", "name": "GUE", "kind": "kernel", "dev": "ipip", "net": "udp", "overhead": 32, "enc": false, "group": "kernel", "level": "stable", "deps": "", "encap": "gue", "fit": "تانل UDP با سربرگ GUE؛ جایگزین FOU.", "limit": "رمزنگاری ندارد و ماژول fou کرنل را لازم دارد."}, {"id": "wireguard", "name": "WireGuard", "kind": "wireguard", "net": "udp", "overhead": 60, "enc": true, "group": "encrypted", "level": "stable", "deps": "wireguard-tools", "fit": "تعادل خوب سرعت و امنیت؛ رمزنگاری داخل کرنل انجام می‌شود.", "limit": "الگوی ترافیک آن شناخته‌شده است و ممکن است در مسیر فیلتر شود."}, {"id": "openvpn-udp", "name": "OpenVPN UDP", "kind": "openvpn", "net": "udp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "رمزنگاری TLS با پوشش tls-crypt؛ وقتی WireGuard فیلتر است.", "limit": "در فضای کاربر اجرا می‌شود و CPU بیشتری می‌گیرد."}, {"id": "openvpn-tcp", "name": "OpenVPN TCP", "kind": "openvpn", "net": "tcp", "overhead": 90, "enc": true, "group": "encrypted", "level": "stable", "deps": "openvpn", "dial": true, "fit": "وقتی فقط TCP عبور می‌کند.", "limit": "TCP داخل TCP روی مسیری که بسته گم می‌کند کند می‌شود."}, {"id": "wg-tls", "name": "WireGuard + TLS", "kind": "carrier", "via": "tls", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل یک اتصال TLS با GOST؛ برای مسیرهایی که UDP بسته است.", "limit": "روی TCP است و با گم شدن بسته افت سرعت دارد."}, {"id": "wg-wss", "name": "WireGuard + WSS", "kind": "carrier", "via": "wss", "net": "tcp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل وب‌سوکت امن؛ برای مسیرهایی که فقط ترافیک وب را عبور می‌دهند.", "limit": "سربار و مصرف CPU بیشتر از TLS ساده."}, {"id": "wg-quic", "name": "WireGuard + QUIC", "kind": "carrier", "via": "quic", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "WireGuard داخل QUIC؛ برای مسیرهای پرتأخیر.", "limit": "به باز بودن UDP نیاز دارد و CPU زیادی می‌گیرد."}, {"id": "wg-kcp", "name": "WireGuard + KCP", "kind": "carrier", "via": "kcp", "net": "udp", "overhead": 100, "enc": true, "group": "carrier", "level": "beta", "deps": "wireguard-tools gost", "dial": true, "fit": "انتقال مقاوم KCP برای مسیرهایی که بسته زیاد گم می‌شود.", "limit": "پهنای باند اضافه مصرف می‌کند."}]""")}
+TYPES = tuple(PROTOCOLS)
 
 
 # ------------------------------------------------------------------ live test protocol
@@ -6253,7 +6601,9 @@ main() {
         join) self_install; join_cmd "${2:-}";;
         tunnel-set-ports) tunnel_set_ports "${2:-}" "${3:-}" "${4:-}";;
         tunnel-add-managed) shift; tunnel_add_managed "$@";;
-        has-agent) has_agent;; ensure-tokens) ensure_tokens;; type-supported) root; type_supported "${2:-}";;
+        has-agent) has_agent;; ensure-tokens) ensure_tokens;; type-supported) root; type_supported "${2:-}";; types-json) root; types_json;; types) show_types;;
+        type-install) root; ensure_type "${2:-}";; carrier-install) root; install_gost "${2:-}"; ok 'GOST is ready.';;
+        probe-up) probe_up "${2:-}" "${3:-}";; probe-down) probe_down "${2:-}";; tunnel-rebuild) tunnel_rebuild "${2:-}";;
         tunnel-set) shift; tunnel_set "$@";; tunnel-enable) tunnel_enable "${2:-}" "${3:-}";; restore-dir) restore_dir "${2:-}";;
         tunnel-add) shift; tunnel_add "$@";; tunnel-del) tunnel_del "${2:-}" "${3:-}";;
         tunnels) root; SUTAW_QUIET=1 load_config; list_tunnels;; codes) show_join_codes "${2:-}";;

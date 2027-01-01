@@ -23,16 +23,16 @@ decode_code() {
     raw=$(b64url_dec "$body") || return 1
     [[ $raw != *$'\n'* ]] || return 1
     J_TYPE=${raw%%|*}
-    J_TTYPE=gre J_UDP='' J_TOKEN='' J_PPORT='' J_FP=''
+    J_TTYPE=gre J_UDP='' J_TOKEN='' J_PPORT='' J_FP='' J_DIAL=''
     case $J_TYPE in
         j) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU <<< "$raw"
            valid_ip "$J_IRAN" && valid_ip "$J_FOREIGN" && valid_ip "$J_ITUN" && valid_ip "$J_FTUN" &&
                valid_specs "$J_PORTS" && valid_mtu "$J_MTU";;
-        k) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU J_TTYPE J_UDP J_TOKEN J_PPORT J_FP <<< "$raw"
+        k) IFS='|' read -r _ J_IRAN J_FOREIGN J_ITUN J_FTUN J_PORTS J_MTU J_TTYPE J_UDP J_TOKEN J_PPORT J_FP J_DIAL <<< "$raw"
            J_TYPE=j
            J_UDP=${J_UDP#-} J_TOKEN=${J_TOKEN#-} J_PPORT=${J_PPORT#-} J_FP=${J_FP#-}
            valid_ip "$J_IRAN" && valid_ip "$J_FOREIGN" && valid_ip "$J_ITUN" && valid_ip "$J_FTUN" &&
-               valid_specs "$J_PORTS" && valid_mtu "$J_MTU" && valid_type "$J_TTYPE" &&
+               valid_specs "$J_PORTS" && valid_mtu "$J_MTU" && valid_type "$J_TTYPE" && valid_dial "$J_DIAL" &&
                { [[ -z $J_UDP ]] || valid_port "$J_UDP"; } && { [[ -z $J_TOKEN ]] || valid_token "$J_TOKEN"; } &&
                { [[ -z $J_PPORT ]] || valid_ctrl "$J_IRAN:$J_PPORT:$J_FP"; };;
         i) IFS='|' read -r _ J_IRAN J_PPORT J_TOKEN J_FP <<< "$raw"

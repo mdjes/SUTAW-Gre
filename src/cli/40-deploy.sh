@@ -151,6 +151,7 @@ deploy() (
     [[ -f $CONFIG ]] || die 'No configuration; install a role first.'
     "$INSTALL_PATH" check-config
     write_units
+    if [[ -f $UNIT_DIR/$CARRIER_UNIT ]]; then write_carrier_unit force; fi
     if [[ -f $PANEL_CONF ]]; then write_panel_unit; fi
     if "$INSTALL_PATH" has-agent; then write_agent_unit; else rm -f "$UNIT_DIR/$AGENT_SERVICE"; fi
     systemctl daemon-reload
