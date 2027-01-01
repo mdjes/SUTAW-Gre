@@ -2794,11 +2794,13 @@ def supported_types():
         return [], []
 
 
-def run_test_client(code, on_update):
+def run_test_client(code, on_update, on_start=None):
     """Run the live-test client and report each finished step: on_update(steps, result, error)."""
     steps, result = [], None
     p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "testclient", code, "--json"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if on_start:
+        on_start(p)
     killer = threading.Timer(240, p.kill)
     killer.start()
     try:
@@ -2828,7 +2830,7 @@ class Node:
     def __init__(self):
         self.lock = threading.Lock()
         self.threads = {}
-        self.tests = {}
+        self.tests, self.test_procs = {}, {}
         self.jobs = {}
         self.probes = {}
         self.sys, self.sys_at, self.cpu = {}, 0, None
@@ -2886,9 +2888,11 @@ class Node:
             if parse_test_code(code)["itun"] != t["peer_tun"]:
                 raise ValueError("test code is for another tunnel")
             with self.lock:
-                if self.tests.get(t["id"], {}).get("state") == "running":
-                    raise ValueError("a test is already running")
-                self.tests[t["id"]] = {"state": "running", "steps": []}
+                # The panel runs one test at a time, so a running one was left behind by a panel restart.
+                old = self.test_procs.pop(t["id"], None)
+                if old:
+                    old.kill()
+                self.tests[t["id"]] = {"state": "running", "steps": [], "code": code}
             threading.Thread(target=self.run_test, args=(t["id"], code), daemon=True).start()
             return {}
         raise ValueError("unknown command")
@@ -2936,9 +2940,18 @@ class Node:
     def run_test(self, tid, code):
         def update(steps, result, error):
             state = "done" if result else "error" if error else "running"
-            self.tests[tid] = {"state": state, "steps": list(steps), "result": result, "error": error}
+            with self.lock:
+                if self.tests.get(tid, {}).get("code") == code:    # not replaced by a newer test
+                    self.tests[tid] = {"state": state, "steps": list(steps), "result": result, "error": error, "code": code}
+
+        def started(p):
+            with self.lock:
+                if self.tests.get(tid, {}).get("code") == code:
+                    self.test_procs[tid] = p
+                else:
+                    p.kill()
         try:
-            run_test_client(code, update)
+            run_test_client(code, update, started)
         except Exception as e:
             update([], None, str(e))
 
@@ -2950,7 +2963,7 @@ class Node:
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
                 "listen": listening_ports() if load_global()["role"] == "foreign" else None,
-                "test": dict(test) if test else None}
+                "test": {k: v for k, v in test.items() if k != "code"} if test else None}
 
     def reconcile(self, t, want, memo):
         """The master's settings win: bring this end to the same type, UDP port and MTU."""
