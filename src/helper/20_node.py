@@ -200,6 +200,8 @@ class Node:
         if cmd == "probe_down":
             self.probe_down(t)
             return {}
+        if cmd == "nettool":
+            return run_nettool(str(req.get("tool", "")), req.get("host"), int(req.get("port") or 0))
         if cmd == "remove":
             self.later("tunnel-del", str(t["id"]), "--yes")
             return {}
@@ -289,7 +291,7 @@ class Node:
         c = iface_counters(t["iface"])
         test = self.tests.get(t["id"])
         return {"version": HELPER_VERSION, "hostname": socket.gethostname(), "types": self.types, "installable": self.installable,
-                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"], "tune": t["tune"],
+                "sys": self.system(), "job": self.jobs.get(t["id"]), "dial": t["dial"], "domain": t["domain"], "tune": t["tune"], "via": t["via"],
                 "type": t["type"], "udp_port": t["udp_port"], "mtu": t["mtu"], "ports": t["ports"],
                 "iface": c["rx_bytes"] is not None, "counters": c, "iface_mtu": read_int(f"/sys/class/net/{t['iface']}/mtu"),
                 "listen": listening_ports(is_forward(t["type"])) if load_global()["role"] == "foreign" else None,
@@ -308,6 +310,9 @@ class Node:
             args += ["--domain", str(want["domain"])]
         if "tune" in want and str(want["tune"]) != t["tune"]:
             args += ["--tune", str(want["tune"])]
+        via = want.get("via")
+        if via is not None and via != t["via"] and (via == "" or valid_ip(str(via))):
+            args += ["--via", str(via) or "none"]
         if want.get("mtu") and want["mtu"] != t["mtu"]:
             args += ["--mtu", str(want["mtu"])]
         key = json.dumps(args)
@@ -318,7 +323,7 @@ class Node:
 
     def loop(self, tid):
         results, memo = [], {}
-        via_tunnel = False
+        path = 0
         while True:
             t = get_tunnel(tid)
             if not t or not t["ctrl"] or not t["agent_token"]:
@@ -331,11 +336,13 @@ class Node:
             def headers(raw):
                 nonce = secrets.token_hex(12)
                 return {"X-Key": node_key(t["agent_token"]), "X-Nonce": nonce, "X-Sig": sign(t["agent_token"], "0", nonce, raw)}
+            # The panel through the relay when there is one, else directly, else through the tunnel: whichever answers.
+            paths = ([t["via"]] if t["via"] else []) + [host, t["peer_tun"]]
             try:
-                res = pinned_request(t["peer_tun"] if via_tunnel else host, port, fp, "/api/node/poll", body, headers,
+                res = pinned_request(paths[path % len(paths)], port, fp, "/api/node/poll", body, headers,
                                      timeout=self.HOLD + 15, connect_timeout=8)
             except (OSError, RuntimeError, ValueError):
-                via_tunnel = not via_tunnel  # public path blocked? the tunnel itself may still work
+                path += 1
                 time.sleep(4)
                 continue
             if body["test"] and body["test"]["state"] != "running" and self.tests.get(tid, {}).get("state") != "running":

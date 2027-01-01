@@ -6,6 +6,9 @@
 <meta name="color-scheme" content="dark light">
 <title>SUTAW Tunnel</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect width=%2740%27 height=%2740%27 rx=%279%27 fill=%27%23111a29%27/%3E%3Cpath d=%27M8 27c7 0 7-14 12-14s5 14 12 14%27 fill=%27none%27 stroke=%27%2338bdf8%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3Cpath d=%27M8 27h24%27 stroke=%27%23818cf8%27 stroke-width=%273.2%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+<meta name="theme-color" content="#090e17">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -19,6 +22,7 @@
   <symbol id="i-events" viewBox="0 0 24 24"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></symbol>
   <symbol id="i-usage" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/></symbol>
+  <symbol id="i-tools" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 1-5 5L5 16a2.1 2.1 0 0 0 3 3l4.5-4.5a4 4 0 0 0 5-5l-2.7 2.7-2.8-.7-.7-2.8z"/></symbol>
   <symbol id="i-cores" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 10h4v4h-4zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
@@ -44,6 +48,7 @@
     <label class="field hidden" id="lc-box"><span>کد برنامه‌ی گوشی یا کد بازیابی</span><input id="lc" name="code" autocomplete="one-time-code" dir="ltr" maxlength="16"></label>
     <div id="login-err" class="form-err" role="alert"></div>
     <button class="btn primary block" type="submit" id="login-btn">ورود</button>
+    <button class="btn quiet block" type="button" data-lang></button>
     <p class="hint">رمز را فراموش کرده‌اید؟ روی سرور <code dir="ltr">mdtun</code> را بزنید و گزینه‌ی ۳ یا ۴ را انتخاب کنید.</p>
   </form>
 </section>
@@ -61,6 +66,7 @@
       <div class="crumbs" id="crumbs"></div>
       <button class="find" id="find-btn"><svg class="ic"><use href="#i-search"/></svg><span>جستجو و فرمان</span><kbd>Ctrl K</kbd></button>
       <button class="btn quiet icon" id="bell-btn" aria-label="اعلان‌ها"><svg class="ic"><use href="#i-bell"/></svg><i id="bell-n" class="hidden"></i></button>
+      <button class="btn quiet icon lang" type="button" data-lang></button>
       <button class="btn quiet icon" id="theme-btn" aria-label="تغییر حالت روشن و تاریک"><svg class="ic"><use href="#i-theme"/></svg></button>
       <button class="btn quiet icon wide-only" id="logout-btn" aria-label="خروج از پنل"><svg class="ic"><use href="#i-out"/></svg></button>
     </header>

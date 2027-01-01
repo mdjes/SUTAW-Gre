@@ -184,8 +184,72 @@ class Monitor:
 
     def want(self, tid):
         t = get_tunnel(tid) or {}
-        return {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", ""),
+        want = {"type": t.get("type"), "udp_port": t.get("udp_port", ""), "mtu": t.get("mtu"), "dial": t.get("dial"), "domain": t.get("domain", ""),
                 "tune": t.get("tune", "")}
+        # Only once a route was chosen here: one set by hand on the other server is left alone.
+        hops = self.settings.tunnel(tid).get("hops")
+        if hops is not None:
+            want["via"] = hops[-1] if hops else ""
+        return want
+
+    def hops(self, t):
+        """The relays of a tunnel, from this server towards the other one."""
+        h = self.settings.tunnel(t["id"]).get("hops")
+        return h if h is not None else [t["via"]] if t.get("via") else []
+
+    def apply_via(self, t, hops):
+        """Route a tunnel through relays, or straight again. With a linked node a route that does not answer is undone."""
+        s, tid = self.st(t["id"]), t["id"]
+        if s["busy"] in ("switch", "probe", "bench", "mtu"):
+            raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
+        linked = self.links.fresh(tid)
+        if linked and newer_version("6.0.0", (self.links.report(tid) or {}).get("version") or "0"):
+            raise ValueError("اول سرور مقابل را از صفحه‌ی «نودها» آپدیت کنید")
+        before = self.hops(t)
+        route = " ← ".join(hops) if hops else "مستقیم"
+
+        def use(h):
+            self.settings.set_tunnel(tid, hops=h)
+            rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--via", h[0] if h else "none")
+            if rc != 0:
+                raise RuntimeError(last_error(msg))
+            self.links.nudge(tid)
+        if not linked:
+            try:
+                use(hops)
+            except RuntimeError as e:
+                self.settings.set_tunnel(tid, hops=before)
+                raise ValueError(str(e)) from None
+            self.store.event(t, "route", "info", f"مسیر این سرور: {route}", "سرور مقابل باید با دستور mdtun via هماهنگ شود.")
+            return False
+        was_up = s["up"]
+        s["busy"] = "switch"
+
+        def go():
+            with self.switch_lock:
+                try:
+                    self.set_op(tid, "switch", "در حال تغییر مسیر روی دو سرور...")
+                    # The other server gets the new route first; it keeps reaching the panel over the public path.
+                    self.settings.set_tunnel(tid, hops=hops)
+                    self.links.nudge(tid)
+                    self.links.next_report(tid)
+                    use(hops)
+                    if self.answers(t, 40):
+                        self.set_op(tid, "switch", f"مسیر تانل: {route}", True, True)
+                        self.store.event(t, "route", "ok", f"مسیر تانل عوض شد: {route}")
+                    elif was_up:
+                        use(before)
+                        self.set_op(tid, "switch", "مسیر تازه جواب نداد؛ به مسیر قبلی برگشت. دستور رله را اجرا کرده‌اید؟", True, False)
+                        self.store.event(t, "route", "warn", f"مسیر {route} جواب نداد", "تنظیم به مسیر قبلی برگشت.")
+                    else:
+                        self.set_op(tid, "switch", "مسیر تازه هم جواب نداد", True, False)
+                except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                    self.settings.set_tunnel(tid, hops=before)
+                    self.set_op(tid, "switch", str(e), True, False)
+                finally:
+                    s["busy"] = None
+        threading.Thread(target=go, daemon=True).start()
+        return True
 
     # --- sampling
     def st(self, tid):
@@ -245,6 +309,7 @@ class Monitor:
     def on_up(self, t, s):
         was_known = s["up"] is not None
         s["up"], s["since"], s["diag"] = True, time.time(), None
+        self.pool_refresh()
         eid = self.open_events.pop(t["id"], None)
         if eid:
             start = self.store.q("SELECT t FROM events WHERE id=?", eid)[0][0]
@@ -255,6 +320,7 @@ class Monitor:
 
     def on_down(self, t, s):
         s["up"], s["since"] = False, time.time() - s["fails"] * PING_EVERY
+        self.pool_refresh()
         s["next_diag"] = 0
         if t["id"] not in self.open_events:
             self.open_events[t["id"]] = self.store.event(t, "down", "bad", "تانل قطع شد", "در حال پیدا کردن علت...", open_=True)
@@ -263,9 +329,20 @@ class Monitor:
         else:
             s["since"] = self.store.q("SELECT t FROM events WHERE id=?", self.open_events[t["id"]])[0][0]
 
+    def pool_refresh(self):
+        """A server stopped or started answering: shared ports move at once, without waiting for the health timer."""
+        if load_global()["role"] == "iran" and any(t.get("share") for t in load_tunnels()):
+            threading.Thread(target=lambda: self.panel.cli("pool-refresh"), daemon=True).start()
+
     # --- diagnosis
     def diagnose(self, t):
         """Find out why a tunnel does not answer. Returns {code, title, hint}."""
+        d = self.find_cause(t)
+        if t["via"] and d["code"] not in ("local_down", "no_internet"):
+            d["hint"] += f" این تانل از رله‌ی {t['via']} می‌گذرد: روشن بودن رله و دستور mdtun relay-list روی آن را هم بررسی کنید."
+        return d
+
+    def find_cause(self, t):
         here, there = ("ایران", "خارج") if load_global()["role"] == "iran" else ("خارج", "ایران")
         proto = proto_label(t)
 
@@ -365,6 +442,9 @@ class Monitor:
         if rc != 0:
             raise RuntimeError(last_error(msg))
         self.links.nudge(t["id"])
+        return self.answers(t, wait)
+
+    def answers(self, t, wait):
         end = time.time() + wait
         while time.time() < end:
             if ping_stats(t["peer_tun"], count=2, interval=0.3, iface=t["iface"])["avg"] is not None:

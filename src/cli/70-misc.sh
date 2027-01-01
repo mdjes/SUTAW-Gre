@@ -11,10 +11,21 @@ update_core() (
     if [[ $remote == "$VERSION" ]]; then ok "Already on $VERSION."; exit 0; fi
     warn "Downloaded $remote from GitHub."
     [[ ${1:-} == --yes ]] || confirm 'Install downloaded version?' || exit 0
-    deploy "$tmp"
+    if relay_only; then install_relay_script "$tmp"; else deploy "$tmp"; fi
 )
 upgrade_local() {
-    deploy "$(source_file)"
+    local src
+    src=$(source_file)
+    [[ $src == "$INSTALL_PATH" ]] || import_cores "$(dirname "$src")/cores"
+    if relay_only; then install_relay_script "$src"; else deploy "$src"; fi
+}
+# A server that only relays has no tunnel settings, so an update just replaces the script and re-adds the rules.
+relay_only() { [[ ! -f $CONFIG && -n $(relay_ids) ]]; }
+install_relay_script() {
+    root; validate_core "$1" || die 'Invalid script.'
+    install -m 0755 "$1" "$INSTALL_PATH.new"; mv -f "$INSTALL_PATH.new" "$INSTALL_PATH"
+    systemctl restart "$RELAY_SERVICE"
+    ok "Relay updated to $(bash "$INSTALL_PATH" version)."
 }
 remove_all() {
     root; deps
@@ -24,6 +35,7 @@ remove_all() {
     systemctl stop "$HEALTH_SERVICE" 2>/dev/null || :
     systemctl stop "$SERVICE" 2>/dev/null || :
     stop_runtime
+    remove_relay
     systemctl disable "$SERVICE" 2>/dev/null || :
     rm -f "$UNIT_DIR/$SERVICE" "$UNIT_DIR/$HEALTH_SERVICE" "$UNIT_DIR/$TIMER" "$UNIT_DIR/$PANEL_SERVICE" "$UNIT_DIR/$AGENT_SERVICE" "$UNIT_DIR/$CARRIER_UNIT" "$CONFIG" "$INSTALL_PATH" "$SHORTCUT"
     rm -rf "$CONF_DIR" "$LIB_DIR" "$STATE" 2>/dev/null || :
@@ -67,6 +79,8 @@ menu() {
    6) Add Foreign server (Iran only)
    7) Remove a tunnel
    8) Change ports of a tunnel        17) Change tunnel type
+  ${B}Relay${N} (run on a third server that only passes a tunnel on)
+  19) Add a relay (paste the code from the panel)   20) List / remove relays
   ${B}Diagnostics${N}
    9) Live tunnel test (Iran: get code / Foreign: paste code)
   10) Status
@@ -88,6 +102,8 @@ EOF
         17) SUTAW_QUIET=1 load_config; id=$(pick_tunnel ''); ask p "New type ($TYPES)" vxlan
             tunnel_set "$id" --type "$p"; warn 'The other server must use the same type (automatic when it is linked to the panel).';;
         9) live_test;; 10) status;; 11) probe_mtu;;
+        19) ask p 'Relay code' ''; relay_add "$p";;
+        20) relay_list; ask id 'Entry to remove (empty: none)' ''; [[ -z $id ]] || relay_remove "$id";;
         12) systemctl restart "$SERVICE"; status;; 13) systemctl stop "$SERVICE";;
         14) update_core;; 15) upgrade_local;; 16) remove_all;; 0) return 0;;
         *) die 'Invalid option.';;
@@ -113,6 +129,9 @@ Usage: sutaw-gre.sh [command]
   tunnels | codes [id]         list tunnels / print join commands
   test [id | <code>]           live test: on Iran prints a code, on Foreign paste it
   status | mtu-test [id]
+  tunnel-set <id> --share "2 3:2"|none --lb rr|source|standby   share this tunnel's ports with other servers
+  relay-add <code> | relay-list | relay-remove <id>    this server as a relay
+  via <other_server_ip> <relay_ip|none>                  reach the other server through a relay
   panel-install | panel-info | panel-passwd | panel-cert [domain] | panel-remove
   start | stop | restart | deps | update | upgrade-local | remove | version
 EOF

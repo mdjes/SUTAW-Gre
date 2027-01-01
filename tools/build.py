@@ -28,11 +28,16 @@ def literal(text):
 def assets():
     html = (SRC / "web/index.html").read_text(encoding="utf-8")
     css = join("web/css", "*.css")
-    js = '(function () {\n"use strict";\n' + join("web/js", "*.js") + "})();\n"
+    english = json.dumps(json.loads((SRC / "web/en.json").read_text(encoding="utf-8")), ensure_ascii=False, separators=(",", ":"))
+    js = '(function () {\n"use strict";\nconst EN = ' + english + ";\n" + join("web/js", "*.js") + "})();\n"
     lines = ["# ------------------------------------------------------------------ web assets (src/web)", "ASSETS = {",
              f'    "index.html": ("text/html; charset=utf-8", {literal(html)}.encode()),',
              f'    "app.css": ("text/css; charset=utf-8", {literal(css)}.encode()),',
              f'    "app.js": ("application/javascript; charset=utf-8", {literal(js)}.encode()),']
+    for name, ctype in (("manifest.webmanifest", "application/manifest+json"), ("sw.js", "application/javascript; charset=utf-8")):
+        lines.append(f'    "{name}": ("{ctype}", {literal((SRC / "web" / name).read_text(encoding="utf-8"))}.encode()),')
+    for icon in sorted((SRC / "web/icons").glob("*.png")):
+        lines.append(f'    "{icon.name}": ("image/png", base64.b64decode("""\n{base64.encodebytes(icon.read_bytes()).decode()}""")),')
     for font in sorted((SRC / "web/fonts").glob("*.woff2")):
         lines.append(f'    "{font.name}": ("font/woff2", base64.b64decode("""\n{base64.encodebytes(font.read_bytes()).decode()}""")),')
     return "\n".join(lines + ["}"]) + "\n"

@@ -113,21 +113,24 @@ up_kernel() {
         mkdir -p "$RUN_DIR/fou"; printf '%s\n' "$T_UDP" > "$RUN_DIR/fou/$T_IF"
         encap=(encap "${P_ENCAP[$T_TYPE]}" encap-sport "$T_UDP" encap-dport "$T_UDP" encap-csum)
     fi
+    # Ethernet-like tunnels keep one MAC per end, so a rebuilt interface is not hidden behind a stale neighbour entry.
+    local -a mac=()
+    [[ ${P_DEV[$T_TYPE]} != @(gretap|vxlan|geneve) ]] || mac=(address "$(printf '02:53:%02x:%02x:%02x:%02x' "${T_PROBE:-0}" $((T_IDX >> 8)) $((T_IDX & 255)) "$([[ $ROLE == iran ]] && echo 1 || echo 2)")")
     case ${P_DEV[$T_TYPE]} in
         gre|gretap)
-            dev+=(local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255)
+            dev+=(local "$PUBLIC_IP" remote "$T_REMOTE" ttl 255)
             # A probe may run next to a GRE tunnel between the same two servers; a key tells them apart.
             [[ -z $T_PROBE ]] || dev+=(key "$T_VNI");;
-        ipip) dev+=(local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255);;
+        ipip) dev+=(local "$PUBLIC_IP" remote "$T_REMOTE" ttl 255);;
         # A fixed source port keeps both directions in one UDP flow, which stateful firewalls on the path accept.
-        vxlan) dev+=(id "$T_VNI" local "$PUBLIC_IP" remote "$T_PEER_IP" ttl 255 dstport "$T_UDP" srcport "$T_UDP" "$((T_UDP+1))" nolearning);;
-        geneve) dev+=(id "$T_VNI" remote "$T_PEER_IP" ttl 255 dstport "$T_UDP");;
+        vxlan) dev+=(id "$T_VNI" local "$PUBLIC_IP" remote "$T_REMOTE" ttl 255 dstport "$T_UDP" srcport "$T_UDP" "$((T_UDP+1))" nolearning);;
+        geneve) dev+=(id "$T_VNI" remote "$T_REMOTE" ttl 255 dstport "$T_UDP");;
     esac
-    ip link add "$T_IF" "${dev[@]}" "${encap[@]}"
+    ip link add "$T_IF" "${mac[@]}" "${dev[@]}" "${encap[@]}"
 }
 # --- WireGuard adapter: up_wireguard [ENDPOINT|none] [LISTEN_PORT]
 up_wireguard() {
-    local endpoint=${1:-$T_PEER_IP:$T_UDP} port=${2:-$T_UDP} other=foreign
+    local endpoint=${1:-$T_REMOTE:$T_UDP} port=${2:-$T_UDP} other=foreign
     [[ $ROLE == foreign ]] && other=iran
     ip link add "$T_IF" type wireguard || return 1
     wg_config "$port" "$endpoint" "$other" | wg setconf "$T_IF" /proc/self/fd/0
@@ -156,7 +159,7 @@ up_openvpn() {
             "tls-crypt $CDIR/tc.key" 'tls-version-min 1.2' 'data-ciphers AES-256-GCM:CHACHA20-POLY1305' 'data-ciphers-fallback AES-256-GCM' \
             'ifconfig-noexec' 'route-noexec' "tun-mtu $TUN_MTU" 'mssfix 0' 'ping 5' 'ping-restart 20' 'persist-tun' 'persist-key' 'verb 1' \
             'setenv opt disable-dco' 'script-security 1'
-        if [[ $side == client ]]; then printf '%s\n' 'remote-cert-tls server' "remote $T_PEER_IP $T_UDP" 'nobind' 'connect-retry 2 10'
+        if [[ $side == client ]]; then printf '%s\n' 'remote-cert-tls server' "remote $T_REMOTE $T_UDP" 'nobind' 'connect-retry 2 10'
         else printf '%s\n' 'remote-cert-tls client' 'dh none' "local $PUBLIC_IP" "lport $T_UDP"; fi
     } > "$CDIR/openvpn.conf"
     printf 'exec %s --config %q\n' "$(command -v openvpn)" "$CDIR/openvpn.conf" > "$CDIR/run"
@@ -183,7 +186,7 @@ up_carrier() {
         cat > "$CDIR/gost.json" <<EOF
 {"log":{"level":"warn"},"services":[{"name":"in","addr":"127.0.0.1:$T_RELAY","handler":{"type":"udp","chain":"c"},
 "listener":{"type":"udp","metadata":{"keepalive":true,"ttl":"60s"}},"forwarder":{"nodes":[{"name":"wg","addr":"127.0.0.1:$T_WGPORT"}]}}],
-"chains":[{"name":"c","hops":[{"name":"h","nodes":[{"name":"peer","addr":"$T_PEER_IP:$T_UDP","connector":{"type":"relay",$auth},
+"chains":[{"name":"c","hops":[{"name":"h","nodes":[{"name":"peer","addr":"$T_REMOTE:$T_UDP","connector":{"type":"relay",$auth},
 "dialer":{"type":"$via","tls":{"caFile":"$CDIR/ca.crt","secure":true,"serverName":"$T_PEER_IP"}$dmd}}]}]}]}
 EOF
     else
@@ -212,7 +215,7 @@ dns_port_taken() { ss -Hlnu 'sport = :53' 2>/dev/null | awk -v a="$PUBLIC_IP:53"
 up_dns() {
     local pass domain=${T_DOMAIN:-t.sutaw}
     local -a ns=()
-    [[ -n $T_DOMAIN ]] || ns=("$T_PEER_IP")
+    [[ -n $T_DOMAIN ]] || ns=("$T_REMOTE")
     pass=$(derive sutaw-dns auth | od -An -v -tx1 | tr -d ' \n'); pass=${pass:0:32}
     new_carrier_dir
     # A persistent device stays when the program restarts, so the tunnel address and the firewall rules stay too.
@@ -238,6 +241,9 @@ make_tunnel() {
     if "up_${P_KIND[$T_TYPE]}" && ip link set dev "$T_IF" mtu "$TUN_MTU" && ip -4 addr replace "$T_LOCAL_TUN/30" dev "$T_IF" &&
         ip link set dev "$T_IF" up; then
         printf '2\n' > "/proc/sys/net/ipv4/conf/$T_IF/rp_filter"
+        # Ethernet types: the address request tells the other side our interface address now, instead of when its
+        # cached one expires (about 45 seconds). In the background and without the lock files.
+        [[ $T_TYPE != @(gretap|vxlan|geneve) ]] || { ping -c 1 -W 1 -I "$T_IF" "$T_PEER_TUN" >/dev/null 2>&1 8>&- 9>&- & }
         return 0
     fi
     drop_tunnel "$T_IF" || :
@@ -255,7 +261,7 @@ drop_tunnel() { # IFACE
 # Rules for the encapsulated packets themselves. They are the only ones that depend on the tunnel type.
 tunnel_outer_rules() {
     local net=${P_NET[$T_TYPE]} dir=--dport
-    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_PEER_IP" -d "$PUBLIC_IP") match
+    local -a tag=(-m comment --comment "outer-$T_IF") ends=(-i "$WAN_IF" -s "$T_REMOTE" -d "$PUBLIC_IP") match
     if is_forward "$T_TYPE"; then bh_firewall; return; fi
     case $net in
         gre) ipt -I "$C_INPUT" 1 "${ends[@]}" -p 47 "${tag[@]}" -j ACCEPT; return;;
@@ -298,7 +304,7 @@ tunnel_ok() {
     fi
     link=$(ip -o -d link show dev "$T_IF" 2>/dev/null) || return 1
     case ${P_KIND[$T_TYPE]} in
-        kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_PEER_IP "* ]] || return 1
+        kernel) [[ $link == *" ${P_DEV[$T_TYPE]} "*"remote $T_REMOTE "* ]] || return 1
                 [[ -z ${P_ENCAP[$T_TYPE]} || $link == *"encap ${P_ENCAP[$T_TYPE]} "* ]] || return 1;;
         openvpn|dns) [[ -d $RUN_DIR/carriers/$T_IF && $link == *" tun "* ]] || return 1;;
         *) [[ $link == *wireguard* ]] || return 1;;
@@ -376,6 +382,19 @@ install_pinned() (
     chmod 755 "$tmp/core"; mv -f "$tmp/core" "$bin"
 )
 install_gost() { install_pinned GOST "$GOST_BIN" "$GOST_URL" "${GOST_SHA[$(machine_arch)]:-}" "${1:-}"; }
+# The offline bundle carries the core programs in cores/ next to the script. They pass the same checksum as a download.
+import_cores() {
+    local dir=$1 core f arch bin sha
+    arch=$(machine_arch)
+    [[ -d $dir ]] || return 0
+    for core in gost backhaul; do
+        f=$dir/$core-linux-$arch.xz
+        [[ -f $f ]] || continue
+        if [[ $core == gost ]]; then bin=$GOST_BIN sha=${GOST_SHA[$arch]:-}; else bin=$BACKHAUL_BIN sha=${BACKHAUL_SHA[$arch]:-}; fi
+        [[ ! -x $bin || $(sha256sum "$bin" | cut -d' ' -f1) != "$sha" ]] || continue
+        if "install_$core" "$f"; then ok "Installed $core from the offline bundle."; else warn "The $core file in the bundle was not accepted."; fi
+    done
+}
 # Installs what a tunnel type needs and checks that this kernel supports it.
 ensure_type() {
     local t=$1

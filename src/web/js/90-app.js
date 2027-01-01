@@ -1,9 +1,9 @@
 // ---------------- shell, routing, polling
-const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, cores: Cores, settings: Settings };
-const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "usage", "events"]], ["سیستم", ["cores", "settings"]]];
+const VIEWS = { home: Home, tunnels: Tunnels, tunnel: Tunnel, nodes: Nodes, topology: Topology, bench: Bench, events: Events, usage: Usage, tools: Tools, cores: Cores, settings: Settings };
+const MENU = [["نمای کلی", ["home", "topology"]], ["شبکه", ["tunnels", "nodes"]], ["تحلیل", ["bench", "tools", "usage", "events"]], ["سیستم", ["cores", "settings"]]];
 const link = (v) => h("a", { href: "#/" + (v === "home" ? "" : v), "data-v": v, title: VIEWS[v].title }, icon(v), h("span", null, VIEWS[v].title));
 add($("nav"), MENU.map(([g, vs]) => [h("h4", null, g), vs.map(link)]));
-add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "usage", "cores", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
+add($("tabs"), [["home", "tunnels", "topology", "events"].map(link), h("button", { type: "button", id: "more-btn", onclick: () => openModal("بیشتر", h("nav.more", null, ["nodes", "bench", "tools", "usage", "cores", "settings"].map((v) => { const a = link(v); a.addEventListener("click", closeModal); return a; }), h("button", { type: "button", onclick: logout }, icon("out"), h("span", null, "خروج")))) }, icon("more"), h("span", null, "بیشتر"))]);
 
 function crumb(parts) {
   slot($("crumbs"), parts, () => parts.map(([t, href], i) => [i ? h("i", { "aria-hidden": "true" }, "/") : null, href ? h("a", { href }, t) : h("b", null, t)]));
@@ -20,7 +20,7 @@ function navigate() {
   crumb([[VIEWS[name].title]]);
   const cur = name === "tunnel" ? "tunnels" : name;
   document.querySelectorAll("#nav a,#tabs a").forEach((a) => { if (a.dataset.v === cur) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-  $("more-btn").classList.toggle("on", ["nodes", "bench", "usage", "cores", "settings"].includes(cur));
+  $("more-btn").classList.toggle("on", ["nodes", "bench", "tools", "usage", "cores", "settings"].includes(cur));
   if (!keep) scrollTo(0, 0);
   if (S.state) VIEWS[name].update(S.state);
 }
@@ -45,7 +45,7 @@ function palette() {
   if (!S.state) return;
   const ts = S.state.tunnels, go = (x) => () => { location.hash = x; };
   const items = [...Object.keys(VIEWS).filter((v) => v !== "tunnel").map((v) => [VIEWS[v].title, "صفحه", go("#/" + (v === "home" ? "" : v))]), ...ts.flatMap((t) => [[tname(t), P(t.type).name + " · " + t.peer, go("#/t/" + t.id)], ["تست کامل " + tname(t), "فرمان", () => { Tunnel.autotest = true; location.hash = "#/t/" + t.id + "/diag"; }], ["تست پروتکل‌ها روی " + tname(t), "فرمان", go("#/bench/" + t.id)]]),
-    ...(can("admin") ? [["افزودن سرور", "فرمان", addModal]] : []), ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], ["خروج", "فرمان", logout]];
+    ...(can("admin") ? [["افزودن سرور", "فرمان", addModal]] : []), ["تغییر حالت روشن و تاریک", "فرمان", toggleTheme], [LANG === "fa" ? "English" : "فارسی", "فرمان", () => setLang(LANG === "fa" ? "en" : "fa")], ["خروج", "فرمان", logout]];
   let at = 0, shown = [];
   const list = h("div.pal", { role: "listbox" }), q = h("input", { type: "search", placeholder: "نام تانل، آی‌پی، صفحه یا فرمان", "aria-label": "جستجو", oninput: () => { at = 0; draw(); }, onkeydown: (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % (shown.length || 1); draw(); }
@@ -58,6 +58,9 @@ function palette() {
   openModal("جستجو و فرمان", q, list); draw(); q.focus();
 }
 $("find-btn").addEventListener("click", palette);
+// Installable on a phone. Browsers allow it only with a trusted certificate; with the self-signed one this does nothing.
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+document.querySelectorAll("[data-lang]").forEach((b) => { b.textContent = LANG === "fa" ? "English" : "فارسی"; if (b.classList.contains("lang")) b.textContent = LANG === "fa" ? "EN" : "فا"; b.setAttribute("lang", LANG === "fa" ? "en" : "fa"); b.addEventListener("click", () => setLang(LANG === "fa" ? "en" : "fa")); });
 document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") { e.preventDefault(); palette(); } });
 
 // ---------------- data

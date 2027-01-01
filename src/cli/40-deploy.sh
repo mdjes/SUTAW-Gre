@@ -178,13 +178,19 @@ deploy() (
 )
 check_config() {
     root; load_config
-    local id lines='' t_all=0 peers='' nets='' lo hi s p
+    local id lines='' t_all=0 peers='' nets='' raw='' lo hi s p
     for id in $(tunnel_ids); do
         load_tunnel "$id"
         [[ " $peers " != *" $T_PEER_IP "* ]] || die "Two tunnels use the same peer $T_PEER_IP."
         [[ $T_PEER_IP != "$PUBLIC_IP" ]] || die "Tunnel $id: peer equals this server."
         [[ " $nets " != *" ${T_LOCAL_TUN%.*} "* ]] || die "Tunnel $id: inner subnet already used."
         peers+=" $T_PEER_IP"; nets+=" ${T_LOCAL_TUN%.*}"
+        [[ $T_VIA != "$PUBLIC_IP" ]] || die "Tunnel $id: the relay cannot be this server."
+        # GRE and IPIP have no port, so two of them cannot share one relay address.
+        if [[ -n $T_VIA && ${P_NET[$T_TYPE]} == @(gre|ipip) ]]; then
+            [[ " $raw " != *" $T_VIA "* ]] || die "Tunnel $id: only one ${P_NAME[$T_TYPE]} tunnel can use the relay $T_VIA."
+            raw+=" $T_VIA"
+        fi
         [[ $ROLE == iran ]] || continue
         if is_forward "$T_TYPE"; then
             bh_ports >/dev/null || die "Tunnel $id: ${P_NAME[$T_TYPE]} needs a list of ports (at most $BACKHAUL_MAX_PORTS), not \"all\"."

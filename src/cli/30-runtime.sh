@@ -6,10 +6,10 @@ lock_runtime() {
 }
 chain_specs() {
     printf '%s\n' "filter INPUT $C_INPUT" "filter FORWARD $C_FORWARD" \
-        "mangle PREROUTING $C_MANGLE" "nat PREROUTING $C_NAT_PRE" \
+        "mangle PREROUTING $C_MANGLE" "mangle PREROUTING $C_ACL" "nat PREROUTING $C_NAT_PRE" \
         "nat POSTROUTING $C_NAT_POST" "mangle FORWARD $C_MSS_FWD" "mangle OUTPUT $C_MSS_OUT"
 }
-iran_only_chain() { [[ $1 == "$C_FORWARD" || $1 == "$C_MANGLE" || $1 == "$C_NAT_PRE" || $1 == "$C_NAT_POST" ]]; }
+iran_only_chain() { [[ $1 == "$C_FORWARD" || $1 == "$C_MANGLE" || $1 == "$C_ACL" || $1 == "$C_NAT_PRE" || $1 == "$C_NAT_POST" ]]; }
 remove_chain() {
     local t=$1 p=$2 c=$3
     while ipt -t "$t" -C "$p" -j "$c" 2>/dev/null; do ipt -t "$t" -D "$p" -j "$c" || return 1; done
@@ -25,8 +25,10 @@ owned_ifaces() {
 cleanup_runtime() {
     local t p c i rc=0
     remove_chain nat PREROUTING "$C_NAT_PRE" || rc=1
+    pool_clear
     remove_chain mangle PREROUTING "$C_MANGLE" || rc=1
     while read -r t p c; do remove_chain "$t" "$p" "$c" || rc=1; done < <(chain_specs)
+    acl_clear
     while ip rule del priority "$PRIORITY" fwmark "$MARK/$MASK" table "$TABLE" 2>/dev/null; do :; done
     ip route del unreachable default metric 42760 table "$TABLE" 2>/dev/null || :
     for i in $(owned_ifaces); do
@@ -49,7 +51,7 @@ preflight_global() {
 # Sets TUN_MTU / MSS for the loaded tunnel; returns 1 if the peer is not routable.
 tunnel_preflight() {
     local route dev wan_mtu route_mtu
-    route=$(ip -4 route get "$T_PEER_IP" from "$PUBLIC_IP" 2>/dev/null) || { warn "Tunnel $T_ID: no route to $T_PEER_IP."; return 1; }
+    route=$(ip -4 route get "$T_REMOTE" from "$PUBLIC_IP" 2>/dev/null) || { warn "Tunnel $T_ID: no route to $T_REMOTE."; return 1; }
     dev=$(awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}' <<< "$route")
     [[ -n $dev && $dev != lo && ! $dev =~ ^${TUN_PREFIX}[0-9] && $dev != "$LEGACY_TUN" ]] || { warn "Tunnel $T_ID: invalid path to peer."; return 1; }
     wan_mtu=$(cat "/sys/class/net/$dev/mtu")
@@ -81,7 +83,7 @@ tunnel_swap() {
     load_tunnel "$id"
     [[ -f $STATE/active && $T_ENABLED == yes ]] || return 0
     # Port forwarding and interface tunnels use different rules, and only a full start rebuilds all of them.
-    if is_forward "$T_TYPE" || [[ -f $STATE/forward-$id ]]; then
+    if is_forward "$T_TYPE" || [[ -f $STATE/forward-$id || -n $T_SHARE ]]; then
         exec 9>&-
         systemctl restart "$SERVICE" || return 1
         [[ $(cat "$STATE/tunnels/$id" 2>/dev/null) == up* ]]
@@ -132,9 +134,11 @@ tunnel_mss_rules() {
 # Iran: mark + DNAT selected public ports (or all non-excluded ports) to this tunnel's Foreign server.
 tunnel_iran_rules() {
     local proto s dport to
-    ip -4 route add "$T_DEST/32" dev "$T_IF" table "$TABLE"
+    ip -4 route replace "$T_DEST/32" dev "$T_IF" table "$TABLE"
     for proto in tcp udp; do
-        if [[ $T_PORTS == all ]]; then
+        if [[ -n $T_SHARE ]]; then
+            : # pool_rules forwards these ports
+        elif [[ $T_PORTS == all ]]; then
             ipt -t mangle -A "$C_MANGLE" -i "$WAN_IF" -d "$PUBLIC_IP" -p "$proto" -j MARK --set-xmark "$MARK/$MASK"
             ipt -t nat -A "$C_NAT_PRE" -i "$WAN_IF" -d "$PUBLIC_IP" -p "$proto" -m mark --mark "$MARK/$MASK" -j DNAT --to-destination "$T_DEST"
         else
@@ -189,9 +193,11 @@ apply() {
     # Port-specific tunnels first; the single "all ports" tunnel (if any) is the catch-all.
     for id in $(tunnel_ids); do load_tunnel "$id"; [[ $T_PORTS == all ]] || order+=("$id"); done
     for id in $(tunnel_ids); do load_tunnel "$id"; [[ $T_PORTS == all ]] && order+=("$id"); done
+    local shared=()
     for id in "${order[@]}"; do
         load_tunnel "$id"
         if [[ $T_ENABLED != yes ]]; then printf 'disabled\n' > "$STATE/tunnels/$id"; continue; fi
+        if [[ $ROLE == iran && -n $T_SHARE ]] && ! is_forward "$T_TYPE"; then shared+=("$id"); fi
         if ! tunnel_preflight; then printf 'error\n' > "$STATE/tunnels/$id"; continue; fi
         if ! make_tunnel; then
             warn "Tunnel $id: could not create a $T_TYPE interface."
@@ -200,16 +206,19 @@ apply() {
         tunnel_outer_rules
         if is_forward "$T_TYPE"; then
             touch "$STATE/forward-$id"
-            log "Tunnel $id ($T_NAME): $T_TYPE port forwarding with $T_PEER_IP on port $T_UDP | ports: $T_PORTS"
+            log "Tunnel $id ($T_NAME): $T_TYPE port forwarding with $T_REMOTE on port $T_UDP | ports: $T_PORTS"
         else
             tunnel_input_rules
             tunnel_mss_rules
             [[ $ROLE != iran ]] || tunnel_iran_rules
-            log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP | MTU $TUN_MTU | ports: $T_PORTS"
+            log "Tunnel $id ($T_NAME): $T_TYPE $T_IF $T_LOCAL_TUN -> $T_PEER_IP${T_VIA:+ via $T_VIA} | MTU $TUN_MTU | ports: $T_PORTS"
         fi
         printf 'up %s\n' "$TUN_MTU" > "$STATE/tunnels/$id"
         up=$((up+1))
     done
+    # Shared ports last: every member tunnel exists now. They keep working when their own tunnel could not start.
+    for id in "${shared[@]}"; do load_tunnel "$id"; tunnel_preflight >/dev/null 2>&1 || :; pool_rules; pool_fill || warn "Tunnel $id: could not share its ports."; done
+    [[ $ROLE != iran ]] || acl_apply
     # The node agent answers only the mother panel over its tunnel (accepted per tunnel above); never the internet.
     [[ $ROLE == iran ]] && ipt -A "$C_INPUT" -p tcp --dport "$AGENT_PORT" -j DROP
     [[ $ROLE == iran ]] && ipt -A "$C_FORWARD" -o "$TUN_PREFIX+" -p icmp -m conntrack --ctstate RELATED -j ACCEPT
@@ -311,6 +320,7 @@ health() {
         [[ ${PROBE%% *} != "$old" ]] && log "Tunnel $id ($T_PEER_IP): ${PROBE%% *}"
         printf '%s\n' "$PROBE" > "$STATE/health/$id"
     done
+    [[ $ROLE != iran ]] || pool_refresh
     return 0
 }
 status() {
