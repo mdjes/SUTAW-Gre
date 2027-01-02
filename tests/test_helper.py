@@ -214,6 +214,88 @@ class DiagnoseTests(unittest.TestCase):
             h.load_tunnels, h.Monitor.__init__ = saved, init
 
 
+class HealingTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = h.load_global, h.get_tunnel
+        h.load_global = lambda: {"role": "iran", "public_ip": "45.0.1.2"}
+        h.get_tunnel = lambda tid: TUNNEL
+        self.panel = FakePanel()
+        self.mon = mon = h.Monitor(self.panel)
+        mon.store = h.Store(":memory:")   # the default file is shared with the other tests
+        mon.links.fresh = lambda tid: True
+        self.asked = []
+        mon.node_call = lambda t, cmd, *a, **kw: self.asked.append(cmd)
+        mon.alerts.add = lambda kind, *a, **kw: self.asked.append("alert " + kind)
+        self.state = mon.st(1)
+        self.state.update(up=False, since=time.time() - 100, busy="diag")
+
+    def tearDown(self):
+        h.load_global, h.get_tunnel = self.saved
+
+    def test_the_same_tunnel_is_rebuilt_once_before_the_type_changes(self):
+        self.mon.answers = lambda t, wait: True
+        self.assertTrue(self.mon.recover_same(TUNNEL, self.state))
+        self.assertEqual(self.asked, ["repair"])
+        self.assertEqual(self.panel.calls, [("tunnel-set", "1", "--mtu", "auto")])
+        self.assertFalse(self.mon.recover_same(TUNNEL, self.state))   # once per outage
+        self.assertEqual(len(self.panel.calls), 1)
+
+    def test_the_ladder_rebuilds_first_and_only_then_changes_the_type(self):
+        done = []
+        self.mon.diagnose = lambda t: {"code": "forward_blocked", "title": "x", "hint": "y", "sure": "likely", "facts": []}
+        self.mon.failover = lambda t: done.append("failover")
+        self.mon.answers = lambda t, wait: done.append("rebuild") or False
+        self.mon.handle_down(TUNNEL)
+        self.assertEqual(done, ["rebuild", "failover"])
+        self.state.update(busy="diag", rebuilt=False)
+        del done[:]
+        self.mon.answers = lambda t, wait: done.append("rebuild") or True
+        self.mon.handle_down(TUNNEL)
+        self.assertEqual(done, ["rebuild"])
+
+    def test_rebuilds_are_limited(self):
+        self.mon.answers = lambda t, wait: False
+        for _ in range(10):
+            self.state["rebuilt"] = False
+            self.mon.recover_same(TUNNEL, self.state)
+        self.assertEqual(len(self.panel.calls), h.REBUILD_LIMIT)
+
+    def test_type_changes_stop_at_the_limit_and_say_so_once(self):
+        self.assertFalse(self.mon.limit_reached(TUNNEL))
+        self.state["switches"].extend([time.time()] * 4)
+        self.assertTrue(self.mon.limit_reached(TUNNEL))
+        self.assertTrue(self.mon.limit_reached(TUNNEL))
+        self.assertEqual(self.asked, ["alert heal"])
+        self.assertGreater(self.state["next_failover"], time.time() + 3500)
+        self.mon.reset_healing(1)
+        self.assertFalse(self.mon.limit_reached(TUNNEL))
+        self.state["switches"].extend([time.time() - h.SWITCH_WINDOW - 1] * 4)   # older than the window
+        self.assertFalse(self.mon.limit_reached(TUNNEL))
+
+    def test_large_packets_that_do_not_pass_are_one_incident(self):
+        saved = h.read_int, h.ping_stats, h.subprocess.run
+        code = [1]
+        h.read_int = lambda path: 1400
+        h.ping_stats = lambda host, **kw: {"avg": 10.0}
+        h.subprocess.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, code[0])
+        self.state.update(up=True, busy=None)
+        try:
+            self.mon.check_mtu(TUNNEL)
+            self.mon.check_mtu(TUNNEL)
+            self.assertEqual([x["code"] for x in self.mon.store.incidents()], ["mtu_blackhole"])
+            self.assertEqual(self.mon.health(TUNNEL)["parts"][0]["key"], "mtu")
+            code[0] = 0
+            self.mon.check_mtu(TUNNEL)
+            self.assertFalse(self.state["mtu_bad"])
+        finally:
+            h.read_int, h.ping_stats, h.subprocess.run = saved
+
+    def test_a_tunnel_that_keeps_breaking_is_rebuilt_ever_less_often(self):
+        script = (f"source {ROOT}/sutaw-gre.sh; STATE=$(mktemp -d); retry_later 1; retry_clear 1; test -f $STATE/retry-1 && echo kept;"
+                  " printf '%s 60\\n' $(( $(date +%s) - 61 )) > $STATE/retry-1; retry_clear 1; test -f $STATE/retry-1 || echo cleared")
+        out = subprocess.run(["bash", "-c", script], env=dict(os.environ, SUTAW_LIB="1"), capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(out, ["kept", "cleared"])
+
 class IncidentTests(unittest.TestCase):
     def test_evidence_actions_and_the_minutes_around(self):
         s, now = h.Store(":memory:"), int(time.time())

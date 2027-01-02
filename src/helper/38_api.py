@@ -57,6 +57,7 @@ API_DOC = (
     ("POST", "tunnels", "Add a tunnel (Iran panel). Returns the command to run on the other server", {"peer": ("string", "IPv4 of the other server"), "ports": ("string", "for example: 2050 2080:443"), "name": ("string", ""), "type": ("string", "tunnel type id")}),
     ("POST", "invites", "One-time join command for a new server", {"ports": ("string", ""), "name": ("string", ""), "type": ("string", "")}),
     ("DELETE", "tunnels/{id}", "Delete a tunnel on both servers", None), ("POST", "tunnels/{id}/enable", "Start or stop a tunnel", {"on": ("boolean", "")}),
+    ("POST", "tunnels/{id}/heal", "Forget earlier automatic attempts on a tunnel and try again now", None),
     ("POST", "tunnels/{id}/ports", "Replace the forwarded ports", {"ports": ("string", "")}),
     ("POST", "tunnels/{id}/type", "Change the tunnel type on both servers", {"type": ("string", ""), "port": ("string", "tunnel port, empty for the default"), "dial": ("string", "iran or foreign"), "domain": ("string", "DNS type only: delegated domain, empty for direct")}),
     ("POST", "tunnels/{id}/test", "Start the full test; read the result with GET", None), ("GET", "tunnels/{id}/test", "State and result of the last test", None),

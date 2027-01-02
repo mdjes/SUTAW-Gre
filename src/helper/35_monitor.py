@@ -10,6 +10,9 @@ DEGRADED_FOR = 180                      # seconds of heavy loss before a better 
 PING_EVERY = 3
 DOWN_AFTER = 4          # failed pings in a row before a tunnel counts as down
 FAILOVER_AFTER = 20     # seconds down before the tunnel type is changed automatically
+REBUILD_LIMIT, REBUILD_WINDOW = 3, 900   # automatic rebuilds of one tunnel, per this many seconds
+REBUILD_WAIT = 25         # how long a rebuilt tunnel gets to answer before another type is tried
+SWITCH_WINDOW = 3600      # "max_switches" automatic type changes per this many seconds
 LINK_FRESH = 40         # a node that reported within this many seconds is connected to the panel
 
 
@@ -132,7 +135,7 @@ class Settings:
         return s
 
     def tunnel(self, tid):
-        return dict({"failover": True, "failback": True, "policy": "balanced", "order": [], "primary": "", "degrade_loss": 20,
+        return dict({"failover": True, "failback": True, "policy": "balanced", "order": [], "primary": "", "degrade_loss": 20, "max_switches": 4,
                      "quota_gb": 0, "quota_action": "notify"}, **self.get()["tunnels"].get(str(tid), {}))
 
     def update(self, fn):
@@ -260,7 +263,8 @@ class Monitor:
         return self.s.setdefault(tid, {
             "rtt": deque(maxlen=80), "rx_rate": deque(maxlen=80), "tx_rate": deque(maxlen=80), "loss": deque(maxlen=20),
             "last_rtt": None, "fails": 0, "oks": 0, "up": None, "since": None, "prev": None, "busy": None, "op": None, "diag": None,
-            "min": None, "acc": [0, 0, 0.0, 0, 0], "next_failover": 0, "next_diag": 0, "rounds": 0, "bad_since": None, "next_improve": 0, "next_back": 0, "back_ok": 0, "base": None, "svc": {}, "rx": None, "tx": None})
+            "min": None, "acc": [0, 0, 0.0, 0, 0], "next_failover": 0, "next_diag": 0, "rounds": 0, "bad_since": None, "next_improve": 0, "next_back": 0, "back_ok": 0, "base": None, "svc": {}, "rx": None, "tx": None,
+            "rebuilt": False, "rebuilds": deque(), "switches": deque(), "limit_told": False, "mtu_bad": False})
 
     def sample(self, t):
         s, now = self.st(t["id"]), time.time()
@@ -312,7 +316,7 @@ class Monitor:
 
     def on_up(self, t, s):
         was_known = s["up"] is not None
-        s["up"], s["since"], s["diag"] = True, time.time(), None
+        s["up"], s["since"], s["diag"], s["rebuilt"] = True, time.time(), None, False
         self.pool_refresh()
         eid = self.open_events.pop(t["id"], None)
         if eid:
@@ -444,6 +448,73 @@ class Monitor:
                "برای تشخیص دقیق و تغییر خودکار نوع تانل، دستور اتصال این تانل را یک بار روی سرور مقابل اجرا کنید.")
         return res("peer_silent", f"سرور {there} روشن است ولی تانل {proto} جواب نمی‌دهد", "یا این پروتکل در مسیر فیلتر شده یا سرویس تانل روی آن سرور متوقف است. " + why, "unknown")
 
+    # --- limits: a path that keeps failing must not turn into a restart loop or an endless switching of types
+    def allowance(self, t, kind):
+        """(automatic actions of this kind left now, when the next one is free again or 0)."""
+        s = self.st(t["id"])
+        limit, window = (REBUILD_LIMIT, REBUILD_WINDOW) if kind == "rebuilds" else (self.settings.tunnel(t["id"])["max_switches"], SWITCH_WINDOW)
+        done = s[kind]
+        while done and done[0] <= time.time() - window:
+            done.popleft()
+        return max(0, limit - len(done)), int(done[-limit] + window) if len(done) >= limit > 0 else 0
+
+    def may_rebuild(self, t):
+        if not self.allowance(t, "rebuilds")[0]:
+            self.note(t["id"], "ساخت دوباره‌ی خودکار موقتاً متوقف است؛ در ۱۵ دقیقه چند بار انجام شده")
+            return False
+        self.st(t["id"])["rebuilds"].append(time.time())
+        return True
+
+    def limit_reached(self, t):
+        """True, and says so once, when the type of this tunnel may not be changed automatically for a while."""
+        s = self.st(t["id"])
+        left, again = self.allowance(t, "switches")
+        if left:
+            s["limit_told"] = False
+            return False
+        s["next_failover"] = max(s["next_failover"], again)
+        if not s["limit_told"]:
+            s["limit_told"] = True
+            text = f"در یک ساعت گذشته چند بار عوض شده است. تا {fmt_dur(max(60, again - time.time()))} دیگر خودکار عوض نمی‌شود."
+            self.set_op(t["id"], "failover", "تغییر خودکار موقتاً متوقف شد تا تانل پشت سر هم عوض نشود", True, False)
+            self.note(t["id"], "تغییر خودکار موقتاً متوقف شد تا تانل پشت سر هم عوض نشود")
+            self.store.event(t, "heal", "warn", "تغییر خودکار موقتاً متوقف شد", text)
+            self.alerts.add("heal", f"تانل «{t['name']}»: تغییر خودکار موقتاً متوقف شد", text, t)
+        return True
+
+    def reset_healing(self, tid):
+        """The user acted, or asked for another try: earlier automatic attempts no longer count."""
+        s = self.st(tid)
+        s["switches"].clear()
+        s["rebuilds"].clear()
+        s.update(rounds=0, next_failover=0, next_diag=0, next_back=0, next_improve=0, rebuilt=False, limit_told=False)
+
+    def recover_same(self, t, s):
+        """Level 2: once per outage the same tunnel is built again before anything about it is changed.
+        True when nothing more should be done: it answers, or something else took over."""
+        if s["rebuilt"]:
+            return False
+        wait = FAILOVER_AFTER - (time.time() - (s["since"] or 0))
+        if wait > 0:
+            time.sleep(wait)
+        now_t = get_tunnel(t["id"])
+        if s["up"] is not False or s["busy"] != "diag" or not now_t or now_t["type"] != t["type"]:
+            return True
+        if not self.may_rebuild(t):
+            return False
+        s["rebuilt"] = True
+        self.note(t["id"], "همین تانل دوباره ساخته شد، بدون تغییر نوع")
+        try:
+            self.node_call(t, "repair")
+        except (RuntimeError, OSError, ValueError):
+            pass   # the other server cannot be reached: this end is rebuilt alone
+        self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])
+        if self.answers(t, REBUILD_WAIT):
+            self.note(t["id"], "تانل بعد از ساخت دوباره جواب داد")
+            return True
+        self.note(t["id"], "ساخت دوباره‌ی همین تانل کافی نبود")
+        return False
+
     def handle_down(self, t):
         """Runs in its own thread while a tunnel is down: diagnose, tell the user, repair or switch type."""
         s = self.st(t["id"])
@@ -461,12 +532,16 @@ class Monitor:
             if s.pop("announce", False):
                 self.alerts.add("down", f"تانل «{t['name']}» قطع شد", f"{d['title']}\n{d['hint']}", t)
             switch = d["code"] in ("forward_blocked", "return_blocked", "icmp_only")
+            if (switch or d["code"] in ("peer_silent", "unknown")) and self.recover_same(t, s):
+                return
             if d["code"] == "local_down":
-                rc = self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])[0]
-                self.note(t["id"], "ساخت دوباره‌ی تانل روی این سرور اجرا شد" if rc == 0 else "ساخت دوباره‌ی تانل روی این سرور ناموفق بود")
+                if self.may_rebuild(t):
+                    rc = self.panel.cli("tunnel-set", str(t["id"]), "--mtu", t["mtu"])[0]
+                    self.note(t["id"], "ساخت دوباره‌ی تانل روی این سرور اجرا شد" if rc == 0 else "ساخت دوباره‌ی تانل روی این سرور ناموفق بود")
             elif d["code"] == "node_iface_down":
-                self.note(t["id"], "دستور ساخت دوباره‌ی تانل برای سرور مقابل فرستاده شد")
-                self.node_call(t, "repair")
+                if self.may_rebuild(t):
+                    self.note(t["id"], "دستور ساخت دوباره‌ی تانل برای سرور مقابل فرستاده شد")
+                    self.node_call(t, "repair")
             elif switch and not self.settings.tunnel(t["id"])["failover"]:
                 self.note(t["id"], "تغییر خودکار نوع برای این تانل خاموش است")
             elif switch and time.time() >= s["next_failover"]:
@@ -583,6 +658,7 @@ class Monitor:
     def change_to(self, t, ttype, kind, why, port=""):
         """Switch both ends; go back to the previous type when the new one does not answer."""
         tid, old = t["id"], TYPE_NAMES[t["type"]]
+        self.st(tid)["switches"].append(time.time())
         self.set_op(tid, kind, f"در حال تغییر از {old} به {TYPE_NAMES[ttype]}...")
         if self.apply_type(t, ttype, port):
             self.set_op(tid, kind, f"تانل با {TYPE_NAMES[ttype]} وصل است", True, True)
@@ -601,6 +677,8 @@ class Monitor:
                 for ttype in self.candidates(t):
                     if s["up"]:
                         return self.set_op(tid, "failover", "تانل خودش دوباره وصل شد", True, True)
+                    if self.limit_reached(t):
+                        return
                     self.set_op(tid, "failover", f"در حال آزمایش {TYPE_NAMES[ttype]} در کنار {TYPE_NAMES[t['type']]}...")
                     if self.can_probe(t, ttype):
                         r = self.probe(t, ttype)
@@ -627,6 +705,7 @@ class Monitor:
                 self.note(tid, "هیچ مسیر پشتیبانی جواب نداد؛ بعداً دوباره آزمایش می‌شود")
                 if s["rounds"] == 1:
                     self.store.event(t, "failover", "bad", "هیچ مسیر پشتیبانی جواب نداد", f"همه‌ی نوع‌های آماده آزمایش شدند. تلاش بعدی {fmt_dur(wait)} دیگر است.")
+                    self.alerts.add("heal", f"تانل «{t['name']}»: هیچ مسیر قابل دسترسی پیدا نشد", "همه‌ی نوع‌های آماده آزمایش شدند و هیچ‌کدام جواب نداد.", t)
             finally:
                 s["busy"] = None
 
@@ -653,6 +732,8 @@ class Monitor:
         first = cfg["primary"]
         if cfg["failback"] and first in PROTOCOLS and first != t["type"] and now >= s["next_back"] and self.can_probe(t, first):
             s["next_back"] = now + FAILBACK_EVERY
+            if self.limit_reached(t):
+                return
 
             def back():
                 r = self.probe(t, first)
@@ -670,6 +751,8 @@ class Monitor:
         if now - s["bad_since"] < DEGRADED_FOR or now < s["next_improve"]:
             return
         s["next_improve"] = now + 1800
+        if self.limit_reached(t):
+            return
 
         def improve():
             for ttype in [x for x in self.candidates(t) if self.can_probe(t, x)][:4]:
@@ -681,6 +764,30 @@ class Monitor:
                         return
             self.store.event(t, "loss", "warn", f"تانل {loss:.0f}٪ بسته‌ها را گم می‌کند", "نوع‌های پشتیبان هم بهتر نبودند؛ مشکل از خود مسیر است.")
         self.background("probe", t, improve)
+
+    def check_mtu(self, t):
+        """Small pings get through while full-size packets do not: pages half load and downloads stall."""
+        s = self.st(t["id"])
+        if s["up"] is not True or s["busy"] or is_forward(t["type"]):
+            return
+        size = read_int(f"/sys/class/net/{t['iface']}/mtu")
+        if not size:
+            return
+
+        def full():
+            return subprocess.run(["ping", "-4", "-n", "-q", "-I", t["iface"], "-M", "do", "-s", str(size - 28), "-c", "4", "-i", "0.3", "-W", "1",
+                                   t["peer_tun"]], capture_output=True).returncode == 0
+        passes = full() or full()
+        if passes:
+            s["mtu_bad"] = False
+        # Only a tunnel that still carries small packets has a size problem; otherwise it is simply down.
+        elif not s["mtu_bad"] and s["up"] is True and ping_stats(t["peer_tun"], count=3, interval=0.3, iface=t["iface"])["avg"] is not None:
+            s["mtu_bad"] = True
+            title, hint = "بسته‌های بزرگ از تانل رد نمی‌شوند", "بعضی سایت‌ها و دانلودها گیر می‌کنند. در «پیکربندی» تانل «تنظیم خودکار MTU» را بزنید."
+            eid = self.store.event(t, "loss", "warn", title, hint)
+            self.store.note_incident(eid, code="mtu_blackhole", sure="yes", type=t["type"],
+                                     facts=[f"پینگ کوچک داخل تانل جواب می‌دهد ولی بسته‌ی {size} بایتی رد نمی‌شود"])
+            self.alerts.add("loss", f"تانل «{t['name']}»: {title}", hint, t)
 
     # --- health score
     @staticmethod
@@ -708,6 +815,8 @@ class Monitor:
             if s["base"]:
                 now = statistics.median(rtts)
                 take("rtt", now, min(20, max(0, now / s["base"] - 1.3) * 25))
+        if s["mtu_bad"]:
+            take("mtu", 1, 25)
         down = [x for x in self.services(t) or [] if not x["up"]]
         take("service", len(down), min(30, 15 * len(down)))
         i = self.server_info
@@ -836,6 +945,7 @@ class Monitor:
         if s["busy"] in ("switch", "probe", "bench", "mtu"):
             raise ValueError("عملیات دیگری روی این تانل در حال انجام است")
         self.settings.set_tunnel(tid, primary=ttype, primary_port=str(port or ""))
+        self.reset_healing(tid)
         extra = [] if domain is None else ["--domain", domain]
         if not linked:
             rc, _, msg = self.panel.cli("tunnel-set", str(tid), "--type", ttype, "--udp-port", str(port or ""), "--dial", dial or t["dial"], *extra)
@@ -1095,6 +1205,8 @@ class Monitor:
                     self.check_services(t)
                     if tick % 40 == 0:
                         s["base"] = self.store.usual_rtt(t["id"], now)
+                    if tick % 40 == 4 and t["enabled"]:
+                        self.pool.submit(self.check_mtu, t)
                     self.look_after(t)
                     if self.legacy(t) and s["up"]:
                         self.adopt(t)

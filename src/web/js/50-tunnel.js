@@ -97,7 +97,7 @@ const Tunnel = {
   },
   saveSettings(t, change) {
     const c = t.settings;
-    return api("POST", "tunnels/" + t.id + "/settings", Object.assign({ name: t.name, failover: c.failover, failback: c.failback, policy: c.policy, order: c.order, degrade_loss: c.degrade_loss, quota_gb: c.quota_gb, quota_action: c.quota_action }, change));
+    return api("POST", "tunnels/" + t.id + "/settings", Object.assign({ name: t.name, failover: c.failover, failback: c.failback, policy: c.policy, order: c.order, degrade_loss: c.degrade_loss, max_switches: c.max_switches, quota_gb: c.quota_gb, quota_action: c.quota_action }, change));
   },
   settings(t) {
     const c = t.settings, used = t.month ? t.month.rx + t.month.tx : 0, share = c.quota_gb ? Math.min(100, used / c.quota_gb / 1e7) : 0;
@@ -150,7 +150,7 @@ const Tunnel = {
       if (!can("admin")) return h("p", null, "تغییر این بخش سطح دسترسی مدیر می‌خواهد.");
       if (t.node_of_other) return h("p", null, "این تانل از پنل سرور مستر مدیریت می‌شود.");
       const c = t.settings, order = c.order.slice(), list = h("ol.order"), fo = h("input", { type: "checkbox", checked: c.failover }), fb = h("input", { type: "checkbox", checked: c.failback });
-      const policy = h("select", null, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))), loss = h("input", { type: "number", min: "5", max: "90", dir: "ltr", value: String(c.degrade_loss) }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره");
+      const policy = h("select", null, Object.entries(POLICY).map(([v, l]) => h("option", { value: v }, l))), loss = h("input", { type: "number", min: "5", max: "90", dir: "ltr", value: String(c.degrade_loss) }), most = h("input", { type: "number", min: "1", max: "20", dir: "ltr", value: String(c.max_switches) }), ok = h("button.btn.primary", { type: "submit" }, "ذخیره");
       policy.value = c.policy;
       const addSel = h("select", { "aria-label": "افزودن پشتیبان", onchange: () => { if (addSel.value) { order.push(addSel.value); draw(); } } });
       const draw = () => {
@@ -161,13 +161,15 @@ const Tunnel = {
       };
       draw();
       return [h("h2", null, "تغییر خودکار به مسیر پشتیبان"), h("form.form", { onsubmit: (e) => { e.preventDefault(); ok.focus(); act(ok, async () => {
-        await this.saveSettings(this.t, { failover: fo.checked, failback: fb.checked, policy: policy.value, order, degrade_loss: +loss.value || 20 }); ok.blur(); b.fo._sig = null; }, "ذخیره شد"); } },
+        await this.saveSettings(this.t, { failover: fo.checked, failback: fb.checked, policy: policy.value, order, degrade_loss: +loss.value || 20, max_switches: +most.value || 4 }); ok.blur(); b.fo._sig = null; }, "ذخیره شد"); } },
         h("label.check", null, fo, h("span", null, h("b", null, "اگر مسیر پروتکل فعلی بسته شد، عوضش کن"), h("div.hint", null, "هر پشتیبان اول جدا آزمایش می‌شود و تا جواب ندهد تانل فعلی دست نمی‌خورد."))),
         h("label.check", null, fb, h("span", null, h("b", null, "وقتی پروتکل اصلی درست شد، برگرد"), h("div.hint", null, "هر ۵ دقیقه آزمایش می‌شود و بعد از چند بار موفق پشت سر هم برمی‌گردد."))),
-        h("div.form-row", null, h("label.field", null, h("span", null, "اولویت انتخاب"), policy), h("label.field", null, h("span", null, "حد گم شدن بسته برای تغییر (٪)"), loss)),
+        h("div.form-row", null, h("label.field", null, h("span", null, "اولویت انتخاب"), policy), h("label.field", null, h("span", null, "حد گم شدن بسته برای تغییر (٪)"), loss), h("label.field", null, h("span", null, "حداکثر تغییر خودکار در یک ساعت"), most)),
+        h("p.hint", null, "وقتی تانل قطع شود، اول همان تانل دوباره ساخته می‌شود؛ اگر کافی نبود پشتیبان‌ها آزمایش می‌شوند؛ اگر هیچ‌کدام جواب نداد، خبرتان می‌کند."),
         h("div.field", null, h("span", null, "ترتیب پشتیبان‌ها"), list, addSel), h("div.actions", null, ok))];
     });
-    slot(b.plan, [t.type, t.primary, t.backups, t.settings.failover, t.settings.failback, t.link.up], () => [h("h2", null, "وضعیت"), h("dl.facts", null, [["پروتکل فعلی", protoTag(t.type)], ["پروتکل اصلی", protoTag(t.primary)]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
+    slot(b.plan, [t.type, t.primary, t.backups, t.settings.failover, t.settings.failback, t.link.up, t.heal.switches, t.settings.max_switches, t.heal.until && Math.ceil((t.heal.until - S.state.now) / 60)], () => [h("h2", null, "وضعیت"), h("dl.facts", null, [["پروتکل فعلی", protoTag(t.type)], ["پروتکل اصلی", protoTag(t.primary)], ["تغییر خودکار در یک ساعت گذشته", ltr(t.heal.switches + " / " + t.settings.max_switches)]].map(([a, x]) => [h("dt", null, a), h("dd", null, x)])),
+      t.heal.until ? h("div.notice.warn", null, h("div", null, h("p", null, "تلاش خودکار بعدی: ", dur(Math.max(60, t.heal.until - S.state.now)), " دیگر")), can("operator") ? h("div.actions", null, button("الان دوباره امتحان کن", "small", (x) => act(x, () => api("POST", "tunnels/" + t.id + "/heal", {}), "دوباره امتحان می‌شود"))) : null) : null,
       t.primary !== t.type ? h("p.tag-warn", null, t.settings.failback ? "روی پشتیبان کار می‌کند؛ پروتکل اصلی مرتب آزمایش می‌شود." : "روی پشتیبان کار می‌کند و بازگشت خودکار خاموش است.") : null, h("h3", null, "ترتیب آزمایش در قطعی"),
       !t.link.up ? h("p.tag-warn", null, "سرور مقابل به پنل وصل نیست، پس تغییر خودکار ممکن نیست.") : t.backups.length ? h("ol.order", null, t.backups.map((k, i) => h("li", null, h("i", null, fa.format(i + 1)), protoTag(k)))) : h("p.tag-warn", null, "هیچ پشتیبانی روی هر دو سرور آماده نیست."),
       h("p.hint", null, "پروتکل‌هایی که نصب نشده‌اند در این فهرست نیستند. با تست هرکدام، نیازهایشان نصب می‌شود."), h("a.btn", { href: "#/bench/" + t.id }, "تست و آماده‌سازی")]);
