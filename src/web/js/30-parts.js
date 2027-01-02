@@ -27,8 +27,8 @@ function ring(score, size) {
     svg("text", { x: 20, y: 24.3, "text-anchor": "middle" }, score == null ? "—" : String(score)));
   return e;
 }
-const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخیر", " ms"], rtt: ["تاخیر بیشتر از معمول", " ms"], service: ["سرویس خاموش", ""], conntrack: ["پر شدن جدول اتصال‌ها", "%"], cpu: ["پردازنده‌ی پر", "%"] };
-const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
+const PART = { loss: ["گم شدن بسته", "%"], jitter: ["نوسان تاخیر", " ms"], rtt: ["تاخیر بیشتر از معمول", " ms"], service: ["سرویس خاموش", ""], conntrack: ["پر شدن جدول اتصال‌ها", "%"], cpu: ["پردازنده‌ی پر", "%"], mtu: ["بسته‌ی بزرگ رد نمی‌شود", ""] };
+const healthWhy = (t) => t.health.parts.length ? t.health.parts.map((p) => h("div.why", null, h("span", null, PART[p.key][0], " ", p.key === "mtu" ? null : ltr(p.value + PART[p.key][1])), h("b", null, ltr("−" + p.points))))
   : [h("p.hint", null, t.health.score == null ? "هنوز داده‌ی کافی نیست." : t.health.score === 0 ? "تانل جواب نمی‌دهد." : "هیچ مشکلی اندازه‌گیری نشده است.")];
 
 const isForward = (id) => ["backhaul", "backpack", "reality"].includes(P(id).kind);

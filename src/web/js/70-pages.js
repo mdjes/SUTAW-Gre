@@ -1,5 +1,5 @@
 // ---------------- events
-const KIND = { down: "قطعی", failover: "تغییر خودکار", failback: "بازگشت", switch: "تغییر پروتکل", service: "سرویس", quota: "سقف ترافیک", loss: "گم شدن بسته", mtu: "MTU", up: "وصل", pause: "توقف", delete: "حذف", restore: "بازیابی" };
+const KIND = { down: "قطعی", failover: "تغییر خودکار", failback: "بازگشت", switch: "تغییر پروتکل", service: "سرویس", quota: "سقف ترافیک", loss: "گم شدن بسته", mtu: "MTU", up: "وصل", pause: "توقف", delete: "حذف", restore: "بازیابی", heal: "خودترمیمی" };
 function eventList(ev, small) {
   return h("ol.events" + (small ? ".small" : ""), null, ev.map((e) => h("li." + e.level, null, h("i"), h("div", null, h("h3", null, e.name ? e.name + ": " : "", e.title), e.detail && !small ? h("p", null, e.detail) : null,
     e.kind === "down" ? h("p", null, e.end ? "مدت قطعی: " + dur(e.end - e.t) : h("span.tag-bad", null, "هنوز قطع است، از " + dur(Date.now() / 1000 - e.t) + " پیش"), " ",

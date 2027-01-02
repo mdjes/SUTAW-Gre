@@ -161,7 +161,8 @@ class Panel:
                       "types": rep.get("types"), "installable": rep.get("installable"), "sys": rep.get("sys"), "error": rep.get("error"), "legacy": not link and bool(legacy)},
                 health=mon.health(t) if t["enabled"] else {"score": None, "parts": []}, conns=(mon.conns or {}).get(t["id"]) if mon.conns is not None else None,
                 test=self.test_brief(t["id"]), busy=s["busy"], primary=cfg["primary"] or t["type"], backups=mon.candidates(t)[:6] if link else [],
-                settings={k: cfg[k] for k in ("failover", "failback", "policy", "order", "degrade_loss", "quota_gb", "quota_action")}, quota_paused=bool(cfg.get("quota_paused")))
+                settings={k: cfg[k] for k in ("failover", "failback", "policy", "order", "degrade_loss", "max_switches", "quota_gb", "quota_action")},
+                heal={"switches": cfg["max_switches"] - mon.allowance(t, "switches")[0], "until": int(s["next_failover"]) if s["up"] is False and s["next_failover"] > time.time() else 0}, quota_paused=bool(cfg.get("quota_paused")))
             out.append(item)
         inv = [{"token": k[:8], "name": v.get("name", ""), "ports": v.get("ports", "all"), "type": v.get("type", "gre"),
                 "expires": v.get("expires"), "command": self.join_command(self.invite_code(k, v))}
@@ -917,6 +918,9 @@ def run_panel():
                     raise ValueError("حداقل یک نوع تانل انتخاب کنید")
                 mon.benchmark(t, types, min(10, max(1, int(b.get("secs") or 3))))
                 rc, msg = 0, ""
+            elif action == "heal":
+                mon.reset_healing(tid)
+                rc, msg = 0, ""
             elif action == "benchmark_stop":
                 (mon.benches.get(tid) or {})["stop"] = True
                 rc, msg = 0, ""
@@ -934,7 +938,8 @@ def run_panel():
                     raise ValueError("سقف ترافیک درست نیست")
                 order = [x for x in (b.get("order") or []) if x in PROTOCOLS]
                 policy, degrade = b.get("policy", "balanced"), float(b.get("degrade_loss") or 20)
-                if policy not in POLICIES or not 5 <= degrade <= 90:
+                switches = int(b.get("max_switches") or 4)
+                if policy not in POLICIES or not 5 <= degrade <= 90 or not 1 <= switches <= 20:
                     raise ValueError("تنظیم مسیر پشتیبان درست نیست")
                 name = str(b.get("name", "")).strip()
                 rc, msg = 0, ""
@@ -942,7 +947,7 @@ def run_panel():
                     rc, _, msg = panel.cli("tunnel-set", str(tid), "--name", name)
                 if rc == 0:
                     mon.settings.set_tunnel(tid, failover=bool(b.get("failover")), failback=bool(b.get("failback", True)), policy=policy,
-                                            order=list(dict.fromkeys(order)), degrade_loss=degrade, quota_gb=quota, quota_action=b["quota_action"], quota_told=None)
+                                            order=list(dict.fromkeys(order)), degrade_loss=degrade, max_switches=switches, quota_gb=quota, quota_action=b["quota_action"], quota_told=None)
             elif action == "update":
                 mon.node_call(t, "update")
                 rc, msg = 0, ""

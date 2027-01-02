@@ -394,6 +394,13 @@ retry_later() { # ID
     delay=$(( ${delay:-0} ? delay * 2 : 60 )); (( delay <= 1800 )) || delay=1800
     printf '%s %s\n' "$(( $(date +%s) + delay ))" "$delay" > "$STATE/retry-$1"
 }
+# The count starts again only after the tunnel stayed healthy for one more wait, so one that keeps breaking is not
+# rebuilt every minute.
+retry_clear() { # ID
+    local next=0 delay=0
+    read -r next delay 2>/dev/null < "$STATE/retry-$1" || return 0
+    (( $(date +%s) < ${next:-0} + ${delay:-0} )) || rm -f "$STATE/retry-$1"
+}
 health() {
     root; deps
     if ! systemctl is-active --quiet "$SERVICE"; then
@@ -424,9 +431,12 @@ health() {
             fi
         elif ! tunnel_ok; then
             # A crashing Backhaul process is restarted by systemd; this only covers one that was stopped.
-            warn "Tunnel $id is damaged; rebuilding it."
-            "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
-        else rm -f "$STATE/retry-$id"; fi
+            if retry_due "$id"; then
+                warn "Tunnel $id is damaged; rebuilding it."
+                "$INSTALL_PATH" tunnel-rebuild "$id" || warn "Tunnel $id could not be rebuilt."
+                retry_later "$id"
+            fi
+        else retry_clear "$id"; fi
         # A test tunnel left behind by an interrupted test.
         if [[ -n $(find "/sys/class/net/$PROBE_PREFIX$id/" -maxdepth 0 -mmin +5 2>/dev/null) ]]; then "$INSTALL_PATH" probe-down "$id" || :; fi
     done

@@ -5,7 +5,8 @@ ALERTS = {
     "down": ("critical", "قطع شدن تانل"), "up": ("info", "وصل شدن دوباره‌ی تانل"), "failover": ("warning", "تغییر خودکار به پشتیبان"), "failback": ("info", "برگشت به پروتکل اصلی"),
     "loss": ("warning", "گم شدن زیاد بسته‌ها"), "latency": ("warning", "تاخیر زیاد"), "node_down": ("warning", "قطع ارتباط نود با پنل"), "node_up": ("info", "وصل شدن نود به پنل"),
     "cpu": ("warning", "پر شدن پردازنده"), "memory": ("warning", "پر شدن حافظه"), "service": ("warning", "خاموش شدن سرویس پشت پورت"), "quota": ("warning", "سقف ترافیک"),
-    "login": ("warning", "ورود ناموفق تکراری"), "update": ("info", "نسخه‌ی جدید"), "backup": ("warning", "خطای پشتیبان‌گیری"), "cert": ("warning", "نزدیک شدن انقضای گواهی پنل")}
+    "login": ("warning", "ورود ناموفق تکراری"), "update": ("info", "نسخه‌ی جدید"), "backup": ("warning", "خطای پشتیبان‌گیری"), "cert": ("warning", "نزدیک شدن انقضای گواهی پنل"),
+    "heal": ("critical", "به بن‌بست خوردن خودترمیمی")}
 ALERT_DEFAULTS = {"muted": [], "cooldown": 10, "remind": 0, "quiet": False, "quiet_from": 0, "quiet_to": 7, "cpu": 90, "memory": 90, "loss": 20, "latency": 0}
 # type: {field: (pattern, secret)}
 CHANNELS = {
